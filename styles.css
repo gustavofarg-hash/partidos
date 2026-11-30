@@ -1660,3 +1660,14 @@ html.dark .credit-card { border-color: #3d8f5a; background: #15241b; }
 html.dark .debt-card { border-color: #8a3030; background: #241616; }
 .money-card .credit-stack,
 .money-card .debt-stack { gap: 2px; }
+
+/* v281: chip «A Confirmar» y botones ✅❌ en la ficha y en la lista del partido. */
+.tag.hold {
+  color: #92400e; background: #fef3c7; border-color: #f5c518;
+  font-weight: 800;
+}
+html.dark .tag.hold {
+  color: #fde68a; background: #3a3118; border-color: #b45309;
+}
+#signup-list .pending-actions,
+#slots .pending-actions { flex: none; align-self: center; }

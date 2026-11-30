@@ -18,6 +18,14 @@ export function isSelfPending(player) {
   return player?.selfSignup === true && player?.tentative === true && player?.waiting !== true;
 }
 
+/** Lugar pendiente de confirmación: Autoservicio o reserva del organizador. */
+export function isPendingHold(player) {
+  return !!player && player.tentative === true && player.waiting !== true && player.noPlay !== true;
+}
+
+/** Chip de la ficha y de la lista del partido. */
+export const PENDING_HOLD_LABEL = 'A Confirmar';
+
 /** Ocupa un lugar del partido. El pendiente de confirmación también. La espera no. */
 export function occupiesSpot(player) {
   return !!player && player.waiting !== true && player.noPlay !== true;

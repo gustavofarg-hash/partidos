@@ -7,7 +7,7 @@ import { UNSPECIFIED, organizerChipTone, sameOrganizerIdentity } from './organiz
 import { foldText, personKey, phoneIdentity, playerMatchesPerson } from './roster.js';
 import { playerDebt } from './ledger.js';
 import { alreadyInMatch } from './guests.js';
-import { occupiesSpot, signedUpAutoMark } from './self-signup.js';
+import { isPendingHold, occupiesSpot, PENDING_HOLD_LABEL, signedUpAutoMark } from './self-signup.js';
 import { priceOfMatch } from './prices.js';
 import { courtLabel, venueLabel } from './venues.js';
 
@@ -717,12 +717,14 @@ export function matchSignupState({ phone, phoneKey, rosterId, name, match, playe
   if (same.length) {
     const onMain = same.some((player) => occupiesSpot(player));
     const found = onMain ? same.find((player) => occupiesSpot(player)) : same[0];
+    const hold = onMain && isPendingHold(found);
     return {
-      state: onMain ? 'anotado' : 'espera',
-      label: onMain ? 'Anotado' : 'En espera',
+      state: hold ? 'pendiente' : (onMain ? 'anotado' : 'espera'),
+      label: hold ? PENDING_HOLD_LABEL : (onMain ? 'Anotado' : 'En espera'),
       willWait: !onMain,
       spots,
       existing: true,
+      tentative: hold,
       playerId: found?.id || null,
     };
   }
