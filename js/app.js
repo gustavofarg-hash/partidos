@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v276';
+const APP_VERSION = 'f7c-v277';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4922,11 +4922,14 @@ function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {}, showLe
 
 function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {}, grain = 'month', showLeftover = false, detailMoney = false } = {}) {
   const nameId = ids.name ? ` id="${ids.name}"` : '';
+  const name = `<div class="name"${nameId}>${esc(bucket.label)}</div>`;
+  // Mientras el período carga, no mostrar 0 partidos ni recuadros con $0 / Te quedaron en rojo.
+  if (wait) return statsCardWrap(`${name}${wait}`, { href, keyAttr: 'data-period', key: bucket.key });
   const countId = ids.count ? ` id="${ids.count}"` : '';
   const signedId = ids.signed ? ` id="${ids.signed}"` : '';
   const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
   const money = statsCardMoneyHtml(grain, bucket.key, entitled, { showLeftover, detailMoney });
-  const inner = `<div class="name"${nameId}>${esc(bucket.label)}</div><div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}${wait || ''}`;
+  const inner = `${name}<div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}`;
   return statsCardWrap(inner, { href, keyAttr: 'data-period', key: bucket.key });
 }
 
@@ -5103,7 +5106,7 @@ function statsPeriodBody(grain, id) {
   return `
     <p class="hint"><a href="${statsHash(mode)}">Todos</a></p>
     ${card}
-    ${statsExpenseBlock(grain, bucket.key, entitled)}`;
+    ${wait ? '' : statsExpenseBlock(grain, bucket.key, entitled)}`;
 }
 
 async function resolveAwaiting(playerId, ids, accept) {
