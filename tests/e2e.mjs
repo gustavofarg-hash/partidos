@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v273');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v274');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -254,7 +254,7 @@ await page.screenshot({ path: '/opt/cursor/artifacts/screenshots/header-agenda.p
 check('La lista no muestra sede y formato al pie', await page.locator('#view .footer-note').count() === 0 && !(await page.locator('#view').innerText()).includes('Fútbol 7 contra 7'));
 check('El header no muestra Mis ni el nombre', (await page.locator('#btn-mine, #btn-who').count()) === 0 && await page.isVisible('#btn-text-smaller') && await page.isVisible('#btn-text-bigger'));
 const tabLabels = await page.$$eval('#tabbar a', (els) => els.map((el) => el.textContent.trim()));
-const fiveTabs = ['Próximos', 'Jugadores', 'Historial', 'Estadísticas', 'Registro'];
+const fiveTabs = ['Próximos', 'Jugadores', 'Historial', 'Caja', 'Registro'];
 check('Cinco pestañas fijas', JSON.stringify(tabLabels) === JSON.stringify(fiveTabs), tabLabels.join(' | '));
 const tabFit = await page.evaluate(() => ({
   overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -276,7 +276,7 @@ const settingsBars = await page.evaluate(() => {
     inDialog: document.querySelector('#tabbar').parentElement?.id === 'sheet',
   };
 });
-check('En Ajustes las pestañas siguen visibles', settingsBars.tabsInView && settingsBars.inDialog && JSON.stringify(settingsBars.labels) === JSON.stringify(['Próximos', 'Jugadores', 'Historial', 'Estadísticas', 'Registro']), JSON.stringify(settingsBars));
+check('En Ajustes las pestañas siguen visibles', settingsBars.tabsInView && settingsBars.inDialog && JSON.stringify(settingsBars.labels) === JSON.stringify(['Próximos', 'Jugadores', 'Historial', 'Caja', 'Registro']), JSON.stringify(settingsBars));
 check('La hoja de Ajustes no queda debajo de las pestañas', settingsBars.sheetBelow, JSON.stringify(settingsBars));
 await page.click('#btn-historial');
 await page.waitForSelector('#history-filter');
@@ -1602,14 +1602,14 @@ const statsTitleFirst = await page.evaluate(() => {
   const seg = document.querySelector('#stats-mode');
   return !!title && !!seg && (title.compareDocumentPosition(seg) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 });
-check('El título de Estadísticas queda arriba de los botones', statsTitleFirst && (await page.locator('#stats-title').innerText()).trim() === 'Estadísticas por jugador');
+check('El título de Estadísticas queda arriba de los botones', statsTitleFirst && (await page.locator('#stats-title').innerText()).trim() === 'Movimientos por jugador');
 await page.click('#stats-mode a[href="#/estadisticas/dia"]');
 await page.waitForSelector('#stats-days');
 check('La vista se llama Día', (await page.locator('#stats-mode a[aria-current="page"]').innerText()).trim() === 'Día');
 await page.locator('#stats-days .who').first().click();
 await page.waitForSelector('#stats-entitled');
 const matchStats = (await page.locator('#stats-view').innerText()).replace(/\s+/g, ' ');
-check('Por día muestra lo que correspondió y lo gastado, sin el desglose de abajo', matchStats.includes('Te correspondió:') && (matchStats.includes('Te quedaron') || matchStats.includes('Total gastado')) && !matchStats.includes('Anotaste en el día:') && !matchStats.includes('Pagaron:') && !matchStats.includes('En la lista:') && !matchStats.includes('Por medio') && !matchStats.includes('Cobrado') && !matchStats.includes('Goles') && (await page.locator('#stats-title').innerText()).trim() === 'Estadísticas por día', matchStats.slice(0, 280));
+check('Por día muestra lo que correspondió y lo gastado, sin el desglose de abajo', matchStats.includes('Te correspondió:') && (matchStats.includes('Te quedaron') || matchStats.includes('Total gastado')) && !matchStats.includes('Anotaste en el día:') && !matchStats.includes('Pagaron:') && !matchStats.includes('En la lista:') && !matchStats.includes('Por medio') && !matchStats.includes('Cobrado') && !matchStats.includes('Goles') && (await page.locator('#stats-title').innerText()).trim() === 'Movimientos por día', matchStats.slice(0, 280));
 await page.evaluate(() => {
   const store = window.__app.store;
   const db = store._load();
@@ -4318,7 +4318,7 @@ await page.waitForSelector('#slots .more-btn');
 await page.click('#slots .more-btn');
 await page.waitForSelector('#pm-credit');
 check('Lista del partido: apodo, saldo, deuda y Cargar crédito', (await page.inputValue('#menu-nick')) === 'Normi' && (await page.locator('#pm-credit').innerText()) === 'Cargar' && (await page.locator('#menu-credit').innerText()).includes('Crédito con Gus') && (await page.locator('#menu-debt').innerText()).includes('Debe en total'));
-check('Sin ficha el menú avisa y no ofrece agregar nota', (await page.locator('#menu-panel').innerText()).includes('Sin ficha en Jugadores') && await page.locator('#btn-add-note').count() === 0 && (await page.locator('#pm-stats').innerText()) === 'Ver estadísticas');
+check('Sin ficha el menú avisa y no ofrece agregar nota', (await page.locator('#menu-panel').innerText()).includes('Sin ficha en Jugadores') && await page.locator('#btn-add-note').count() === 0 && (await page.locator('#pm-stats').innerText()) === 'Ver movimientos');
 await page.click('#sheet [data-close]');
 await page.waitForFunction(() => !document.querySelector('#sheet')?.open);
 
@@ -4331,7 +4331,7 @@ check('Lista de espera: el mismo bloque aunque canAdd sea falso', (await page.in
 const waitGreen = await page.$eval('#menu-credit', (el) => getComputedStyle(el).color);
 const waitRed = await page.$eval('#menu-debt', (el) => getComputedStyle(el).color);
 check('En la espera el saldo está en verde y la deuda en rojo', (waitGreen === 'rgb(15, 122, 61)' || waitGreen === 'rgb(34, 197, 94)' || waitGreen === 'rgb(29, 78, 216)') && (waitRed === 'rgb(198, 40, 40)' || waitRed === 'rgb(255, 107, 107)' || waitRed === 'rgb(208, 18, 45)'), `${waitGreen} ${waitRed}`);
-check('La espera tiene las notas en el menú', (await page.locator('#btn-add-note').innerText()) === 'Agregar nota' && !(await page.isDisabled('#btn-add-note')) && (await page.locator('#pm-stats').innerText()) === 'Ver estadísticas');
+check('La espera tiene las notas en el menú', (await page.locator('#btn-add-note').innerText()) === 'Agregar nota' && !(await page.isDisabled('#btn-add-note')) && (await page.locator('#pm-stats').innerText()) === 'Ver movimientos');
 await page.click('#btn-add-note');
 await page.fill('#note-form [name=text]', 'Llegó tarde');
 await page.click('#note-form button[type=submit]');

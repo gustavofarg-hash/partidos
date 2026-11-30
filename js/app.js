@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v273';
+const APP_VERSION = 'f7c-v274';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4531,10 +4531,10 @@ function profileMoney(person) {
 }
 
 const STATS_MODES = [
-  { id: 'jugador', label: 'Jugador', title: 'Estadísticas por jugador' },
-  { id: 'dia', label: 'Día', title: 'Estadísticas por día' },
-  { id: 'mes', label: 'Mes', title: 'Estadísticas por mes' },
-  { id: 'anio', label: 'Año', title: 'Estadísticas por año' },
+  { id: 'jugador', label: 'Jugador', title: 'Movimientos por jugador' },
+  { id: 'dia', label: 'Día', title: 'Movimientos por día' },
+  { id: 'mes', label: 'Mes', title: 'Movimientos por mes' },
+  { id: 'anio', label: 'Año', title: 'Movimientos por año' },
 ];
 
 function statsHash(mode, id) {
@@ -4932,7 +4932,7 @@ function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {}, grai
 
 
 function statsExpenseBlock(grain, key, entitled) {
-  const add = grain === 'year' ? '' : '<button type="button" class="btn stats-action" id="expense-add">Ingresar gasto</button>';
+  const add = grain === 'year' ? '' : '<button type="button" class="btn stats-expense" id="expense-add">Ingresar gasto</button>';
   const err = app.expensesError ? `<p class="hint" id="stats-expenses-error">${esc(app.expensesError)}</p>` : '';
   if (!add && !err) return '';
   return `
@@ -8029,7 +8029,7 @@ function playerPanelPieces(player, person, ids, debtKey) {
   const balance = `<div class="player-balance" id="${ids.balance}">${creditStack}${debtStack}</div>`;
   const rosterPerson = panelRosterPerson(player, person);
   const notesHtml = notesMarkup(rosterPerson);
-  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver estadísticas</button>`;
+  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver movimientos</button>`;
   return { keys, writeKey: creditWriteKey(keys, me.uid), nick, nickHtml, balance, err, button, rows, notesHtml, statsButton, person: rosterPerson, shownAmount, organizerName };
 }
 

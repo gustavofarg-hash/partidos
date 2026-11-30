@@ -3,17 +3,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-test('el botón dice solo «Ingresar gasto», sin más, y es azul con letra blanca', () => {
+test('el botón dice solo «Ingresar gasto», sin más, y es rojo con letra blanca', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const block = app.slice(app.indexOf('function statsExpenseBlock'), app.indexOf('function bindStatsExpenses'));
   assert.match(block, /id="expense-add">Ingresar gasto<\/button>/);
   assert.doesNotMatch(block, /\+.*Ingresar gasto|Ingresar gasto.*\+/);
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  const btn = css.slice(css.indexOf('.btn.stats-action {'), css.indexOf('\n.stats-spent {'));
-  assert.match(btn, /background:\s*#1d4ed8/);
+  const btn = css.slice(css.indexOf('.btn.stats-expense {'), css.indexOf('\n.stats-spent,'));
+  assert.match(btn, /background:\s*#dc2626/);
   assert.match(btn, /color:\s*#fff/);
   assert.doesNotMatch(btn, /content:\s*['\"]\+/);
-  assert.match(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8'), /class="btn stats-action" id="expense-add"/);
+  assert.match(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8'), /class="btn stats-expense" id="expense-add"/);
 });
 
 test('«Te quedaron…» va en un recuadro celeste; si es negativo, en rojo', () => {
