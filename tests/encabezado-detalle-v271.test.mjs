@@ -27,11 +27,8 @@ test('el detalle de Día, Mes y Año reutiliza la tarjeta de la lista, sin enlac
 test('en el detalle se conservan los ids y el resto del contenido, y la tarjeta no es clickeable', () => {
   assert.match(dayFn, /Todos los días/);
   assert.match(dayFn, /statsExpenseBlock\('day', wanted, card\.entitled\)/);
-  assert.match(dayFn, /id="stats-day-signed"/);
-  assert.match(dayFn, /id="stats-day-paid"/);
   assert.match(periodFn, />Todos</);
   assert.match(periodFn, /statsExpenseBlock\(grain, bucket\.key, entitled\)/);
-  assert.match(periodFn, /id="stats-collected"/);
   assert.match(helpers, /id="\$\{ids\.name\}"/);
   assert.match(helpers, /id="\$\{ids\.entitled\}"/);
   assert.match(helpers, /id="\$\{ids\.count\}"/);

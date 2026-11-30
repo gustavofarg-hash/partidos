@@ -79,7 +79,7 @@ try {
     await page.waitForSelector('#stats-period-count');
     return {
       count: (await page.textContent('#stats-period-count')).replace(/\s+/g, ' '),
-      collected: (await page.textContent('#stats-collected')).replace(/\s+/g, ' '),
+      signed: (await page.textContent('#stats-signed')).replace(/\s+/g, ' '),
       entitled: (await page.textContent('#stats-entitled')).replace(/\s+/g, ' '),
     };
   };
@@ -126,7 +126,7 @@ try {
   await shot(page, 'dia');
   month = await monthCount();
   check('Mes suma los dos partidos de hoy', /^3 partidos\b/.test(month.count), month.count);
-  check('Mes suma lo cobrado de hoy', /15\.000/.test(month.collected), month.collected);
+  check('Mes suma lo anotado de hoy', /15\.000/.test(month.signed) || /15\.000/.test(month.count), `${month.count} ${month.signed}`);
   await shot(page, 'mes');
   await page.evaluate(() => { location.hash = '#/estadisticas'; location.hash = '#/estadisticas/anio/2027'; });
   await page.waitForSelector('#stats-period-count');
@@ -142,7 +142,7 @@ try {
   await page.evaluate(() => { location.hash = '#/estadisticas'; location.hash = '#/estadisticas/mes/2027-04'; });
   await page.waitForSelector('#stats-period-count');
   const cancelledMonth = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
-  check('Todo cancelado hoy: Mes ya muestra «1 cancelado, no suma»', /1 cancelado, no suma/.test(cancelledMonth) && /0 partidos/.test(cancelledMonth), cancelledMonth.slice(0, 200));
+  check('Todo cancelado hoy: Mes ya muestra 0 partidos, sin el aviso de cancelados debajo', /0 partidos/.test(cancelledMonth) && !/1 cancelado, no suma/.test(cancelledMonth) && !/Cobrado/.test(cancelledMonth), cancelledMonth.slice(0, 200));
   check('Sin cartel de error', await page.locator('#error-banner').isHidden());
   check('Sin errores en la página', errors.length === 0, errors.join(' | '));
 } finally {
