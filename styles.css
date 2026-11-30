@@ -878,7 +878,7 @@ html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); }
 
 .stats-expenses { margin: 10px 0 12px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .stats-expenses #expense-add { align-self: flex-start; }
-/* Botón sólido azul (Ingresar gasto y Seleccionar mes). */
+/* Botón sólido azul (Seleccionar mes). */
 .btn.stats-action {
   background: #1d4ed8;
   border-color: #1d4ed8;
@@ -887,13 +887,25 @@ html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); }
 }
 .btn.stats-action:active { filter: brightness(.92); }
 html.dark .btn.stats-action { background: #3b6cf0; border-color: #3b6cf0; color: #fff; }
-.stats-spent {
+/* Botón sólido rojo (Ingresar gasto). */
+.btn.stats-expense {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+  font-weight: 800;
+}
+.btn.stats-expense:active { filter: brightness(.92); }
+html.dark .btn.stats-expense { background: #ef4444; border-color: #ef4444; color: #fff; }
+.stats-spent,
+.btn.stats-spent {
   display: block; width: 100%; text-align: left;
   margin: 0; padding: 8px 12px; border-radius: 12px;
   font-weight: 800; font-variant-numeric: tabular-nums;
-  background: var(--card, #fff); color: inherit;
+  background: #fee2e2; color: #b91c1c;
+  border: 1px solid #fca5a5;
 }
-html.dark .stats-spent { background: #1b2430; }
+html.dark .stats-spent,
+html.dark .btn.stats-spent { background: #3a1515; color: #fecaca; border-color: #f87171; }
 .stats-leftover {
   font-weight: 800; margin: 0; padding: 8px 12px; border-radius: 12px;
   font-variant-numeric: tabular-nums;

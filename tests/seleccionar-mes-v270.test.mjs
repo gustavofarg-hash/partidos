@@ -49,12 +49,12 @@ test('Mes solo pide el mes en curso y los elegidos; Día sigue usando Cargar má
   assert.deepEqual(statsRangesFor({ mode: 'dia', today, monthsBack: 1 }).map((r) => r.from), ['2026-11-01', '2026-10-01']);
 });
 
-test('la app: Seleccionar mes en Mes, Cargar más solo en Día, mismo azul, sin auto-carga en Mes', () => {
+test('la app: Seleccionar mes en Mes, Cargar más solo en Día, botón azul, sin auto-carga en Mes', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(app, /id="stats-pick-month">Seleccionar mes<\/button>/);
   assert.match(app, /class="btn stats-action" id="stats-pick-month"/);
-  assert.match(app, /class="btn stats-action" id="expense-add"/);
+  assert.match(app, /class="btn stats-expense" id="expense-add"/);
   assert.match(css, /\.btn\.stats-action \{[^}]*background:\s*#1d4ed8/s);
   assert.match(app, /grain === 'month' \? statsMonthPickHtml\(\) : ''/);
   assert.match(app, /return `<ul class="slots" id="stats-days">\$\{rows \|\| '<li class="empty-wait">No hay partidos\.<\/li>'\}<\/ul>\$\{statsMoreHtml\(\)\}`/);
