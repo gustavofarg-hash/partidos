@@ -19,9 +19,9 @@ test('el detalle de Día, Mes y Año corta debajo de Te quedaron; la lista no ca
   assert.match(detailPeriod, /statsExpenseBlock\(grain, bucket\.key, entitled\)/);
   assert.match(detailPeriod, /ids: \{ name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' \}/);
   // La lista previa y Seleccionar mes siguen igual.
-  assert.match(listDay, /statsDayCardHtml\(date, mineOf\(dayMatches\), todayCounts, \{ href: statsHash\('dia', date\) \}\)\.html/);
+  assert.match(listDay, /statsDayCardHtml\(date, mineOf\(dayMatches\), todayCounts, \{ href: statsHash\('dia', date\), showLeftover: true \}\)\.html/);
   assert.match(listDay, /statsMoreHtml\(\)/);
-  assert.match(listPeriod, /statsPeriodCardHtml\(bucket, shares\.get\(bucket\.key\) \|\| 0, wait, \{ href: statsHash\(mode, bucket\.key\) \}\)/);
+  assert.match(listPeriod, /statsPeriodCardHtml\(bucket, shares\.get\(bucket\.key\) \|\| 0, wait, \{ href: statsHash\(mode, bucket\.key\), grain, showLeftover: grain === 'month' \}\)/);
   assert.match(listPeriod, /grain === 'month' \? statsMonthPickHtml\(\) : ''/);
   assert.match(app, /id="stats-pick-month">Seleccionar mes<\/button>/);
 });

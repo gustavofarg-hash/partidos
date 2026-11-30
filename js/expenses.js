@@ -1,5 +1,5 @@
 // v268: gastos del organizador en Estadísticas (Día, Mes y, en Año, solo totales y lista).
-import { dayMonth, isValidDate, todayISO } from './dates.js';
+import { isValidDate, todayISO } from './dates.js';
 import { MAX_AMOUNT, parseAmount, roundARS } from './payments.js';
 
 export const EXPENSE_DESC_MAX = 200;
@@ -69,21 +69,20 @@ export function expenseDateBounds(grain, key, today = todayISO()) {
   return { min, max };
 }
 
-export function leftoverDayLabel(date, today = todayISO()) {
-  if (isIsoDay(date) && date === today) return 'Te quedaron en el día de hoy';
-  const dm = dayMonth(date);
-  return dm ? `Te quedaron el día ${dm}` : 'Te quedaron el día';
+export function leftoverLabel() {
+  return 'Te quedaron';
 }
 
-export function leftoverPeriodLabel(grain) {
-  if (grain === 'year') return 'Te quedaron en el año';
-  return 'Te quedaron en el mes';
+export function leftoverDayLabel(_date, _today = todayISO()) {
+  return leftoverLabel();
 }
 
-export function spentLabel(grain) {
-  if (grain === 'day') return 'Total gastado en el día';
-  if (grain === 'year') return 'Total gastado en el año';
-  return 'Total gastado en el mes';
+export function leftoverPeriodLabel(_grain) {
+  return leftoverLabel();
+}
+
+export function spentLabel(_grain) {
+  return 'Total gastado';
 }
 
 export function expensesInRange(expenses, from, to) {

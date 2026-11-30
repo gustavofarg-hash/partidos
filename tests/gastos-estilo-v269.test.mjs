@@ -9,7 +9,7 @@ test('el botón dice solo «Ingresar gasto», sin más, y es azul con letra blan
   assert.match(block, /id="expense-add">Ingresar gasto<\/button>/);
   assert.doesNotMatch(block, /\+.*Ingresar gasto|Ingresar gasto.*\+/);
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-  const btn = css.slice(css.indexOf('.btn.stats-action {'), css.indexOf('.stats-spent'));
+  const btn = css.slice(css.indexOf('.btn.stats-action {'), css.indexOf('\n.stats-spent {'));
   assert.match(btn, /background:\s*#1d4ed8/);
   assert.match(btn, /color:\s*#fff/);
   assert.doesNotMatch(btn, /content:\s*['\"]\+/);
@@ -18,7 +18,7 @@ test('el botón dice solo «Ingresar gasto», sin más, y es azul con letra blan
 
 test('«Te quedaron…» va en un recuadro celeste; si es negativo, en rojo', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
-  const block = app.slice(app.indexOf('function statsExpenseBlock'), app.indexOf('function bindStatsExpenses'));
+  const block = app.slice(app.indexOf('function statsLeftoverBoxHtml'), app.indexOf('function statsSpentButtonHtml'));
   assert.match(block, /left < 0 \? 'stats-leftover is-negative' : 'stats-leftover'/);
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const box = css.slice(css.indexOf('.stats-leftover {'), css.indexOf('.expense-list'));
