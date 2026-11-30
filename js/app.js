@@ -20,7 +20,7 @@ import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
-import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
+import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
@@ -54,7 +54,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v266';
+const APP_VERSION = 'f7c-v267';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -764,7 +764,7 @@ function heldCard(source) {
 }
 /** Nombre en la fila del partido: solo el apodo; sin apodo, el nombre completo. El nombre completo va en el menú. */
 function nameRow(p) {
-  return `<div class="name-row"><div class="name${suspendedClass(p)}">${suspendedName(p, shownName(p))}</div>${levelBadge(p)}</div>`;
+  return `<div class="name-row"><div class="name${suspendedClass(p)}">${suspendedName(p, listedName(p))}</div>${levelBadge(p)}</div>`;
 }
 /** actor() con el rol, para lo que el admin puede aunque no sea el creador. */
 const actorWithRole = () => ({ ...actor(), role: app.role || '' });
@@ -892,14 +892,39 @@ function friendHostName(player) {
   if (rootId) return byId.get(rootId)?.name || directHostName(player);
   return directHostName(player);
 }
+/** El nombre que se ve del anfitrión (apodo o Nombre), no el guardado en crudo. */
+function friendHostLabel(player) {
+  if (!isGuest(player)) return '';
+  const byId = playerIndex(player.matchId);
+  const rootId = rootInviterId(player, byId);
+  const host = (rootId && byId.get(rootId)) || app.players.find((item) => item.id === player.invitedBy);
+  if (host) return shownName(host);
+  return String(player.invitedByName || '').trim();
+}
+/**
+ * v267: en la lista del partido, Equipos y el texto copiado, el invitado
+ * lleva «(Inv. de X)». No se escribe en la ficha ni en el partido.
+ */
+function listedName(player) {
+  const base = shownName(player);
+  if (!isGuest(player)) return base;
+  return guestListedName(base, friendHostLabel(player), { storedName: player?.name || '' });
+}
 function friendTag(player) {
   if (!player?.invitedBy) return '';
-  const name = friendHostName(player);
+  // El anfitrión ya va en el título («Juan (Inv. de X)» o «Invitado 1 (X)»).
+  if (listedName(player) !== shownName(player)) return '';
+  if (isAutoGuestName(shownName(player)) && /\s\(.+\)$/.test(shownName(player))) return '';
+  const name = friendHostLabel(player);
   return `<span class="tag friend-tag">${esc(name ? `invitado de ${name}` : 'invitado')}</span>`;
 }
 function friendSuffix(player) {
-  const name = friendHostName(player);
-  return name ? ` (invitado de ${name})` : '';
+  const name = friendHostLabel(player);
+  if (!name) return '';
+  const full = listedName(player);
+  if (full.endsWith(` (Inv. de ${name})`) || full !== shownName(player)) return '';
+  if (isAutoGuestName(full) && /\s\(.+\)$/.test(full)) return '';
+  return ` (Inv. de ${name})`;
 }
 function levelBadge(player) {
   const id = String(player?.rosterId || '');
@@ -1660,9 +1685,9 @@ function renderTeams(id) {
       const arco = readOnly
         ? (player.inGoal === true ? `<span class="arco-mark on" aria-label="Fue al arco">${goalIco}${goalMark}</span>` : '')
         : `<button type="button" class="arco-btn${player.inGoal === true ? ' on' : ''}" data-arco aria-pressed="${player.inGoal === true ? 'true' : 'false'}" aria-label="${player.inGoal === true ? 'Ya fue al arco' : 'Marcar que fue al arco'}">${goalIco}${goalMark}</button>`;
-      const tools = `<span class="team-tools"><button type="button" class="team-ico" data-assign="${other}" aria-label="${otherLabel} a ${esc(shownName(player))}">${otherIcon}</button><button type="button" class="team-x" data-assign="none" aria-label="Sacar a ${esc(shownName(player))} de este equipo">✕</button></span>`;
+      const tools = `<span class="team-tools"><button type="button" class="team-ico" data-assign="${other}" aria-label="${otherLabel} a ${esc(listedName(player))}">${otherIcon}</button><button type="button" class="team-x" data-assign="none" aria-label="Sacar a ${esc(listedName(player))} de este equipo">✕</button></span>`;
       const controls = `<span class="team-side">${goalBox}${tools}${arco}</span>`;
-      const name = `<button type="button" class="team-name${suspendedClass(player)}" data-team-name="${esc(player.id)}" draggable="false">${suspendedName(player, shownName(player))}</button>`;
+      const name = `<button type="button" class="team-name${suspendedClass(player)}" data-team-name="${esc(player.id)}" draggable="false">${suspendedName(player, listedName(player))}</button>`;
       rows.push(readOnly
         ? `<li class="team-row" data-team-player="${esc(player.id)}">${name}<span class="team-side">${goalBox}${arco}</span></li>`
         : `<li class="team-row" draggable="true" data-drag-player="${esc(player.id)}" data-team-player="${esc(player.id)}">${name}${controls}</li>`);
@@ -1670,14 +1695,14 @@ function renderTeams(id) {
     return rows.join('');
   };
   const freeRows = free.map((player) => {
-    const name = `<button type="button" class="team-name${suspendedClass(player)}" data-team-name="${esc(player.id)}" draggable="false">${suspendedName(player, shownName(player))}</button>`;
+    const name = `<button type="button" class="team-name${suspendedClass(player)}" data-team-name="${esc(player.id)}" draggable="false">${suspendedName(player, listedName(player))}</button>`;
     return readOnly
       ? `<li class="team-row" data-team-player="${esc(player.id)}">${name}</li>`
-      : `<li class="team-row" draggable="true" data-drag-player="${esc(player.id)}" data-team-player="${esc(player.id)}">${name}<span class="team-tools"><button type="button" class="team-ico" data-assign="bib" aria-label="Con pechera para ${esc(shownName(player))}">${vest}</button><button type="button" class="team-ico" data-assign="plain" aria-label="Sin pechera para ${esc(shownName(player))}">${shirt}</button></span></li>`;
+      : `<li class="team-row" draggable="true" data-drag-player="${esc(player.id)}" data-team-player="${esc(player.id)}">${name}<span class="team-tools"><button type="button" class="team-ico" data-assign="bib" aria-label="Con pechera para ${esc(listedName(player))}">${vest}</button><button type="button" class="team-ico" data-assign="plain" aria-label="Sin pechera para ${esc(listedName(player))}">${shirt}</button></span></li>`;
   }).join('');
   const when = `${capitalize(labelDate(m.date))} · ${m.time || '--:--'} hs`;
   const score = normalizeScore(m.score);
-  const share = teamsMessage({ when, venue: placeOf(m), players: main.map((player) => ({ ...player, name: shownName(player) })), teams, score: m.score ? score : null });
+  const share = teamsMessage({ when, venue: placeOf(m), players: main.map((player) => ({ ...player, name: listedName(player) })), teams, score: m.score ? score : null });
   const scoreSide = (side, label, value) => {
     const icon = side === 'bib' ? vest : shirt;
     const n = `<strong id="score-${side}">${value}</strong>`;
@@ -2496,7 +2521,7 @@ function listText(m) {
     const hold = p?.tentative === true ? 'a confirmar' : '';
     const bits = [pay, hold].filter(Boolean).join(' · ');
     const suspended = p && suspendedClass(p) ? ' (suspendido)' : '';
-    lines.push(`${i + 1}. ${p ? shownName(p) + suspended + friendSuffix(p) : ''}${bits ? ` — ${bits}` : ''}`);
+    lines.push(`${i + 1}. ${p ? listedName(p) + suspended : ''}${bits ? ` — ${bits}` : ''}`);
   }
   lines.push('', ps.length >= cap ? '✅ ¡Completo!' : `Faltan ${cap - ps.length}`);
   const collected = collectedLine(ps);
@@ -2509,14 +2534,14 @@ function listText(m) {
     lines.push('', 'No jugó pero pagó:');
     aside.forEach((p, i) => {
       const pay = paymentStatusText(p);
-      lines.push(`${i + 1}. ${shownName(p)}${suspendedClass(p) ? ' (suspendido)' : ''}${friendSuffix(p)}${pay ? ` — ${pay}` : ''}`);
+      lines.push(`${i + 1}. ${listedName(p)}${suspendedClass(p) ? ' (suspendido)' : ''}${pay ? ` — ${pay}` : ''}`);
     });
   }
   if (wait.length) {
     lines.push('', 'Lista de espera:');
     wait.forEach((p, i) => {
       const pay = paymentStatusText(p);
-      lines.push(`${i + 1}. ${shownName(p)}${suspendedClass(p) ? ' (suspendido)' : ''}${friendSuffix(p)}${pay ? ` — ${pay}` : ''}`);
+      lines.push(`${i + 1}. ${listedName(p)}${suspendedClass(p) ? ' (suspendido)' : ''}${pay ? ` — ${pay}` : ''}`);
     });
   }
   return lines.join('\n');
