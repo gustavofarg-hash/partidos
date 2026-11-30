@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v270';
+const APP_VERSION = 'f7c-v271';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4851,12 +4851,7 @@ function statsDayBody(id) {
     // anteriores se van sumando al bajar.
     const rows = dates.filter((date) => statsMonthReady(date.slice(0, 7))).map((date) => {
       const dayMatches = byDay.get(date) || [];
-      const mine = mineOf(dayMatches);
-      const times = mine.map((match) => match.time || '--:--').join(' · ');
-      const count = mine.length;
-      const cancelled = mine.filter((match) => match.cancelled === true).length;
-      const tag = cancelled ? `<span class="tag">${cancelled === count ? 'Cancelado' : `${cancelled} cancelado${cancelled === 1 ? '' : 's'}`}</span>` : '';
-      return `<li class="slot" data-date="${esc(date)}"><a class="who" href="${statsHash('dia', date)}"><div class="name">${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled">${esc(entitledLabel(dayShare(date, mine, todayCounts)))}</span></a></li>`;
+      return statsDayCardHtml(date, mineOf(dayMatches), todayCounts, { href: statsHash('dia', date) }).html;
     }).join('');
     if (!rows && !statsDataReady()) return loadingHtml('stats-days');
     return `<ul class="slots" id="stats-days">${rows || '<li class="empty-wait">No hay partidos.</li>'}</ul>${statsMoreHtml()}`;
@@ -4878,12 +4873,11 @@ function statsDayBody(id) {
       <p class="stats-match-signed">Anotaste: ${esc(spotCountLabel(row.spots))}</p>
       <p class="stats-match-paid">Pagaron: ${esc(formatARS(row.paid))}</p>
     </section>`).join('');
-  const entitled = dayShare(wanted, dayMatches, todayCounts);
+  const card = statsDayCardHtml(wanted, dayMatches, todayCounts, { ids: { name: 'stats-day', entitled: 'stats-entitled' } });
   return `
     <p class="hint"><a href="${statsHash('dia')}">Todos los días</a></p>
-    <h2 class="section" id="stats-day">${esc(capitalize(labelDate(wanted)))}</h2>
-    <p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(entitled))}</p>
-    ${statsExpenseBlock('day', wanted, entitled)}
+    ${card.html}
+    ${statsExpenseBlock('day', wanted, card.entitled)}
     <p id="stats-day-signed">Anotaste en el día: ${esc(spotCountLabel(summary.spots))}</p>
     <p id="stats-day-paid">Pagaron: ${esc(formatARS(summary.paid))}</p>
     ${blocks}`;
@@ -4897,6 +4891,35 @@ function spotCountLabel(n) {
 function entitledLabel(amount) {
   return `Te correspondió: ${formatARS(amount || 0)}`;
 }
+
+function statsCardWrap(inner, { href = '', keyAttr, key } = {}) {
+  const who = href ? `<a class="who" href="${href}">${inner}</a>` : `<div class="who">${inner}</div>`;
+  const tag = href ? 'li' : 'div';
+  const cls = href ? 'slot' : 'slot stats-head';
+  return `<${tag} class="${cls}" ${keyAttr}="${esc(key)}">${who}</${tag}>`;
+}
+
+function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {} } = {}) {
+  const times = mine.map((match) => match.time || '--:--').join(' · ');
+  const count = mine.length;
+  const cancelled = mine.filter((match) => match.cancelled === true).length;
+  const tag = cancelled ? `<span class="tag">${cancelled === count ? 'Cancelado' : `${cancelled} cancelado${cancelled === 1 ? '' : 's'}`}</span>` : '';
+  const entitled = dayShare(date, mine, todayCounts);
+  const nameId = ids.name ? ` id="${ids.name}"` : '';
+  const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
+  const inner = `<div class="name"${nameId}>${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>`;
+  return { html: statsCardWrap(inner, { href, keyAttr: 'data-date', key: date }), entitled };
+}
+
+function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {} } = {}) {
+  const nameId = ids.name ? ` id="${ids.name}"` : '';
+  const countId = ids.count ? ` id="${ids.count}"` : '';
+  const signedId = ids.signed ? ` id="${ids.signed}"` : '';
+  const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
+  const inner = `<div class="name"${nameId}>${esc(bucket.label)}</div><div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${wait || ''}`;
+  return statsCardWrap(inner, { href, keyAttr: 'data-period', key: bucket.key });
+}
+
 
 function statsExpenseBlock(grain, key, entitled) {
   const range = expenseRange(grain, key, todayISO());
@@ -5057,9 +5080,8 @@ function statsPeriodBody(grain, id) {
       ? shownStatsMonths(today, app.statsPickedMonths || []).map((key) => buckets.find((bucket) => bucket.key === key) || stubMonthBucket(key))
       : buckets;
     const rows = shown.map((bucket) => {
-      const mine = `<span class="stats-entitled">${esc(entitledLabel(shares.get(bucket.key) || 0))}</span>`;
       const wait = grain === 'month' && !ready(bucket.key) ? '<span class="hint">Cargando el mes…</span>' : partialNote(bucket.key);
-      return `<li class="slot" data-period="${esc(bucket.key)}"><a class="who" href="${statsHash(mode, bucket.key)}"><div class="name">${esc(bucket.label)}</div><div class="sub"><span>${periodCountLabel(bucket)}</span><span>${esc(formatARS(bucket.signedAmount))}</span></div>${mine}${wait}</a></li>`;
+      return statsPeriodCardHtml(bucket, shares.get(bucket.key) || 0, wait, { href: statsHash(mode, bucket.key) });
     }).join('');
     const more = grain === 'month' ? statsMonthPickHtml() : '';
     if (!rows && !statsDataReady()) return loadingHtml('stats-periods');
@@ -5073,12 +5095,12 @@ function statsPeriodBody(grain, id) {
   if (!bucket) return `<div class="empty"><p><b>No hay datos de ese período.</b></p><p><a class="btn" href="${statsHash(mode)}">Volver a la lista</a></p></div>`;
   const cancelled = bucket.cancelled > 0 ? `<p class="hint">${bucket.cancelled} ${bucket.cancelled === 1 ? 'cancelado, no suma' : 'cancelados, no suman'}.</p>` : '';
   const entitled = shares.get(bucket.key) || 0;
-  const mine = `<p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(entitled))}</p>${ready(bucket.key) ? '' : `<p id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</p>`}${statsExpenseBlock(grain, bucket.key, entitled)}`;
+  const wait = ready(bucket.key) ? '' : `<span id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</span>`;
+  const card = statsPeriodCardHtml(bucket, entitled, wait, { ids: { name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' } });
   return `
     <p class="hint"><a href="${statsHash(mode)}">Todos</a></p>
-    <h2 class="section" id="stats-period">${esc(bucket.label)}</h2>
-    <p class="stat-summary" id="stats-period-count">${periodCountLabel(bucket)} <span id="stats-signed">${esc(formatARS(bucket.signedAmount))}</span></p>
-    ${mine}
+    ${card}
+    ${statsExpenseBlock(grain, bucket.key, entitled)}
     ${cancelled}
     <section class="profile-block">
       <p class="stat-summary" id="stats-collected">Cobrado ${esc(formatARS(bucket.collected))} de ${esc(formatARS(bucket.expected))}</p>
