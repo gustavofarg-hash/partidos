@@ -41,7 +41,7 @@ import { compensationFingerprint, dayCompensation, reconcileTransfers, splitMode
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
 import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, guestLinkSignupState, isSelfPending, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine } from './self-signup.js';
+import { canConfirmSpot, guestLinkSignupState, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v280';
+const APP_VERSION = 'f7c-v282';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1637,7 +1637,10 @@ function renderHome(focusPending = false) {
       return confirmPlayerPlace(player, 'Aceptado');
     }
     const reject = event.target.closest('[data-reject]');
-    if (reject) return run(app.store.rejectSelf(reject.dataset.reject), 'Rechazado');
+    if (reject) {
+      const player = app.players.find((item) => item.id === reject.dataset.reject);
+      return rejectPendingSpot(player);
+    }
   };
   if (focusPending) requestAnimationFrame(() => {
     const box = document.getElementById('jugadores-a-confirmar');
@@ -2339,14 +2342,13 @@ function renderMatch(id) {
     slots.push(`
       <li class="slot ${i >= cap ? 'extra' : ''}${inviteClass(p)}${app.revealPlayerId === p.id ? ' just-added' : ''}" data-player="${esc(p.id)}">
         <span class="n">${i + 1}</span>
-        <button type="button" class="who" data-profile="${esc(p.id)}">
+        <div class="who" data-profile="${esc(p.id)}">
           ${nameRow(p)}
           <div class="sub">${phoneSub(p)}
-            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p)}${i >= cap ? '<span class="tag">Excede el cupo</span>' : ''}</div>
+            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p, { buttons: !readOnly })}${i >= cap ? '<span class="tag">Excede el cupo</span>' : ''}</div>
           ${payMarkup(p)}
           ${promoBadge(p)}
-        </button>
-        ${readOnly ? '' : confirmSpotButton(p)}
+        </div>
         ${slotSide(p, m, readOnly, payText)}
       </li>`);
   }
@@ -2423,14 +2425,23 @@ function renderMatch(id) {
     if (!block) openAddPlayer(m, { waiting: true });
   };
   const onRow = (e) => {
-    const spot = e.target.closest('[data-confirm-spot]');
-    if (spot) {
-      const player = app.players.find((p) => p.id === spot.dataset.confirmSpot);
-      if (player) clearReservedSpot(player);
-      return;
+    const accept = e.target.closest('[data-accept]');
+    if (accept) {
+      const player = app.players.find((p) => p.id === accept.dataset.accept);
+      if (player) confirmPlayerPlace(player, 'Lugar confirmado');
+      return true;
+    }
+    const reject = e.target.closest('[data-reject]');
+    if (reject) {
+      rejectPendingSpot(app.players.find((p) => p.id === reject.dataset.reject));
+      return true;
     }
     const promote = e.target.closest('[data-promote]');
-    if (promote) return promoteToMatch(m, app.players.find((p) => p.id === promote.dataset.promote), promote.disabled);
+    if (promote) {
+      promoteToMatch(m, app.players.find((p) => p.id === promote.dataset.promote), promote.disabled);
+      return true;
+    }
+    return false;
   };
   const noPlayAdd = $('#no-play-add');
   if (noPlayAdd) noPlayAdd.onclick = () => openNoPlayAdd(m);
@@ -2446,7 +2457,7 @@ function renderMatch(id) {
   };
   $('#wait-list').onclick = (e) => {
     if (claimActionBarTap(e, m)) return;
-    onRow(e);
+    if (onRow(e)) return;
     const up = e.target.closest('[data-wait-up]');
     if (up) return moveWait(m.id, up.dataset.waitUp, -1, up.disabled);
     const down = e.target.closest('[data-wait-down]');
@@ -2458,7 +2469,7 @@ function renderMatch(id) {
   };
   $('#slots').onclick = (e) => {
     if (claimActionBarTap(e, m)) return;
-    onRow(e);
+    if (onRow(e)) return;
     const pay = e.target.closest('[data-pay]');
     if (pay) return openPaymentForm(m, app.players.find((p) => p.id === pay.dataset.pay));
     const free = e.target.closest('[data-free]');
@@ -2608,24 +2619,36 @@ function noPlaySection(m, readOnly) {
     ${noPlayAddButton(m, readOnly)}`;
 }
 
-function confirmTag(p) {
+function confirmTag(p, { buttons = false } = {}) {
   const s = confirmStatus(p);
   if (!s) return '';
   if (p?.tentative === true) {
     const note = s.note ? `<span class="${s.said === 'si' ? 'reserved-said' : 'reserved-free'}">${esc(s.note)}</span>` : '';
-    return `<span class="reserved-badge${s.note && s.said !== 'si' ? ' declined' : ''}">${esc(s.text)}</span>${note}`;
+    const actions = buttons ? holdButtons(p) : '';
+    return `<span class="hold-line"><span class="tag hold">${esc(PENDING_HOLD_LABEL)}</span>${actions}</span>${note}`;
   }
   return `<span class="confirm-tag ${s.cls}">${s.text}</span>`;
 }
-function confirmSpotButton(p) {
-  if (p?.tentative !== true) return '';
-  // v260: la anotación pendiente del Autoservicio la confirma solo el organizador del link.
-  if (!canConfirmSpot(p, actor().uid)) return '';
-  return `<button type="button" class="btn confirm-spot" data-confirm-spot="${esc(p.id)}">Confirmar lugar</button>`;
+/** v281/v282: ✅❌ a la derecha del chip «A Confirmar». Si no puede decidir (otro organizador), solo el chip. */
+function holdButtons(p) {
+  if (!isPendingHold(p) || !canConfirmSpot(p, actor().uid)) return '';
+  return `<span class="pending-actions">
+      <button type="button" class="pending-icon" data-accept="${esc(p.id)}" aria-label="Confirmar" title="Confirmar">✅</button>
+      <button type="button" class="pending-icon" data-reject="${esc(p.id)}" aria-label="Rechazar" title="Rechazar">❌</button>
+    </span>`;
 }
 function clearReservedSpot(player) {
-  if (!player || player.tentative !== true || !canConfirmSpot(player, actor().uid)) return;
+  if (!player || !isPendingHold(player) || !canConfirmSpot(player, actor().uid)) return;
   confirmPlayerPlace(player, 'Lugar confirmado');
+}
+const REJECT_HOLD_ASK = '¿Seguro que lo rechazás?';
+async function rejectPendingSpot(player) {
+  if (!player || !isPendingHold(player) || !canConfirmSpot(player, actor().uid)) return;
+  if (!(await askConfirm(REJECT_HOLD_ASK))) return;
+  return run((async () => {
+    try { await refundAutoCredit(player); } catch { /* la baja sigue */ }
+    await app.store.rejectSelf(player.id);
+  })(), 'Rechazado');
 }
 
 function confirmPlayerPlace(player, okMsg) {
@@ -5869,16 +5892,21 @@ function partidosSection(person) {
     const picked = !state.existing && !blocked && draft.ids.has(match.id);
     const locked = state.existing ? 'checked disabled' : (blocked ? 'disabled' : (picked ? 'checked' : ''));
     const cover = why ? `<button type="button" class="signup-block" data-blocked="${esc(why)}" aria-label="${esc(why)}"></button>` : '';
-    const remove = state.existing && state.playerId
-      ? `<button type="button" class="btn" data-signup-remove="${esc(state.playerId)}">Quitar</button>`
-      : '';
+    const player = state.playerId ? app.players.find((item) => item.id === state.playerId) : null;
+    const hold = state.tentative === true;
+    const chip = hold ? `tag hold` : 'tag';
+    const actions = hold
+      ? holdButtons(player)
+      : (state.existing && state.playerId
+        ? `<button type="button" class="btn" data-signup-remove="${esc(state.playerId)}">Quitar</button>`
+        : '');
     return `<li class="slot signup-row" data-match="${esc(match.id)}">
       <label class="signup-check"><input type="checkbox" data-signup="${esc(match.id)}" ${locked} aria-label="${esc(when)}">${cover}</label>
       <button type="button" class="who" data-open-match="${esc(match.id)}">
         <div class="name">${esc(capitalize(labelDate(match.date)))}</div>
-        <div class="sub"><span>${esc(match.time || '--:--')} hs</span><span class="tag">${esc(state.label)}</span></div>
+        <div class="sub"><span>${esc(match.time || '--:--')} hs</span><span class="${chip}">${esc(state.label)}</span></div>
       </button>
-      ${remove}
+      ${actions}
     </li>`;
   });
   const empty = rows.length ? '' : '<p class="empty-wait" id="signup-empty">No hay partidos próximos.</p>';
@@ -5926,6 +5954,17 @@ function bindPartidos(person) {
     const open = event.target.closest('[data-open-match]');
     if (open) {
       location.hash = `#/partido/${encodeURIComponent(open.dataset.openMatch)}`;
+      return;
+    }
+    const accept = event.target.closest('[data-accept]');
+    if (accept) {
+      const player = app.players.find((item) => item.id === accept.dataset.accept);
+      if (player) confirmPlayerPlace(player, 'Aceptado');
+      return;
+    }
+    const reject = event.target.closest('[data-reject]');
+    if (reject) {
+      rejectPendingSpot(app.players.find((item) => item.id === reject.dataset.reject));
       return;
     }
     const remove = event.target.closest('[data-signup-remove]');

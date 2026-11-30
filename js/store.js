@@ -102,7 +102,7 @@ import { creditDocId, nextCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { canSelfCancel, isSelfPending, occupiesSpot, selfDropEntry, selfDropPenalty, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
+import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, selfDropEntry, selfDropPenalty, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
@@ -1300,7 +1300,7 @@ class LocalStore {
   async rejectSelf(playerId) {
     const db = this._load();
     const player = db.players[playerId];
-    if (!isSelfPending(player)) return;
+    if (!isPendingHold(player)) return;
     const match = db.matches[player.matchId] || {};
     this._pushLogs(db, [selfMoveEntry({ id: player.matchId, ...match }, this._venuesOf(db), { id: playerId, ...player }, {
       type: 'rechazó',
@@ -5052,7 +5052,7 @@ export class FirebaseStore {
   }
   async rejectSelf(playerId) {
     const player = this.state.players.find((row) => row.id === playerId);
-    if (!isSelfPending(player)) return;
+    if (!isPendingHold(player)) return;
     const match = this.state.matches.find((row) => row.id === player.matchId) || { id: player.matchId };
     await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
       type: 'rechazó',

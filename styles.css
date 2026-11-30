@@ -317,7 +317,7 @@ h2.section:first-child { margin-top: 4px; }
 .slot .n { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 0.8125rem; font-weight: 800; background: var(--green-soft); color: var(--green); flex: none; }
 .slot > .who { flex: 1 1 0%; min-width: min(100%, 4.75rem); max-width: 100%; display: flex; flex-direction: column; align-items: stretch; }
 .slot .who > * { min-width: 0; max-width: 100%; }
-button.who, a.who { text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; text-decoration: none; }
+button.who, a.who, #slots div.who { text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; text-decoration: none; }
 .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .slot .name { flex: 1 1 auto; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
 #roster-list .name.suspended { white-space: normal; overflow: visible; text-overflow: unset; }
@@ -1660,3 +1660,24 @@ html.dark .credit-card { border-color: #3d8f5a; background: #15241b; }
 html.dark .debt-card { border-color: #8a3030; background: #241616; }
 .money-card .credit-stack,
 .money-card .debt-stack { gap: 2px; }
+
+/* v281: chip «A Confirmar» y botones ✅❌ en la ficha y en la lista del partido. */
+/* v282: chip violeta (no naranja, para no confundirlo con la promo); en el partido, ✅❌ en la misma línea, en la columna de texto. */
+.tag.hold {
+  color: #5b21b6; background: #ede9fe; border-color: #7c3aed;
+  font-weight: 800; white-space: nowrap;
+}
+html.dark .tag.hold {
+  color: #f3e8ff; background: #3b2460; border-color: #c4b5fd;
+}
+.hold-line {
+  display: inline-flex; align-items: center; gap: 4px;
+  flex: 0 1 auto; flex-wrap: nowrap;
+  min-width: 0; max-width: 100%;
+}
+#signup-list .pending-actions { flex: none; align-self: center; }
+#slots .hold-line .pending-actions { flex: none; gap: 4px; }
+#slots .hold-line .pending-icon {
+  width: 32px; height: 32px; min-width: 32px; min-height: 32px;
+  font-size: 1rem; border-radius: 10px;
+}
