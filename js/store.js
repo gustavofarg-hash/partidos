@@ -81,6 +81,10 @@
 //    Id determinístico (gustavo, martin, lucia). Si la colección está vacía se
 //    siembran los de config.js. Las reglas publicadas la niegan hasta republicar;
 //    mientras tanto el selector sigue mostrando Gustavo y Martín.
+//  expenses/{expenseId} (v268)
+//    date YYYY-MM-DD, amount (>0), description (1..200), uid del organizador,
+//    createdAt, updatedAt. Cada organizador lee y escribe solo los suyos.
+//
 //  El pago y la espera viven en el mismo documento del jugador. Las reglas
 //  publicadas (validPlayer) permiten campos extra, así que receivedBy se puede
 //  escribir sin republicar. La colección organizers sí hay que republicarla.
@@ -122,6 +126,7 @@ import { BACKUP_COLLECTIONS, BACKUP_WRITE_BATCH, COLLECTION_LABELS, RESET_STALLE
 import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, weekRange, rangeMillis } from './log.js';
 import { behaviorDeleteLog, behaviorLog, cleanBehaviorEntry } from './behavior.js';
 import { statsFetchRange } from './stats-range.js';
+import { expenseRecord } from './expenses.js';
 import { activeSuspenderUids, matchOrganizerUids, suspendFlagId } from './guest-block.js';
 import { saveStep } from './save-step.js';
 
@@ -768,6 +773,7 @@ function localCollections(db) {
     links: db.links || {},
     users: {},
     credits: db.credits || {},
+    expenses: db.expenses || {},
     log: db.log || {},
     compensations: db.compensations || {},
     rosterNotes: db.rosterNotes || {},
@@ -854,13 +860,13 @@ class LocalStore {
   async ensureMatch() {}
   _load() {
     try {
-      const db = JSON.parse(localStorage.getItem(this.key)) || { matches: {}, players: {}, roster: {}, organizers: {}, venues: {}, confirmations: {}, settings: {}, credits: {}, contacts: { players: {}, roster: {} } };
-      db.matches ||= {}; db.players ||= {}; db.roster ||= {}; db.organizers ||= {}; db.venues ||= {}; db.confirmations ||= {}; db.settings ||= {}; db.credits ||= {}; db.compensations ||= {}; db.log ||= {}; db.rosterNotes ||= {}; db.behavior ||= {};
+      const db = JSON.parse(localStorage.getItem(this.key)) || { matches: {}, players: {}, roster: {}, organizers: {}, venues: {}, confirmations: {}, settings: {}, credits: {}, expenses: {}, contacts: { players: {}, roster: {} } };
+      db.matches ||= {}; db.players ||= {}; db.roster ||= {}; db.organizers ||= {}; db.venues ||= {}; db.confirmations ||= {}; db.settings ||= {}; db.credits ||= {}; db.expenses ||= {}; db.compensations ||= {}; db.log ||= {}; db.rosterNotes ||= {}; db.behavior ||= {};
       ensureContacts(db);
       migratePhones(db);
       migrateRosterNotes(db);
       return db;
-    } catch { return { matches: {}, players: {}, roster: {}, organizers: {}, venues: {}, confirmations: {}, settings: {}, credits: {}, contacts: { players: {}, roster: {} } }; }
+    } catch { return { matches: {}, players: {}, roster: {}, organizers: {}, venues: {}, confirmations: {}, settings: {}, credits: {}, expenses: {}, contacts: { players: {}, roster: {} } }; }
   }
   _touchConfirmations(db) {
     db.confirmations ||= {};
@@ -953,6 +959,7 @@ class LocalStore {
     const venues = Object.entries(db.venues || {}).map(([id, venue]) => ({ id, ...venue }));
     const prices = db.settings?.prices || null;
     const credits = Object.entries(db.credits || {}).map(([id, row]) => ({ id, ...row }));
+    const expenses = Object.entries(db.expenses || {}).filter(([, row]) => !uid || row?.uid === uid).map(([id, row]) => ({ id, ...row }));
     const compensations = Object.entries(db.compensations || {}).map(([id, row]) => ({ id, ...row }));
     const log = Object.entries(db.log || {})
       .map(([id, row]) => ({ id, ...row }))
@@ -965,7 +972,7 @@ class LocalStore {
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
       players, roster, rosterNotes, suspensions, suspensionHistory, payBatches, behavior, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
-      credits, creditsError: null, creditsReady: true, playersReady: true, compensations, log, logError: '',
+      credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
     }));
   }
@@ -2065,6 +2072,36 @@ class LocalStore {
     if ('active' in (patch || {})) cur.active = patch.active !== false;
     this._save(db);
   }
+
+  async addExpense(input) {
+    const uid = this.actor?.uid || '';
+    const rec = expenseRecord(input, { uid, now: Date.now() });
+    if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-expense' });
+    const db = this._load();
+    db.expenses ||= {};
+    const id = rid();
+    db.expenses[id] = rec.expense;
+    this._save(db);
+    return id;
+  }
+  async updateExpense(id, input) {
+    const uid = this.actor?.uid || '';
+    const db = this._load();
+    const cur = db.expenses?.[id];
+    if (!cur || (uid && cur.uid !== uid)) throw Object.assign(new Error('No está ese gasto'), { code: 'expense-missing' });
+    const rec = expenseRecord({ date: input?.date ?? cur.date, amount: input?.amount ?? cur.amount, description: input?.description ?? cur.description }, { uid: cur.uid, now: Date.now(), existing: cur });
+    if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-expense' });
+    db.expenses[id] = rec.expense;
+    this._save(db);
+  }
+  async deleteExpense(id) {
+    const uid = this.actor?.uid || '';
+    const db = this._load();
+    const cur = db.expenses?.[id];
+    if (!cur || (uid && cur.uid !== uid)) throw Object.assign(new Error('No está ese gasto'), { code: 'expense-missing' });
+    delete db.expenses[id];
+    this._save(db);
+  }
   async exportDatabase(opts = {}) {
     requireAdmin(this.actor);
     return buildBackup(localCollections(this._load()), opts.when);
@@ -2090,6 +2127,7 @@ class LocalStore {
     db.confirmations = structuredClone(docs.confirmations);
     db.links = structuredClone(docs.links);
     db.credits = structuredClone(docs.credits || {});
+    db.expenses = structuredClone(docs.expenses || {});
     db.log = structuredClone(docs.log || {});
     db.compensations = structuredClone(docs.compensations || {});
     db.rosterNotes = structuredClone(docs.rosterNotes || {});
@@ -2111,7 +2149,7 @@ class LocalStore {
     reportBackupProgress(onProgress, 0, 1);
     const db = {
       matches: {}, players: {}, roster: {}, organizers: {}, venues: {},
-      confirmations: {}, settings: {}, links: {}, credits: {}, log: {},
+      confirmations: {}, settings: {}, links: {}, credits: {}, expenses: {}, log: {},
       compensations: {},
       rosterNotes: {}, rosterClaims: {}, rosterRedirects: {}, rosterSuspensions: {}, suspensionHistory: {}, payBatches: {}, behavior: {},
       contacts: { players: {}, roster: {} },
@@ -2167,7 +2205,7 @@ export class FirebaseStore {
     this._compUnscoped = false;
     this._named = {};
     this._unsubs = [];
-    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, compensations: [], playerContacts: {}, rosterContacts: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
+    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
     this._noteMoves = new Set();
     this._rosterReady = false;
     this._logRange = weekRange();
@@ -2423,7 +2461,7 @@ export class FirebaseStore {
     // partido). El partido al final: borrarlo con jugadores hacía fallar el permiso.
     // users no entra: las cuentas para entrar quedan.
     const order = [
-      'links', 'log', 'compensations', 'credits', 'confirmations',
+      'links', 'log', 'compensations', 'credits', 'expenses', 'confirmations',
       'rosterNotes', 'rosterClaims', 'rosterRedirects', 'rosterSuspensions', 'suspensionHistory', 'payBatches', 'behavior',
       'playerContacts', 'rosterContacts', 'phoneGuards', 'players', 'roster', 'organizers',
       'settings', 'venues', 'matches',
@@ -4073,6 +4111,20 @@ export class FirebaseStore {
         this._rehomeNotes();
       }, () => {
         this.state.rosterNotes = {};
+        this._emit();
+      });
+    }
+
+    if (uid) {
+      watch('expenses', query(collection(this.db, 'expenses'), where('uid', '==', uid)), null, (snap) => {
+        this.state.expenses = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        this.state.expensesError = null;
+        this._emit();
+      }, (e) => {
+        this.state.expenses = [];
+        this.state.expensesError = e?.code === 'permission-denied'
+          ? 'No se pueden leer los gastos. Hay que publicar las reglas de Firestore para expenses.'
+          : ('No se pudieron leer los gastos: ' + (e?.message || e?.code || e));
         this._emit();
       });
     }
@@ -6080,6 +6132,30 @@ export class FirebaseStore {
     if ('active' in (patch || {})) next.active = patch.active !== false;
     const { doc, updateDoc } = this.fs;
     await updateDoc(doc(this.db, 'venues', id), next);
+  }
+  async addExpense(input) {
+    const uid = this.actor?.uid || '';
+    const rec = expenseRecord(input, { uid, now: Date.now() });
+    if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-expense' });
+    const { addDoc, collection } = this.fs;
+    const ref = await addDoc(collection(this.db, 'expenses'), rec.expense);
+    return ref.id;
+  }
+  async updateExpense(id, input) {
+    const uid = this.actor?.uid || '';
+    const cur = (this.state.expenses || []).find((row) => row.id === id);
+    if (!cur || (uid && cur.uid !== uid)) throw Object.assign(new Error('No está ese gasto'), { code: 'expense-missing' });
+    const rec = expenseRecord({ date: input?.date ?? cur.date, amount: input?.amount ?? cur.amount, description: input?.description ?? cur.description }, { uid: cur.uid, now: Date.now(), existing: cur });
+    if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-expense' });
+    const { doc, updateDoc } = this.fs;
+    await updateDoc(doc(this.db, 'expenses', id), rec.expense);
+  }
+  async deleteExpense(id) {
+    const uid = this.actor?.uid || '';
+    const cur = (this.state.expenses || []).find((row) => row.id === id);
+    if (!cur || (uid && cur.uid !== uid)) throw Object.assign(new Error('No está ese gasto'), { code: 'expense-missing' });
+    const { doc, deleteDoc } = this.fs;
+    await deleteDoc(doc(this.db, 'expenses', id));
   }
 }
 

@@ -1781,6 +1781,33 @@ service cloud.firestore {
           && d.updatedAt is number
           && d.updatedBy is string && d.updatedBy.size() <= 40;
     }
+    // v268: gastos de Estadísticas. Cada organizador lee y escribe solo los propios.
+    // El admin entra por el catch-all de backup/reset.
+    function validExpense(d) {
+      return d.keys().hasOnly(['date', 'amount', 'description', 'uid', 'createdAt', 'updatedAt'])
+          && d.date is string && d.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && d.amount is number && d.amount > 0 && d.amount <= 1000000000
+          && d.description is string && d.description.size() > 0 && d.description.size() <= 200
+          && d.uid is string && d.uid.size() > 0 && d.uid.size() <= 128
+          && d.createdAt is number && d.createdAt > 0
+          && d.updatedAt is number && d.updatedAt > 0;
+    }
+    match /expenses/{expenseId} {
+      // resource es null si el documento no está (p. ej. un get después de borrar).
+      allow get: if isActiveStaff() && (resource == null || resource.data.uid == request.auth.uid);
+      allow list: if isActiveStaff() && resource.data.uid == request.auth.uid;
+      allow create: if isActiveStaff()
+          && request.resource.data.uid == request.auth.uid
+          && validExpense(request.resource.data)
+          && expenseId.size() > 0 && expenseId.size() <= 80;
+      allow update: if isActiveStaff()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && validExpense(request.resource.data);
+      allow delete: if isActiveStaff() && resource.data.uid == request.auth.uid;
+    }
+
     match /credits/{creditId} {
       allow read: if isActiveStaff();
       allow create, update: if isActiveStaff() && validCredit(request.resource.data)
