@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v282';
+const APP_VERSION = 'f7c-v283';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4670,7 +4670,7 @@ function statsPlayerList() {
 }
 // v245 (pedido 19): los rangos se piden de a uno, en orden (el mes en curso
 // primero). Antes, si uno estaba en curso, los otros se descartaban hasta el
-// próximo render; el Año se pedía entero de una vez.
+// próximo render. v283: en Año el pedido es un solo rango (1/1–ayer), no un mes detrás del otro.
 let statsPump = null;
 function kickStatsPump() {
   const load = app.store?.loadStatsRange;
