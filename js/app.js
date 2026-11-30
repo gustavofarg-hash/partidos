@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v281';
+const APP_VERSION = 'f7c-v282';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2342,14 +2342,13 @@ function renderMatch(id) {
     slots.push(`
       <li class="slot ${i >= cap ? 'extra' : ''}${inviteClass(p)}${app.revealPlayerId === p.id ? ' just-added' : ''}" data-player="${esc(p.id)}">
         <span class="n">${i + 1}</span>
-        <button type="button" class="who" data-profile="${esc(p.id)}">
+        <div class="who" data-profile="${esc(p.id)}">
           ${nameRow(p)}
           <div class="sub">${phoneSub(p)}
-            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p)}${i >= cap ? '<span class="tag">Excede el cupo</span>' : ''}</div>
+            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p, { buttons: !readOnly })}${i >= cap ? '<span class="tag">Excede el cupo</span>' : ''}</div>
           ${payMarkup(p)}
           ${promoBadge(p)}
-        </button>
-        ${readOnly ? '' : holdButtons(p)}
+        </div>
         ${slotSide(p, m, readOnly, payText)}
       </li>`);
   }
@@ -2430,15 +2429,19 @@ function renderMatch(id) {
     if (accept) {
       const player = app.players.find((p) => p.id === accept.dataset.accept);
       if (player) confirmPlayerPlace(player, 'Lugar confirmado');
-      return;
+      return true;
     }
     const reject = e.target.closest('[data-reject]');
     if (reject) {
       rejectPendingSpot(app.players.find((p) => p.id === reject.dataset.reject));
-      return;
+      return true;
     }
     const promote = e.target.closest('[data-promote]');
-    if (promote) return promoteToMatch(m, app.players.find((p) => p.id === promote.dataset.promote), promote.disabled);
+    if (promote) {
+      promoteToMatch(m, app.players.find((p) => p.id === promote.dataset.promote), promote.disabled);
+      return true;
+    }
+    return false;
   };
   const noPlayAdd = $('#no-play-add');
   if (noPlayAdd) noPlayAdd.onclick = () => openNoPlayAdd(m);
@@ -2454,7 +2457,7 @@ function renderMatch(id) {
   };
   $('#wait-list').onclick = (e) => {
     if (claimActionBarTap(e, m)) return;
-    onRow(e);
+    if (onRow(e)) return;
     const up = e.target.closest('[data-wait-up]');
     if (up) return moveWait(m.id, up.dataset.waitUp, -1, up.disabled);
     const down = e.target.closest('[data-wait-down]');
@@ -2466,7 +2469,7 @@ function renderMatch(id) {
   };
   $('#slots').onclick = (e) => {
     if (claimActionBarTap(e, m)) return;
-    onRow(e);
+    if (onRow(e)) return;
     const pay = e.target.closest('[data-pay]');
     if (pay) return openPaymentForm(m, app.players.find((p) => p.id === pay.dataset.pay));
     const free = e.target.closest('[data-free]');
@@ -2616,22 +2619,23 @@ function noPlaySection(m, readOnly) {
     ${noPlayAddButton(m, readOnly)}`;
 }
 
-function confirmTag(p) {
+function confirmTag(p, { buttons = false } = {}) {
   const s = confirmStatus(p);
   if (!s) return '';
   if (p?.tentative === true) {
     const note = s.note ? `<span class="${s.said === 'si' ? 'reserved-said' : 'reserved-free'}">${esc(s.note)}</span>` : '';
-    return `<span class="tag hold">${esc(PENDING_HOLD_LABEL)}</span>${note}`;
+    const actions = buttons ? holdButtons(p) : '';
+    return `<span class="hold-line"><span class="tag hold">${esc(PENDING_HOLD_LABEL)}</span>${actions}</span>${note}`;
   }
   return `<span class="confirm-tag ${s.cls}">${s.text}</span>`;
 }
-/** v281: ✅❌ al lado del chip «A Confirmar». Si no puede decidir (otro organizador), solo el chip. */
+/** v281/v282: ✅❌ a la derecha del chip «A Confirmar». Si no puede decidir (otro organizador), solo el chip. */
 function holdButtons(p) {
   if (!isPendingHold(p) || !canConfirmSpot(p, actor().uid)) return '';
-  return `<div class="pending-actions">
+  return `<span class="pending-actions">
       <button type="button" class="pending-icon" data-accept="${esc(p.id)}" aria-label="Confirmar" title="Confirmar">✅</button>
       <button type="button" class="pending-icon" data-reject="${esc(p.id)}" aria-label="Rechazar" title="Rechazar">❌</button>
-    </div>`;
+    </span>`;
 }
 function clearReservedSpot(player) {
   if (!player || !isPendingHold(player) || !canConfirmSpot(player, actor().uid)) return;
