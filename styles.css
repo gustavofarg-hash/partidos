@@ -1593,3 +1593,84 @@ html:root .sheet select:focus {
 html:root .slot .n { background: var(--lime); color: var(--lime-ink); }
 html:root .level-badge { background: var(--lime); color: var(--lime-ink); }
 html:root #trial-banner { background: #7a1010; color: #fff; }
+
+/* v279: ficha, partidos del mes y tarjetas de crédito/deuda (propuesta-e). */
+.played-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.played-item {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; box-shadow: var(--shadow);
+}
+.played-main { flex: 1; min-width: 0; }
+.played-when { font-weight: 700; }
+.played-meta { margin-top: 2px; font-size: 0.8125rem; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.org {
+  flex: none; font-weight: 800; font-size: 0.8125rem; line-height: 1.2;
+  padding: 4px 8px; border-radius: 999px; border: 1px solid transparent;
+  white-space: nowrap;
+}
+.org-gus { color: #15803d; background: #e3f4e8; border-color: #8fb82a; }
+.org-martin { color: #0369a1; background: #e8f1fc; border-color: #8bb4e8; }
+.org-0 { color: #7c3aed; background: #f3e8ff; border-color: #c4b5fd; }
+.org-1 { color: #b45309; background: #fff4e5; border-color: #fdba74; }
+.org-2 { color: #be123c; background: #ffe4e6; border-color: #fda4af; }
+.org-3 { color: #0f766e; background: #e6fffa; border-color: #5eead4; }
+.org-4 { color: #1d4ed8; background: #e8eefc; border-color: #93c5fd; }
+.org-5 { color: #6b21a8; background: #f5e8ff; border-color: #d8b4fe; }
+@media (prefers-color-scheme: dark) {
+  .org-gus { color: #4ade80; background: #12301f; border-color: #3d8f5a; }
+  .org-martin { color: #7dd3fc; background: #0f2a3a; border-color: #3d6ea8; }
+  .org-0 { color: #d8b4fe; background: #2a1a3d; border-color: #7c3aed; }
+  .org-1 { color: #fdba74; background: #3a2410; border-color: #b45309; }
+  .org-2 { color: #fda4af; background: #3a151c; border-color: #be123c; }
+  .org-3 { color: #5eead4; background: #0f2a28; border-color: #0f766e; }
+  .org-4 { color: #93c5fd; background: #152444; border-color: #1d4ed8; }
+  .org-5 { color: #e9d5ff; background: #2a1540; border-color: #7c3aed; }
+}
+html.dark .org-gus { color: #4ade80; background: #12301f; border-color: #3d8f5a; }
+html.dark .org-martin { color: #7dd3fc; background: #0f2a3a; border-color: #3d6ea8; }
+html.dark .org-0 { color: #d8b4fe; background: #2a1a3d; border-color: #7c3aed; }
+html.dark .org-1 { color: #fdba74; background: #3a2410; border-color: #b45309; }
+html.dark .org-2 { color: #fda4af; background: #3a151c; border-color: #be123c; }
+html.dark .org-3 { color: #5eead4; background: #0f2a28; border-color: #0f766e; }
+html.dark .org-4 { color: #93c5fd; background: #152444; border-color: #1d4ed8; }
+html.dark .org-5 { color: #e9d5ff; background: #2a1540; border-color: #7c3aed; }
+.totals-card {
+  margin-top: 12px;
+  background: #f4f8f5;
+  border: 1.5px solid #8aa894;
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+@media (prefers-color-scheme: dark) {
+  .totals-card { background: #1a2a21; border-color: #5f8170; }
+}
+html.dark .totals-card { background: #1a2a21; border-color: #5f8170; }
+.totals-card ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.totals-card li {
+  display: flex; justify-content: space-between; gap: 10px; align-items: baseline;
+  font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.totals-card .amt { white-space: nowrap; font-weight: 800; }
+.totals-card .grand {
+  margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--line);
+  font-weight: 800;
+}
+.money-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+}
+.credit-card { border-color: #86b089; background: #eef7ef; }
+.debt-card { border-color: #f0b4b4; background: #fde8e8; }
+@media (prefers-color-scheme: dark) {
+  .credit-card { border-color: #3d8f5a; background: #15241b; }
+  .debt-card { border-color: #8a3030; background: #241616; }
+}
+html.dark .credit-card { border-color: #3d8f5a; background: #15241b; }
+html.dark .debt-card { border-color: #8a3030; background: #241616; }
+.money-card .credit-stack,
+.money-card .debt-stack { gap: 2px; }

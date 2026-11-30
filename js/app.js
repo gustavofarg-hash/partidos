@@ -21,7 +21,7 @@ import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
-import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
+import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
 import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
@@ -46,7 +46,7 @@ import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './c
 import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
-import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
+import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, monthRange, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
 import { DB_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
 import { saveStep, saveStepText, withSaveStep } from './save-step.js';
 import { BACKUP_COLLECTIONS, BACKUP_LOADED_OK, COLLECTION_LABELS, backupFilename, backupProgressText, backupSurfaceMessage, clearTrialResume, parseBackup, readTrialResume, resetProgressText, trialBackupResultText, trialResumeId, writeTrialResume } from './backup.js';
@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v277';
+const APP_VERSION = 'f7c-v279';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4519,8 +4519,50 @@ function profilePayLine(person) {
   return `<p class="hint" id="stat-pay">${esc(money.text)}</p>${split}`;
 }
 
+function monthPlayedSection(person) {
+  ensureCurrentStatsMonth();
+  const today = todayISO();
+  const waiting = typeof app.store?.loadStatsRange === 'function' && !statsMonthReady(today.slice(0, 7));
+  if (waiting) {
+    return `<section class="profile-block" id="month-played">
+      <h2>Este mes</h2>
+      <p class="hint" id="month-played-wait">Cargando el mes…</p>
+    </section>`;
+  }
+  const who = rosterIdentity(person);
+  const stats = monthPlayedStats({
+    ...who,
+    players: statsPlayerList(),
+    matches: statsMatchList(),
+    prices: livePrices(),
+    venues: app.venues,
+    staff: staffUsers(app.users).map((user) => ({ uid: user.uid || user.id || '', name: user.name || '' })),
+  });
+  const list = stats.rows.length
+    ? `<ul class="played-list" id="month-played-list">${stats.rows.map((row) => `<li class="played-item">
+        <div class="played-main">
+          <div class="played-when">${esc(row.when)}</div>
+          <div class="played-meta">${esc(row.meta)}</div>
+        </div>
+        <span class="org org-${esc(row.tone)}">${esc(row.label)}</span>
+      </li>`).join('')}</ul>`
+    : '';
+  const totals = stats.rows.length
+    ? `<div class="totals-card" id="month-played-totals">
+        <ul>${stats.totals.map((row) => `<li><span>Con ${esc(row.name)}: ${row.count === 1 ? '1 partido' : `${row.count} partidos`}</span><span class="amt">${esc(row.amountText)}</span></li>`).join('')}
+          <li class="grand"><span>Total general: ${stats.count === 1 ? '1 partido' : `${stats.count} partidos`}</span><span class="amt">${esc(formatARS(stats.totalAmount))}</span></li>
+        </ul>
+      </div>`
+    : '';
+  return `<section class="profile-block" id="month-played">
+    <h2 id="month-played-title">${esc(stats.title)}</h2>
+    ${list}
+    ${totals}
+  </section>`;
+}
+
 function profileMoney(person) {
-  const panel = playerPanelPieces(null, person, PROFILE_PANEL, '');
+  const panel = playerPanelPieces(null, person, PROFILE_PANEL, '', { moneyCards: true });
   return { panel, html: `
     <section class="profile-block" id="debt">
       ${panel.balance}
@@ -4607,11 +4649,9 @@ function statsPlayerList() {
 // primero). Antes, si uno estaba en curso, los otros se descartaban hasta el
 // próximo render; el Año se pedía entero de una vez.
 let statsPump = null;
-function requestStatsRanges(mode, id) {
+function kickStatsPump() {
   const load = app.store?.loadStatsRange;
-  if (typeof load !== 'function') return;
-  app.statsWanted = statsRangesFor({ mode, id, today: todayISO(), monthsBack: app.statsMonthsBack || 0, pickedMonths: app.statsPickedMonths || [] });
-  if (statsPump) return;
+  if (typeof load !== 'function' || statsPump) return;
   statsPump = (async () => {
     for (let guard = 0; guard < 40; guard += 1) {
       const next = (app.statsWanted || []).find((range) => !statsRangeReady(range.from, range.to));
@@ -4620,6 +4660,24 @@ function requestStatsRanges(mode, id) {
       if (!ok && !statsRangeReady(next.from, next.to)) break;
     }
   })().finally(() => { statsPump = null; });
+}
+function requestStatsRanges(mode, id) {
+  const load = app.store?.loadStatsRange;
+  if (typeof load !== 'function') return;
+  app.statsWanted = statsRangesFor({ mode, id, today: todayISO(), monthsBack: app.statsMonthsBack || 0, pickedMonths: app.statsPickedMonths || [] });
+  kickStatsPump();
+}
+/** v279: la ficha del mes actual reusa loadStatsRange; si el historial (30) no cubre el mes, pide lo que falta. */
+function ensureCurrentStatsMonth() {
+  const load = app.store?.loadStatsRange;
+  if (typeof load !== 'function') return;
+  const range = monthRange(todayISO().slice(0, 7), todayISO());
+  if (!range) return;
+  const wanted = app.statsWanted || [];
+  if (!wanted.some((row) => row.from === range.from && row.to === range.to)) {
+    app.statsWanted = [range, ...wanted];
+  }
+  kickStatsPump();
 }
 function statsRangeReady(from, to) {
   const ready = app.store?.statsRangeReady;
@@ -5331,9 +5389,6 @@ function renderProfile(id) {
     replaceView(`<div class="empty"><div class="big">👤</div><p><b>No encontramos este jugador.</b></p><p class="small">${app.rosterError ? esc(app.rosterError) : 'Puede que lo hayan borrado de Jugadores.'}</p><p><a class="btn" href="#/jugadores">Volver a Jugadores</a></p></div>`);
     return;
   }
-  const who = rosterIdentity(person);
-  const stats = playerStats({ ...who, players: app.players, matches: app.matches });
-  const record = playerRecord({ ...who, players: app.players, matches: app.matches, organizer: staffActor() });
   const positions = new Set(person.positions || []);
   const level = storedLevel(person.level);
   const own = canEditRoster(person, actor());
@@ -5372,14 +5427,7 @@ function renderProfile(id) {
         <h2>Posiciones</h2>
         <div class="chips" id="positions">${POSITIONS.map((pos) => `<button type="button" class="btn chip ${positions.has(pos) ? 'on' : ''}" data-pos="${esc(pos)}"${own ? '' : ' disabled'}>${esc(pos)}</button>`).join('')}</div>
       </section>
-      <section class="profile-block" id="stats">
-        <h2>Partidos jugados</h2>
-        <p class="stat-summary" id="stat-times">${stats.played ? `Jugó ${stats.played} ${stats.played === 1 ? 'vez' : 'veces'}` : 'Todavía no jugó'}</p>
-        ${stats.summary ? `<p class="stat-summary" id="stat-summary">${esc(stats.summary)}</p>` : ''}
-        ${stats.dates.length ? `<ul class="stat-dates">${stats.dates.map((d) => `<li>${esc(d.label)}</li>`).join('')}</ul>` : '<p class="hint">Cuenta solo partidos que ya pasaron, en la lista principal.</p>'}
-        ${profilePayLine(person)}
-        ${record.confirmText ? `<p class="hint" id="stat-confirm">${esc(record.confirmText)}</p>` : ''}
-      </section>
+      ${monthPlayedSection(person)}
       ${money.html}
       ${conduct.html}
     </article>`);
@@ -5835,8 +5883,8 @@ function partidosSection(person) {
   });
   const empty = rows.length ? '' : '<p class="empty-wait" id="signup-empty">No hay partidos próximos.</p>';
   return `<section class="profile-block" id="partidos">
-    <h2>Partidos</h2>
-    <p class="hint">Elegí los próximos y anotalo de una. Si el partido está completo, va a la lista de espera.</p>
+    <h2>Próximos partidos:</h2>
+    <p class="hint">Para anotarlo marcá los partidos y al final tocá el botón Anotar. Si el partido está completo lo agrega a la lista de espera.</p>
     ${activeSuspensions(app.suspensions, person.id).some((row) => row.ownerUid === actor().uid) ? `<p class="hint" id="signup-suspended">${esc(SUSPENDED_TEXT)}</p>` : ''}
     <ul class="slots" id="signup-list">${rows.join('')}</ul>
     ${empty}
@@ -7987,7 +8035,7 @@ function statsPlayerHash(id) {
  * Apodo, saldo a favor, deuda, crédito disponible, notas y Ver estadísticas.
  * El mismo bloque en el menú del partido y en el perfil.
  */
-function playerPanelPieces(player, person, ids, debtKey) {
+function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   const keys = creditKeysOf(player, person);
   const me = staffActor();
   let credits = [];
@@ -8029,7 +8077,9 @@ function playerPanelPieces(player, person, ids, debtKey) {
     : '';
   const creditStack = button ? `<div class="credit-stack">${button}</div>` : '';
   const debtStack = (debtHtml || rows) ? `<div class="debt-stack">${debtHtml}${rows}</div>` : '';
-  const balance = `<div class="player-balance" id="${ids.balance}">${creditStack}${debtStack}</div>`;
+  const creditBlock = opts.moneyCards && creditStack ? `<div class="money-card credit-card">${creditStack}</div>` : creditStack;
+  const debtBlock = opts.moneyCards && debtStack ? `<div class="money-card debt-card">${debtStack}</div>` : debtStack;
+  const balance = `<div class="player-balance" id="${ids.balance}">${creditBlock}${debtBlock}</div>`;
   const rosterPerson = panelRosterPerson(player, person);
   const notesHtml = notesMarkup(rosterPerson);
   const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver movimientos</button>`;
