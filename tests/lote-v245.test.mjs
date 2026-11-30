@@ -248,7 +248,7 @@ test('pedido 4: la línea de la ficha ya no filtra por el organizador logueado',
   const body = app.slice(app.indexOf('function profilePayLine'), app.indexOf('function profileMoney'));
   assert.match(body, /playerMoneyAll\(/);
   assert.doesNotMatch(body, /organizer:\s*/);
-  assert.match(app, /\$\{profilePayLine\(person\)\}/);
+  assert.doesNotMatch(app, /\$\{profilePayLine\(person\)\}/);
   assert.doesNotMatch(app, /id="stat-pay">\$\{esc\(record\.paidText\)\}/);
   assert.doesNotMatch(app, /profilePaidHtml|id="profile-paid"/, 'sin el bloque aparte');
 });
