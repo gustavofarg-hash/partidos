@@ -462,6 +462,7 @@ test('el backup del tamaño real se carga, el admin sigue por uid y el error no 
       links: 478,
       users: 3,
       credits: 0,
+      expenses: 0,
       log: 0,
       compensations: 0,
       rosterNotes: 0,
@@ -475,7 +476,7 @@ test('el backup del tamaño real se carga, el admin sigue por uid y el error no 
     const summary = await store.importDatabase(backup);
     assert.deepEqual(summary.counts, {
       matches: 28, players: 122, roster: 61, venues: 3, organizers: 0, settings: 0,
-      confirmations: 144, playerContacts: 42, rosterContacts: 18, links: 478, users: 3, credits: 0, log: 0, compensations: 0,
+      confirmations: 144, playerContacts: 42, rosterContacts: 18, links: 478, users: 3, credits: 0, expenses: 0, log: 0, compensations: 0,
       rosterNotes: 0, rosterClaims: 0, rosterRedirects: 0, rosterSuspensions: 0, suspensionHistory: 0, payBatches: 0, behavior: 0,
     });
     assert.ok(sizes.length > 20);

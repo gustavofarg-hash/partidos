@@ -27,6 +27,7 @@ import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWri
 import { amountOwed, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
+import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverDayLabel, leftoverPeriodLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
 import { addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
@@ -54,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v267';
+const APP_VERSION = 'f7c-v268';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -233,6 +234,8 @@ const app = {
   credits: [],
   creditsError: null,
   creditsReady: false,
+  expenses: [],
+  expensesError: null,
   playersReady: false,
   log: [],
   logError: '',
@@ -4559,6 +4562,11 @@ function renderStats(r) {
   else body += statsPeriodBody(mode === 'anio' ? 'year' : 'month', r.id);
   if (!replaceView(`<div id="stats-view"><h2 class="section" id="stats-title">${esc(current.title)}</h2>${seg}${body}</div>`)) return;
   bindStatsMore();
+  if (r.id) {
+    if (mode === 'dia') bindStatsExpenses('day', r.id);
+    else if (mode === 'mes') bindStatsExpenses('month', r.id);
+    else if (mode === 'anio') bindStatsExpenses('year', r.id);
+  }
   const input = $('#stats-q');
   if (input) {
     bindComposedSearch(input, () => {
@@ -4812,10 +4820,12 @@ function statsDayBody(id) {
       <p class="stats-match-signed">Anotaste: ${esc(spotCountLabel(row.spots))}</p>
       <p class="stats-match-paid">Pagaron: ${esc(formatARS(row.paid))}</p>
     </section>`).join('');
+  const entitled = dayShare(wanted, dayMatches, todayCounts);
   return `
     <p class="hint"><a href="${statsHash('dia')}">Todos los días</a></p>
     <h2 class="section" id="stats-day">${esc(capitalize(labelDate(wanted)))}</h2>
-    <p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(dayShare(wanted, dayMatches, todayCounts)))}</p>
+    <p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(entitled))}</p>
+    ${statsExpenseBlock('day', wanted, entitled)}
     <p id="stats-day-signed">Anotaste en el día: ${esc(spotCountLabel(summary.spots))}</p>
     <p id="stats-day-paid">Pagaron: ${esc(formatARS(summary.paid))}</p>
     ${blocks}`;
@@ -4829,6 +4839,120 @@ function spotCountLabel(n) {
 function entitledLabel(amount) {
   return `Te correspondió: ${formatARS(amount || 0)}`;
 }
+
+function statsExpenseBlock(grain, key, entitled) {
+  const range = expenseRange(grain, key, todayISO());
+  const spent = range ? expenseTotal(app.expenses || [], range.from, range.to) : 0;
+  const left = expenseLeftover(entitled, spent);
+  const leftover = grain === 'day' ? leftoverDayLabel(key, todayISO()) : leftoverPeriodLabel(grain);
+  const add = grain === 'year' ? '' : '<button type="button" class="btn" id="expense-add">Ingresar gasto</button>';
+  const err = app.expensesError ? `<p class="hint" id="stats-expenses-error">${esc(app.expensesError)}</p>` : '';
+  return `
+    <div class="stats-expenses" id="stats-expenses">
+      ${add}
+      ${err}
+      <button type="button" class="btn stats-spent" id="stats-spent">${esc(spentLabel(grain))}: ${esc(formatARS(spent))}</button>
+      <p class="stats-leftover" id="stats-leftover">${esc(leftover)}: ${esc(formatARS(left))}</p>
+    </div>`;
+}
+function bindStatsExpenses(grain, key) {
+  const add = $('#expense-add');
+  if (add) add.onclick = () => openExpenseForm({ grain, key });
+  const spent = $('#stats-spent');
+  if (spent) spent.onclick = () => openExpenseList({ grain, key });
+}
+function openExpenseForm({ grain, key, expense } = {}) {
+  const today = todayISO();
+  const fixed = grain === 'day';
+  const bounds = expenseDateBounds(grain, key, today);
+  const date = expense?.date || defaultExpenseDate(grain, key, today);
+  const dateField = fixed
+    ? `<div class="field"><span>Fecha</span><p class="expense-date-fixed" id="expense-date-label">${esc(capitalize(labelDate(date)))}</p><input type="hidden" name="date" value="${esc(date)}"></div>`
+    : `<label class="field"><span>Fecha</span><input type="date" name="date" required min="${esc(bounds?.min || '')}" max="${esc(bounds?.max || '')}" value="${esc(date)}"></label>`;
+  const title = expense ? 'Editar gasto' : 'Ingresar gasto';
+  const amountValue = expense && Number.isFinite(Number(expense.amount)) ? String(expense.amount).replace('.', ',') : '';
+  openSheet(`<form id="expense-form">
+    <h3>${esc(title)}</h3>
+    ${dateField}
+    <label class="field"><span>Importe</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${esc(amountValue)}"></label>
+    <label class="field"><span>Descripción</span><input name="description" type="text" maxlength="200" required value="${esc(expense?.description || '')}"></label>
+    <div class="field"><div class="err" id="expense-err"></div></div>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">Guardar</button></div>
+  </form>`);
+  const form = $('#expense-form');
+  const err = $('#expense-err');
+  const showErr = (msg) => { if (err) err.textContent = msg || ''; };
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const money = parseExpenseAmount(data.get('amount'));
+    if (!money.ok) { showErr(money.error); return; }
+    const desc = cleanExpenseDescription(data.get('description'));
+    if (!desc.ok) { showErr(desc.error); return; }
+    let picked = String(data.get('date') || '').trim();
+    if (fixed) picked = date;
+    if (bounds && (picked < bounds.min || picked > bounds.max)) {
+      showErr('La fecha tiene que ser de ese mes.');
+      return;
+    }
+    const payload = { date: picked, amount: money.amount, description: desc.description };
+    const save = expense
+      ? app.store.updateExpense(expense.id, payload)
+      : app.store.addExpense(payload);
+    Promise.resolve(save).then(() => {
+      closeSheet();
+      toast(expense ? 'Gasto actualizado' : 'Gasto guardado');
+    }).catch((error) => {
+      showErr(error?.message || 'No se pudo guardar el gasto.');
+    });
+  });
+}
+function openExpenseList({ grain, key } = {}) {
+  const today = todayISO();
+  const range = expenseRange(grain, key, today);
+  const rows = range ? expensesInRange(app.expenses || [], range.from, range.to) : [];
+  const canEdit = grain !== 'year';
+  const items = rows.length
+    ? rows.map((row) => {
+        const actions = canEdit
+          ? `<div class="expense-actions"><button type="button" class="btn" data-expense-edit="${esc(row.id)}">Editar</button><button type="button" class="btn danger" data-expense-del="${esc(row.id)}">Borrar</button></div>`
+          : '';
+        return `<li data-expense="${esc(row.id)}"><div><div class="name">${esc(numericDate(row.date))} · ${esc(formatARS(row.amount))}</div><div class="sub">${esc(row.description || '')}</div></div>${actions}</li>`;
+      }).join('')
+    : '<li class="empty-wait">No hay gastos en este período.</li>';
+  openSheet(`<div id="expense-list-sheet">
+    <h3>${esc(spentLabel(grain))}</h3>
+    <ul class="expense-list" id="expense-list">${items}</ul>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>
+  </div>`);
+  app.refreshExpenseSheet = () => {
+    if (sheet.open && $('#expense-list-sheet')) openExpenseList({ grain, key });
+  };
+  const list = $('#expense-list');
+  if (!list || !canEdit) return;
+  list.addEventListener('click', async (event) => {
+    const edit = event.target.closest('[data-expense-edit]');
+    if (edit) {
+      const row = (app.expenses || []).find((item) => item.id === edit.getAttribute('data-expense-edit'));
+      if (row) openExpenseForm({ grain, key, expense: row });
+      return;
+    }
+    const del = event.target.closest('[data-expense-del]');
+    if (!del) return;
+    const row = (app.expenses || []).find((item) => item.id === del.getAttribute('data-expense-del'));
+    if (!row) return;
+    const ok = await askConfirm(`¿Borrar el gasto de ${formatARS(row.amount)} (${row.description})?`, { danger: true, okText: 'Borrar' });
+    if (!ok) return;
+    try {
+      await app.store.deleteExpense(row.id);
+      toast('Gasto borrado');
+      if (sheet.open && $('#expense-list-sheet')) openExpenseList({ grain, key });
+    } catch (error) {
+      toast(error?.message || 'No se pudo borrar el gasto.');
+    }
+  });
+}
+
 function periodCountLabel(bucket) {
   const matches = `${bucket.matches} ${bucket.matches === 1 ? 'partido' : 'partidos'}`;
   const n = bucket.players;
@@ -4882,7 +5006,8 @@ function statsPeriodBody(grain, id) {
   const bucket = buckets.find((item) => item.key === id);
   if (!bucket) return `<div class="empty"><p><b>No hay datos de ese período.</b></p><p><a class="btn" href="${statsHash(mode)}">Volver a la lista</a></p></div>`;
   const cancelled = bucket.cancelled > 0 ? `<p class="hint">${bucket.cancelled} ${bucket.cancelled === 1 ? 'cancelado, no suma' : 'cancelados, no suman'}.</p>` : '';
-  const mine = `<p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(shares.get(bucket.key) || 0))}</p>${ready(bucket.key) ? '' : `<p id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</p>`}`;
+  const entitled = shares.get(bucket.key) || 0;
+  const mine = `<p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(entitled))}</p>${ready(bucket.key) ? '' : `<p id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</p>`}${statsExpenseBlock(grain, bucket.key, entitled)}`;
   return `
     <p class="hint"><a href="${statsHash(mode)}">Todos</a></p>
     <h2 class="section" id="stats-period">${esc(bucket.label)}</h2>
@@ -9364,6 +9489,7 @@ async function boot() {
       app.store.setLogStaff(users);
     }
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
+    if (sheet.open && app.refreshExpenseSheet) app.refreshExpenseSheet();
     // v253: en Usuarios no se redibuja con cada cambio, salvo cuando la lista llega por primera vez (sale de «Cargando…»).
     const usersArrived = app.usersShown === false && app.session.usersReady !== false;
     app.usersShown = app.session.usersReady !== false;
@@ -9445,6 +9571,8 @@ async function boot() {
     app.credits = credits || [];
     app.creditsError = creditsError || null;
     app.creditsReady = view.creditsReady === true;
+    app.expenses = Array.isArray(view.expenses) ? view.expenses : [];
+    app.expensesError = view.expensesError || null;
     app.playersReady = view.playersReady === true;
     if (app.guestPlayer) app.shareOrganizer = view.shareOrganizer || null;
     app.guestShareError = view.guestShareError || '';
@@ -9472,7 +9600,7 @@ async function boot() {
     if (!app.guestPlayer && pricesError && pricesError !== app.pricesError) showError(adminOnlyDetail(pricesError, isAdminUser()));
     app.pricesError = pricesError || null;
     app.loaded = true;
-    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = stamp !== app.viewStamp;
     app.viewStamp = stamp;
     scheduleRetroactiveAutoCredit();
