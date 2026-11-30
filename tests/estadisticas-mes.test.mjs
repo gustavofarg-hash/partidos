@@ -22,10 +22,10 @@ test('rangos: el mes en curso siempre; otro mes o el año solo si se eligen', ()
   assert.deepEqual(statsRangesFor({ mode: 'mes', today, monthsBack: 2 }).map((r) => r.from), ['2026-11-01']);
   assert.deepEqual(statsRangesFor({ mode: 'dia', today, monthsBack: 2 }).map((r) => r.from), ['2026-11-01', '2026-10-01', '2026-09-01']);
   assert.deepEqual(statsRangesFor({ mode: 'mes', today, pickedMonths: ['2026-09', '2026-10'] }).map((r) => r.from), ['2026-11-01', '2026-10-01', '2026-09-01']);
-  // v245: el año va de a un mes, del más nuevo al más viejo.
-  assert.deepEqual(statsRangesFor({ mode: 'anio', today }).at(-1), { from: '2026-01-01', to: '2026-01-31' });
-  assert.equal(statsRangesFor({ mode: 'anio', today }).length, 11);
-  assert.deepEqual(statsRangesFor({ mode: 'anio', id: '2025', today }).at(-1), { from: '2025-01-01', to: '2025-01-31' });
+  // v283: el año va en un solo rango (1/1–ayer, o 1/1–31/12 si es un año anterior).
+  assert.deepEqual(statsRangesFor({ mode: 'anio', today }), [{ from: '2026-01-01', to: '2026-11-22' }]);
+  assert.deepEqual(statsRangesFor({ mode: 'anio', id: '2025', today }), [{ from: '2025-01-01', to: '2025-12-31' }]);
+  assert.deepEqual(statsRangesFor({ mode: 'anio', today, monthsBack: 3 }), [{ from: '2026-01-01', to: '2026-11-22' }]);
   // El 1 del mes no hay días pasados del mes.
   assert.deepEqual(statsRangesFor({ mode: 'mes', today: '2026-12-01' }), []);
   assert.equal(monthRange('2026-02', '2026-03-10').to, '2026-02-28');
@@ -43,6 +43,11 @@ test('qué falta pedir: del 1 hasta el día anterior al más viejo cargado', () 
   assert.equal(statsFetchRange({ from: '2026-11-01', to: '2026-11-22', loaded: { ...loaded, oldest: '2026-10-28' } }), null);
   // Ya pedido en la sesión.
   assert.equal(statsFetchRange({ from: '2026-11-01', to: '2026-11-22', loaded, covered: [{ from: '2026-11-01', to: '2026-11-08' }] }), null);
+  // El año recorta el mes en curso ya pedido: queda lo anterior, en un solo rango.
+  assert.deepEqual(statsFetchRange({
+    from: '2026-01-01', to: '2026-11-22', loaded,
+    covered: [{ from: '2026-11-01', to: '2026-11-08' }],
+  }), { from: '2026-01-01', to: '2026-10-31' });
   // Historial filtrado por fecha: se pide el rango entero.
   assert.deepEqual(statsFetchRange({ from: '2026-10-01', to: '2026-10-31', loaded: null }), { from: '2026-10-01', to: '2026-10-31' });
   const live = [{ id: 'a', v: 1 }];

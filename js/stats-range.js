@@ -69,10 +69,25 @@ export function monthRange(ym, today) {
 }
 
 /**
- * Los rangos que necesita la pantalla. Siempre el mes en curso. Un mes, un
+ * Días pasados de un año: del 1/1 al 31/12, o hasta ayer si es el año en curso.
+ * Null si no hay ninguno (año futuro o 1 de enero).
+ */
+export function yearRange(year, today) {
+  if (!YEAR.test(String(year || '')) || !DAY.test(today || '')) return null;
+  const from = `${year}-01-01`;
+  const end = String(year) < today.slice(0, 4)
+    ? `${year}-12-31`
+    : (String(year) === today.slice(0, 4) ? addDays(today, -1) : '');
+  return end && from <= end ? { from, to: end } : null;
+}
+
+/**
+ * Los rangos que necesita la pantalla. Siempre el mes en curso (excepto en Año:
+ * ahí va un solo rango, del 1/1 hasta ayer o el 31/12). Un mes, un
  * día de otro mes o el año, solo cuando se eligen. `monthsBack`: los meses
  * anteriores que se pidieron con «Cargar más» en Día (no en Mes).
  * `pickedMonths`: meses elegidos a mano en Estadísticas > Mes.
+ * v283: Año no se pide mes por mes en serie.
  */
 export function statsRangesFor({ mode, id = '', today, monthsBack = 0, pickedMonths = [] } = {}) {
   if (!DAY.test(today || '')) return [];
@@ -80,6 +95,12 @@ export function statsRangesFor({ mode, id = '', today, monthsBack = 0, pickedMon
   const push = (range) => {
     if (range && !out.some((row) => row.from === range.from && row.to === range.to)) out.push(range);
   };
+  const key = String(id || '');
+  if (mode === 'anio') {
+    const year = YEAR.test(key) ? key : today.slice(0, 4);
+    push(yearRange(year, today));
+    return out;
+  }
   const current = today.slice(0, 7);
   push(monthRange(current, today));
   if (mode !== 'mes') {
@@ -91,14 +112,8 @@ export function statsRangesFor({ mode, id = '', today, monthsBack = 0, pickedMon
       if (ym !== current) push(monthRange(ym, today));
     }
   }
-  const key = String(id || '');
   if (mode === 'mes' && MONTH.test(key) && canPickStatsMonth(key, today)) push(monthRange(key, today));
   if (mode === 'dia' && DAY.test(key)) push(monthRange(key.slice(0, 7), today));
-  if (mode === 'anio') {
-    // v245 (pedido 19): el año se pide de a un mes, del más nuevo al más viejo,
-    // en vez de todo junto. El total se muestra como parcial hasta tener los 12.
-    for (const ym of yearMonths(YEAR.test(key) ? key : today.slice(0, 4), today)) push(monthRange(ym, today));
-  }
   return out;
 }
 
@@ -140,8 +155,26 @@ export function statsFetchRange({ from, to, loaded = null, covered = [] } = {}) 
     }
   }
   if (from > end) return null;
-  if ((covered || []).some((row) => row && row.from <= from && row.to >= end)) return null;
-  return { from, to: end };
+  let start = from;
+  // Recorta puntas ya pedidas en la sesión (p.ej. el mes en curso, y después el año).
+  for (const row of covered || []) {
+    if (!row || !DAY.test(row.from || '') || !DAY.test(row.to || '')) continue;
+    if (row.from <= start && row.to >= end) return null;
+    if (row.from <= start && row.to >= start && row.to < end) {
+      const next = addDays(row.to, 1);
+      if (next > start) start = next;
+    }
+  }
+  for (const row of covered || []) {
+    if (!row || !DAY.test(row.from || '') || !DAY.test(row.to || '')) continue;
+    if (row.to >= end && row.from <= end && row.from > start) {
+      const prev = addDays(row.from, -1);
+      if (prev < end) end = prev;
+    }
+  }
+  if (start > end) return null;
+  if ((covered || []).some((row) => row && row.from <= start && row.to >= end)) return null;
+  return { from: start, to: end };
 }
 
 /** Une lo cargado con lo que trajo Estadísticas. Lo cargado gana (está en vivo). */
