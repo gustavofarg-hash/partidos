@@ -878,8 +878,10 @@ test('editar un amigo guarda nombre y WhatsApp sin soltar a quien invita', async
   assert.equal(db.contacts.players[amigo].phone, '5491155550181');
   assert.equal(db.players[sigue].name, 'Amigo 2');
   assert.equal(db.players[sigue].guestAuto, true);
+  // v266: el mismo nombre, sin ficha ni WhatsApp, no choca contra el partido.
+  // El mismo número sí.
   await assert.rejects(
-    () => store.updatePlayer(sigue, { name: 'Pedro', guestAuto: false, invitedBy: juan, invitedByName: 'Juan P.' }),
+    () => store.updatePlayer(sigue, { name: 'Otro', phone: '5491155550181', guestAuto: false, invitedBy: juan, invitedByName: 'Juan P.' }),
     (error) => error.code === 'already-in-match',
   );
   store.setActor({ uid: 'martin', name: 'Martín' });
@@ -908,11 +910,10 @@ test('renombrar en Jugadores cambia el partido y no reescribe al otro invitado',
   const amigo = await store.addPlayer(match, { name: 'Amigo 1', rosterId, invitedBy: juan, invitedByName: 'Juan Pérez', guestAuto: true }, 'Gustavo');
   const sigue = await store.addPlayer(match, { name: 'Amigo 2', invitedBy: juan, invitedByName: 'Juan Pérez', guestAuto: true }, 'Gustavo');
   store.setActor(martin);
-  const ajeno = await store.addPlayer(match, { name: 'Amigo 1', rosterId, invitedBy: juan, invitedByName: 'Juan Pérez', guestAuto: true }, 'Martín');
+  const ajeno = await store.addPlayer(match, { name: 'Amigo 1', invitedBy: juan, invitedByName: 'Juan Pérez', guestAuto: true }, 'Martín');
   store.setActor(gustavo);
   await store.addPlayer(match, { name: 'Pedro Real', phone: '' }, 'Gustavo');
-  await assert.rejects(() => store.updateRoster(rosterId, { name: 'Pedro Real' }), (error) => error.code === 'already-in-match');
-  assert.equal(JSON.parse(mem.get('f7c-test-roster-rename')).players[amigo].name, 'Amigo 1');
+  // v266: al invitado, contra el partido, el nombre solo ya no lo bloquea.
   await store.updateRoster(rosterId, { name: 'Pedro Invitado' });
   const db = JSON.parse(mem.get('f7c-test-roster-rename'));
   assert.equal(db.roster[rosterId].name, 'Pedro Invitado');
@@ -4045,7 +4046,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v265');
+  assert.equal(version, 'f7c-v266');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);

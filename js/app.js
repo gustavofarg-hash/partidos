@@ -20,7 +20,7 @@ import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
-import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
+import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
@@ -54,7 +54,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v265';
+const APP_VERSION = 'f7c-v266';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -5766,7 +5766,7 @@ function guestQtyHtml(value) {
   </div>`;
 }
 
-function bindGuestSuggest(field, hits, match) {
+function bindGuestSuggest(field, hits, match, ctx = {}) {
   const paintHits = () => {
     const q = field.value.trim();
     const picked = app.roster.find((item) => item.id === field.dataset.rosterId);
@@ -5774,12 +5774,15 @@ function bindGuestSuggest(field, hits, match) {
     const linked = field.dataset.rosterId;
     const matches = q && !linked ? searchRoster(rosterForOrganizer(app.roster, actor()), q).slice(0, 8) : [];
     hits.hidden = matches.length === 0;
+    const formPeople = ctx.formPeople?.() || [];
+    const mates = match ? matesOf(match.id) : [];
     hits.innerHTML = matches.map((person) => {
-      const taken = match ? signupError(match.id, [{ name: person.name, phone: person.phone || '', rosterId: person.id, phoneKey: person.phoneKey, hasPhone: person.hasPhone === true }]) : '';
+      const taken = guestSuggestionTaken(person, { mates, formPeople });
       const detail = [cleanShortName(person.shortName), person.phone ? displayFromWa(person.phone) : phoneHidden(person) ? PRIVATE_WA_TEXT : 'Sin número'].filter(Boolean).join(' · ');
-      return `<li><button type="button" class="roster-hit${taken ? ' taken' : ''}${fichaSuspended(person)}" data-pick="${esc(person.id)}"${taken ? ' disabled' : ''}><b>${fichaName(person, person.name)}</b><small>${esc(detail)}</small>${taken ? `<small class="taken">${taken === ALREADY_IN_MATCH ? 'Ya anotado' : esc(taken)}</small>` : ''}</button></li>`;
+      return `<li><button type="button" class="roster-hit${taken ? ' taken' : ''}${fichaSuspended(person)}" data-pick="${esc(person.id)}"${taken ? ' disabled' : ''}><b>${fichaName(person, person.name)}</b><small>${esc(detail)}</small>${taken ? `<small class="taken">${esc(guestSuggestionTakenLabel(taken))}</small>` : ''}</button></li>`;
     }).join('');
   };
+  field._paintGuestHits = paintHits;
   const choose = (id) => {
     const person = app.roster.find((item) => item.id === id);
     if (!person) return;
@@ -5787,6 +5790,7 @@ function bindGuestSuggest(field, hits, match) {
     field.dataset.rosterId = person.id;
     hits.hidden = true;
     hits.innerHTML = '';
+    ctx.onChoose?.();
   };
   bindComposedSearch(field, paintHits);
   hits.addEventListener('pointerdown', (event) => {
@@ -5799,10 +5803,37 @@ function bindGuestSuggest(field, hits, match) {
   });
 }
 
-function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel = () => '' } = {}) {
+function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel = () => '', hostOfForm = null } = {}) {
   const input = $('#friend-count');
   const rows = $('#friend-rows');
   if (!input || !rows) return { refreshHint: () => {} };
+  const fieldPerson = (field) => {
+    if (!field) return null;
+    const raw = String(field.value || '').trim().replace(/\s+/g, ' ');
+    if (!raw && !field.dataset.rosterId) return null;
+    const rosterId = field.dataset.rosterId || '';
+    const person = rosterId ? (app.roster || []).find((item) => item.id === rosterId) : null;
+    return { ...attachRosterGuest({ name: raw, guestAuto: false }, person), source: field };
+  };
+  const formPeople = (exceptField = null) => {
+    const list = [...rows.querySelectorAll('input.friend-name')].map(fieldPerson).filter(Boolean);
+    const host = hostOfForm?.();
+    if (host && (String(host.name || '').trim() || host.rosterId || phoneIdentity(host))) {
+      list.push({ ...host, source: 'host' });
+    }
+    return exceptField ? list.filter((item) => item.source !== exceptField) : list;
+  };
+  const refreshDupHints = () => {
+    for (const field of rows.querySelectorAll('input.friend-name')) {
+      const note = field.closest('.friend-row')?.querySelector('.friend-dup');
+      if (!note) continue;
+      const mine = fieldPerson(field);
+      note.hidden = !(mine && guestFormConflict(formPeople(field), mine));
+    }
+    for (const field of rows.querySelectorAll('input.friend-name')) {
+      if (typeof field._paintGuestHits === 'function') field._paintGuestHits();
+    }
+  };
   // v255: «Si dejás el nombre vacío: Invitado 1 (Nico M.), …» con el que invita.
   const refreshHint = () => {
     const count = rows.querySelectorAll('input.friend-name').length;
@@ -5813,6 +5844,7 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
         ? `Si dejás el nombre vacío: ${names.map((item) => item.name).join(', ')}. Si ya está en Jugadores, elegilo de la lista.`
         : 'Sin invitados entra solo él.';
     }
+    refreshDupHints();
   };
   const clamp = (n) => Math.min(20, Math.max(min, Number.isFinite(n) ? n : min));
   const paint = (n) => {
@@ -5826,12 +5858,16 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
     for (let i = 0; i < count; i++) {
       const row = document.createElement('div');
       row.className = 'friend-row';
-      row.innerHTML = `<input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Nombre, si lo sabés" aria-label="Nombre del invitado ${i + 1}"><ul class="roster-hits friend-hits" hidden></ul>`;
+      row.innerHTML = `<input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Nombre, si lo sabés" aria-label="Nombre del invitado ${i + 1}"><ul class="roster-hits friend-hits" hidden></ul><small class="taken friend-dup" hidden>${GUEST_FORM_DUP}</small>`;
       rows.appendChild(row);
       const field = row.querySelector('input');
       field.value = kept[i]?.value || '';
       if (kept[i]?.rosterId) field.dataset.rosterId = kept[i].rosterId;
-      bindGuestSuggest(field, row.querySelector('.friend-hits'), match);
+      bindGuestSuggest(field, row.querySelector('.friend-hits'), match, {
+        formPeople: () => formPeople(field),
+        onChoose: refreshDupHints,
+      });
+      field.addEventListener('input', refreshDupHints);
     }
     refreshHint();
   };
@@ -5884,7 +5920,9 @@ async function addSignedPlayer(m, host, asWait, tentative, friendRows = [], opts
     ? friends
     : [{ name: host.name, phone: host.phone || '', phoneKey: host.phoneKey || '', rosterId: host.rosterId || '', hasPhone: host.hasPhone === true, phoneShared: host.phoneShared === true }, ...friends];
   if (!people.length) return false;
-  const dup = signupError(m.id, people);
+  const newHost = host?.id ? null : people[0];
+  const formGuests = friends;
+  const dup = guestGroupError(matesOf(m.id), formGuests, { newHost });
   if (dup) return dup;
   const max = limitFor(m, actor().uid);
   if (max != null && addedCount(matesOf(m.id), actor()) + people.length > max) {
@@ -6010,7 +6048,7 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     // v255: «Invitado 1» ya anotado ahí es el mismo que «Invitado 1 (Nico M.)».
     const there = friendNamesOf(match.id, host.id);
     const fresh = friends.filter((friend) => !there.some((name) => normName(name) === normName(friend.name) || (friend.guestAuto === true && sameGuestName(name, friend.name))));
-    const todo = fresh.filter((friend) => !firstDuplicate(matesOf(match.id), [{ name: friend.name, phone: friend.phone || '', rosterId: friend.rosterId || '', phoneKey: friend.phoneKey || '', hasPhone: friend.hasPhone === true, guestAuto: friend.guestAuto === true }]));
+    const todo = fresh.filter((friend) => !guestMatchConflict(matesOf(match.id), { name: friend.name, phone: friend.phone || '', rosterId: friend.rosterId || '', phoneKey: friend.phoneKey || '', hasPhone: friend.hasPhone === true, guestAuto: friend.guestAuto === true }));
     const clash = fresh.filter((friend) => !todo.includes(friend)).map((friend) => friend.name);
     if (clash.length) notes.push(`${label}: ${clash.join(', ')} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
     if (!todo.length) { if (!clash.length) notes.push(`${label}: ya estaban`); continue; }
@@ -6375,7 +6413,22 @@ function openPlayerForm(m, p, opts = {}) {
       find.focus();
     }, 50);
   }
-  if ($('#friend-count')) refreshGuestHint = bindGuestQty({ min: 0, value: 0, taken: [], match: m, hostLabel: newHostLabel }).refreshHint;
+  const hostOfForm = () => {
+    const name = String(form.name?.value || '').trim();
+    const person = pickedId ? app.roster.find((r) => r.id === pickedId) : null;
+    const usePick = !!(person && foldText(person.name) === foldText(name));
+    const phoneRaw = form.phone ? form.phone.value.trim() : '';
+    const parsed = phoneRaw ? normalizePhone(phoneRaw) : null;
+    const phone = parsed?.ok ? parsed.wa : (usePick ? (person.phone || '') : '');
+    return {
+      name,
+      rosterId: usePick ? person.id : '',
+      phone,
+      phoneKey: usePick ? (person.phoneKey || '') : '',
+      hasPhone: usePick ? (person.hasPhone === true || !!phone) : !!phone,
+    };
+  };
+  if ($('#friend-count')) refreshGuestHint = bindGuestQty({ min: 0, value: 0, taken: [], match: m, hostLabel: newHostLabel, hostOfForm }).refreshHint;
   form.onsubmit = async (e) => {
     e.preventDefault();
     if (form.dataset.mode !== 'edit' || !p || form.dataset.editId !== p.id) p = null;

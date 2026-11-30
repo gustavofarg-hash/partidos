@@ -105,7 +105,7 @@ import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, same
 import { bumpGoals, bumpScore, dropPlayer, nextInGoalAt, scoreRecord, teamsRecord } from './teams.js';
 import { confirmationIdentity, confirmationRecord, newConfirmToken, overlayConfirmations, upcomingConfirmSlots } from './reminders.js';
 import { isShortCode } from './short.js';
-import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, phoneTakenText, selfAlreadyInMatch, selfSignupPlayerId, inviteBlock, isAutoGuestName, sameDayPromoGuestEditPatches, sameDayPromoGuestNickPatches } from './guests.js';
+import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, guestMatchConflict, phoneTakenText, selfAlreadyInMatch, selfSignupPlayerId, inviteBlock, isAutoGuestName, sameDayPromoGuestEditPatches, sameDayPromoGuestNickPatches } from './guests.js';
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
@@ -271,7 +271,10 @@ function refuseDuplicate(mates, data, exceptId = '') {
     invitedBy,
     guestAuto: data?.guestAuto === true,
   };
-  const hit = alreadyInMatch(mates, candidate, { roster: false, exceptId });
+  // v266: un invitado contra el partido solo choca por ficha o WhatsApp.
+  const hit = invitedBy
+    ? guestMatchConflict(mates, candidate, { exceptId })
+    : alreadyInMatch(mates, candidate, { roster: false, exceptId });
   if (hit) {
     throw Object.assign(new Error(duplicateText(hit, candidate) || ALREADY_IN_MATCH), { code: 'already-in-match' });
   }
