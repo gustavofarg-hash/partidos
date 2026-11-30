@@ -74,5 +74,6 @@ test('la app usa esas funciones en el tag, el menú y el formulario; la lista co
   assert.doesNotMatch(listText, /signedUpWithLine|signedUpAutoMark|signedUpWithFieldLabel/);
   assert.doesNotMatch(listText, /\(auto\)/);
   assert.doesNotMatch(listText, /selfSignup/);
-  assert.match(listText, /shownName\(p\) \+ suspended \+ friendSuffix\(p\)/);
+  assert.match(listText, /listedName\(p\) \+ suspended/);
+  assert.doesNotMatch(listText, /friendSuffix/);
 });
