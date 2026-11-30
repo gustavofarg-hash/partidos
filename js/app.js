@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v277';
+const APP_VERSION = 'f7c-v278';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -5835,8 +5835,8 @@ function partidosSection(person) {
   });
   const empty = rows.length ? '' : '<p class="empty-wait" id="signup-empty">No hay partidos próximos.</p>';
   return `<section class="profile-block" id="partidos">
-    <h2>Partidos</h2>
-    <p class="hint">Elegí los próximos y anotalo de una. Si el partido está completo, va a la lista de espera.</p>
+    <h2>Próximos partidos:</h2>
+    <p class="hint">Para anotarlo marcá los partidos y al final tocá el botón Anotar. Si el partido está completo lo agrega a la lista de espera.</p>
     ${activeSuspensions(app.suspensions, person.id).some((row) => row.ownerUid === actor().uid) ? `<p class="hint" id="signup-suspended">${esc(SUSPENDED_TEXT)}</p>` : ''}
     <ul class="slots" id="signup-list">${rows.join('')}</ul>
     ${empty}
