@@ -4,6 +4,8 @@
 import { cleanShortName, foldText, guestHostKey, guestIdentityName, isNamedGuest, phoneIdentity } from './roster.js';
 
 export const ALREADY_IN_MATCH = 'Ya está anotado en este partido';
+/** En el mismo formulario de invitados, el nombre ya figura en otra fila. */
+export const GUEST_FORM_DUP = 'Ya está en este formulario';
 /** Lo que ve el jugador si intenta anotarse dos veces. */
 export const ALREADY_SIGNED_UP = 'Ya estás anotado en este partido.';
 
@@ -171,7 +173,161 @@ export function duplicateText(hit, candidate) {
 /** El texto es uno de los de «ya está anotado». */
 export function isDuplicateText(text) {
   const value = String(text || '');
-  return value === ALREADY_IN_MATCH || value.startsWith(PHONE_TAKEN_PREFIX);
+  if (value === ALREADY_IN_MATCH || value === GUEST_FORM_DUP || value.startsWith(PHONE_TAKEN_PREFIX)) return true;
+  // v266: el aviso al guardar nombra a los invitados («Juan ya está anotado…»).
+  // No incluye «Ya estás anotado…» del Autoservicio.
+  if (/ ya está(?:n)? en este formulario\.?$/.test(value)) return true;
+  if (/ ya está anotado en este partido\.?$/.test(value)) return true;
+  if (/ ya están anotados en este partido\.?$/.test(value)) return true;
+  if (value.includes(': ') && value.includes(PHONE_TAKEN_PREFIX)) return true;
+  return false;
+}
+
+function typedGuestName(person) {
+  return String(person?.name || '').trim().replace(/\s+/g, ' ');
+}
+
+function uniqueTypedNames(people) {
+  const out = [];
+  const seen = new Set();
+  for (const person of people || []) {
+    const raw = typedGuestName(person);
+    const key = normName(raw);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(raw);
+  }
+  return out;
+}
+
+function joinTypedNames(names) {
+  if (!names.length) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} y ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+}
+
+/** Aviso al guardar: nombra a los invitados tal como se escribieron. */
+export function guestGroupDupText(kind, people, phoneText = '') {
+  const names = Array.isArray(people) && people.length && typeof people[0] === 'string'
+    ? [...new Map(people.filter(Boolean).map((name) => [normName(name), name])).values()]
+    : uniqueTypedNames(people);
+  const label = joinTypedNames(names);
+  if (kind === 'form') {
+    if (!label) return GUEST_FORM_DUP;
+    return names.length > 1 ? `${label} ya están en este formulario.` : `${label} ya está en este formulario.`;
+  }
+  if (phoneText && phoneText.startsWith(PHONE_TAKEN_PREFIX)) {
+    return label ? `${label}: ${phoneText}` : phoneText;
+  }
+  if (!label) return ALREADY_IN_MATCH;
+  return names.length > 1 ? `${label} ya están anotados en este partido.` : `${label} ya está anotado en este partido.`;
+}
+
+function sameRosterOrPhone(a, b) {
+  const rosterA = String(a?.rosterId || '').trim();
+  const rosterB = String(b?.rosterId || '').trim();
+  if (rosterA && rosterB && rosterA === rosterB) return true;
+  const phoneA = phoneIdentity(a || {});
+  const phoneB = phoneIdentity(b || {});
+  return !!(phoneA && phoneB && phoneA === phoneB);
+}
+
+function sameFormGuestName(a, b) {
+  const nameA = normName(a?.name);
+  const nameB = normName(b?.name);
+  return !!(nameA && nameB && nameA === nameB);
+}
+
+/**
+ * v266: en las filas del mismo formulario, el mismo nombre (sin mayúsculas,
+ * acentos ni espacios de más), la misma ficha o el mismo WhatsApp es un duplicado.
+ */
+export function guestFormConflict(others, candidate) {
+  for (const other of others || []) {
+    if (!other) continue;
+    if (sameRosterOrPhone(candidate, other) || sameFormGuestName(candidate, other)) return other;
+  }
+  return null;
+}
+
+/**
+ * v266: contra el partido (titular, espera u invitado de otra persona),
+ * solo la misma ficha o el mismo WhatsApp. Dos «Juan» escritos a mano,
+ * sin ficha ni WhatsApp, no chocan.
+ */
+export function guestMatchConflict(mates, candidate, { exceptId = '' } = {}) {
+  const skip = String(exceptId || '').trim();
+  for (const player of mates || []) {
+    if (skip && player?.id === skip) continue;
+    if (sameRosterOrPhone(candidate, player)) return player;
+  }
+  return null;
+}
+
+/** Texto corto de la sugerencia, igual que en «Buscar guardados». */
+export function guestSuggestionTakenLabel(text) {
+  if (!text) return '';
+  return text === ALREADY_IN_MATCH || text === GUEST_FORM_DUP ? 'Ya anotado' : text;
+}
+
+/**
+ * Si esta ficha de Jugadores no se puede elegir en un campo de invitado:
+ * ya está en otra fila del formulario (nombre, ficha o WhatsApp) o ya está
+ * en el partido (ficha o WhatsApp).
+ */
+export function guestSuggestionTaken(person, { mates = [], formPeople = [] } = {}) {
+  if (!person) return '';
+  const candidate = {
+    name: person.name || '',
+    phone: person.phone || '',
+    phoneKey: person.phoneKey || '',
+    hasPhone: person.hasPhone === true,
+    rosterId: person.id || person.rosterId || '',
+  };
+  if (guestFormConflict(formPeople, candidate)) return GUEST_FORM_DUP;
+  if (guestMatchConflict(mates, candidate)) return ALREADY_IN_MATCH;
+  return '';
+}
+
+/**
+ * Duplicado al guardar invitados: entre las filas del formulario (y el anfitrión
+ * nuevo, si se anota en el mismo alta) rige el nombre; contra el partido, solo
+ * ficha o WhatsApp. El anfitrión nuevo sigue usando alreadyInMatch.
+ */
+export function guestGroupError(mates, formPeople, { newHost = null } = {}) {
+  const rows = [...(formPeople || [])];
+  const formHits = [];
+  const matchHits = [];
+  const phoneHits = [];
+  if (newHost) {
+    const hostHit = alreadyInMatch(mates, newHost);
+    if (hostHit) {
+      const text = duplicateText(hostHit, newHost);
+      if (text.startsWith(PHONE_TAKEN_PREFIX)) phoneHits.push({ person: newHost, text });
+      else matchHits.push(newHost);
+    }
+    if (guestFormConflict(rows, newHost)) formHits.push(newHost);
+  }
+  const seen = [];
+  for (const person of rows) {
+    const prior = guestFormConflict(newHost ? [newHost, ...seen] : seen, person);
+    if (prior) {
+      formHits.push(prior);
+      formHits.push(person);
+    }
+    const matchHit = guestMatchConflict(mates, person);
+    if (matchHit) {
+      const text = duplicateText(matchHit, person);
+      if (text.startsWith(PHONE_TAKEN_PREFIX)) phoneHits.push({ person, text });
+      else matchHits.push(person);
+    }
+    seen.push(person);
+  }
+  if (formHits.length) return guestGroupDupText('form', formHits);
+  if (matchHits.length) return guestGroupDupText('match', matchHits);
+  if (phoneHits.length) return guestGroupDupText('match', phoneHits.map((item) => item.person), phoneHits[0].text);
+  return '';
 }
 
 /** El primero del grupo que ya está. Cada uno se suma para el que sigue. */

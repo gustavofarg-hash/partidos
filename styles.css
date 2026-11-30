@@ -777,6 +777,9 @@ button.team-name {
 }
 .friend-hits { margin: 0; }
 .friend-row input:focus { outline: none; border-color: var(--green-2); box-shadow: inset 0 0 0 1px var(--green-2); }
+/* v266: aviso de nombre repetido en las filas de invitados, mismo estilo «taken». */
+.friend-row .friend-dup { margin-top: -2px; }
+
 .friend-remove { flex: 0 0 auto; width: 3rem; min-width: 3rem; padding: 0; font-size: 1.4rem; line-height: 1; }
 .friend-tag { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slot.host-row,
