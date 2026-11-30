@@ -54,7 +54,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v264';
+const APP_VERSION = 'f7c-v265';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -5815,7 +5815,7 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
     }
   };
   const clamp = (n) => Math.min(20, Math.max(min, Number.isFinite(n) ? n : min));
-  const paint = (n, focus) => {
+  const paint = (n) => {
     const count = clamp(Math.floor(Number(n) || 0));
     const kept = [...rows.querySelectorAll('input.friend-name')].map((el) => ({
       value: el.value,
@@ -5834,12 +5834,11 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
       bindGuestSuggest(field, row.querySelector('.friend-hits'), match);
     }
     refreshHint();
-    if (focus) rows.querySelector('input')?.focus();
   };
-  paint(value, false);
-  $('#friend-plus').onclick = () => paint(Number(input.value) + 1, true);
-  $('#friend-minus').onclick = () => paint(Number(input.value) - 1, false);
-  input.addEventListener('change', () => paint(parseInt(input.value, 10), false));
+  paint(value);
+  $('#friend-plus').onclick = () => paint(Number(input.value) + 1);
+  $('#friend-minus').onclick = () => paint(Number(input.value) - 1);
+  input.addEventListener('change', () => paint(parseInt(input.value, 10)));
   return { refreshHint };
 }
 
