@@ -90,7 +90,7 @@ test('la ficha, el partido y el inicio usan ✅❌ y preguntan lo mismo al recha
   assert.match(home, /return rejectPendingSpot\(player\);/);
   assert.doesNotMatch(home, /run\(app\.store\.rejectSelf/);
   assert.match(app, /function holdButtons\(/);
-  assert.match(app, /\$\{readOnly \? '' : holdButtons\(p\)\}/);
+  assert.match(app, /confirmTag\(p, \{ buttons: !readOnly \}\)/);
   assert.doesNotMatch(app, /Confirmar lugar<\/button>`;/);
   assert.match(app, /<span class="tag hold">\$\{esc\(PENDING_HOLD_LABEL\)\}<\/span>/);
   const matchOn = app.slice(app.indexOf('const onRow = (e) => {'), app.indexOf('const noPlayAdd'));
