@@ -165,15 +165,13 @@ test('pedido 12: botón en el partido, Cargar pago al terminar y Recalcular la c
 });
 
 // ── Pedido 19 ──
-test('pedido 19: el año se pide de a un mes y un mes cuenta solo cuando está entero', () => {
+test('pedido 19: un mes cuenta solo cuando está entero; v283: el año se pide en un solo rango', () => {
   assert.deepEqual(yearMonths('2026', '2026-03-10'), ['2026-03', '2026-02', '2026-01']);
   assert.equal(yearMonths('2025', '2026-03-10').length, 12);
   assert.deepEqual(yearMonths('2027', '2026-03-10'), []);
   const ranges = statsRangesFor({ mode: 'anio', today: '2026-03-10' });
   assert.deepEqual(ranges, [
-    { from: '2026-03-01', to: '2026-03-09' },
-    { from: '2026-02-01', to: '2026-02-28' },
-    { from: '2026-01-01', to: '2026-01-31' },
+    { from: '2026-01-01', to: '2026-03-09' },
   ]);
   const done = new Set(['2026-02-01']);
   const ready = (from) => done.has(from);
