@@ -24,6 +24,40 @@ export function shiftMonth(ym, n) {
   return `${year}-${String(month).padStart(2, '0')}`;
 }
 
+
+/** Mes ya empezado: no se puede elegir uno posterior al mes en curso. */
+export function canPickStatsMonth(ym, today) {
+  if (!MONTH.test(ym || '') || !DAY.test(today || '')) return false;
+  return ym <= today.slice(0, 7);
+}
+
+function cleanPickedMonths(months, today) {
+  const current = DAY.test(today || '') ? today.slice(0, 7) : '';
+  return [...new Set((months || []).filter((ym) => canPickStatsMonth(ym, today) && ym !== current))]
+    .sort((a, b) => b.localeCompare(a));
+}
+
+/**
+ * Acumula un mes elegido, del más nuevo al más viejo, sin duplicar ni futuros.
+ * El mes actual no entra en la lista (ya está arriba).
+ */
+export function accumulatePickedMonths(current, ym, today) {
+  const months = cleanPickedMonths(current, today);
+  if (!canPickStatsMonth(ym, today)) return { months, added: false, already: false };
+  if (ym === today.slice(0, 7)) return { months, added: false, already: true, current: true };
+  if (months.includes(ym)) return { months, added: false, already: true };
+  months.push(ym);
+  months.sort((a, b) => b.localeCompare(a));
+  return { months, added: true, already: false };
+}
+
+/** Mes en curso primero; debajo, los elegidos, del más nuevo al más viejo. */
+export function shownStatsMonths(today, pickedMonths = []) {
+  if (!DAY.test(today || '')) return [];
+  const current = today.slice(0, 7);
+  return [current, ...cleanPickedMonths(pickedMonths, today)];
+}
+
 /** Días pasados de un mes: del 1 al último, sin llegar a hoy. Null si no hay ninguno. */
 export function monthRange(ym, today) {
   if (!MONTH.test(ym || '') || !DAY.test(today || '')) return null;
@@ -37,9 +71,10 @@ export function monthRange(ym, today) {
 /**
  * Los rangos que necesita la pantalla. Siempre el mes en curso. Un mes, un
  * día de otro mes o el año, solo cuando se eligen. `monthsBack`: los meses
- * anteriores que se pidieron con «Ver mes anterior».
+ * anteriores que se pidieron con «Cargar más» en Día (no en Mes).
+ * `pickedMonths`: meses elegidos a mano en Estadísticas > Mes.
  */
-export function statsRangesFor({ mode, id = '', today, monthsBack = 0 } = {}) {
+export function statsRangesFor({ mode, id = '', today, monthsBack = 0, pickedMonths = [] } = {}) {
   if (!DAY.test(today || '')) return [];
   const out = [];
   const push = (range) => {
@@ -47,10 +82,17 @@ export function statsRangesFor({ mode, id = '', today, monthsBack = 0 } = {}) {
   };
   const current = today.slice(0, 7);
   push(monthRange(current, today));
-  const back = Math.max(0, Math.min(24, Number(monthsBack) || 0));
-  for (let i = 1; i <= back; i += 1) push(monthRange(shiftMonth(current, -i), today));
+  if (mode !== 'mes') {
+    const back = Math.max(0, Math.min(24, Number(monthsBack) || 0));
+    for (let i = 1; i <= back; i += 1) push(monthRange(shiftMonth(current, -i), today));
+  }
+  if (mode === 'mes') {
+    for (const ym of shownStatsMonths(today, pickedMonths)) {
+      if (ym !== current) push(monthRange(ym, today));
+    }
+  }
   const key = String(id || '');
-  if (mode === 'mes' && MONTH.test(key)) push(monthRange(key, today));
+  if (mode === 'mes' && MONTH.test(key) && canPickStatsMonth(key, today)) push(monthRange(key, today));
   if (mode === 'dia' && DAY.test(key)) push(monthRange(key.slice(0, 7), today));
   if (mode === 'anio') {
     // v245 (pedido 19): el año se pide de a un mes, del más nuevo al más viejo,

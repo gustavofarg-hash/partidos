@@ -866,9 +866,83 @@ html.dark .behavior-card #behavior-adjust { background: #eef3fb; color: #122033;
 .stat-summary { font-weight: 800; margin: 0 0 6px; }
 .stats-entitled {
   display: block; margin: 8px 0 0; padding: 8px 12px; border-radius: 12px;
-  font-weight: 800; background: var(--lime, var(--green-soft)); color: var(--lime-ink, var(--text));
+  font-weight: 800; font-variant-numeric: tabular-nums;
+  background: var(--lime, var(--green-soft)); color: var(--lime-ink, var(--text));
+  border: 1px solid #8fb82a;
 }
-html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); }
+html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); border-color: #8fb82a; }
+
+/* Encabezado del detalle de Estadísticas: misma tarjeta que la lista, no clickeable. */
+.slot.stats-head { margin: 0 0 12px; cursor: default; }
+.slot.stats-head:active { background: var(--card); }
+/* Te correspondió, Total gastado y Te quedaron: mismo recuadro y misma separación. */
+.slot .stats-entitled,
+.slot .stats-spent,
+.slot .btn.stats-spent,
+.slot .stats-leftover {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  font-weight: 800;
+  font-size: inherit;
+  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+  min-height: 0;
+  text-align: left;
+}
+
+.stats-expenses { margin: 10px 0 12px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.stats-expenses #expense-add { align-self: center; }
+#stats-pick-wrap { text-align: center; }
+/* Botón sólido azul (Seleccionar mes). */
+.btn.stats-action {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #fff;
+  font-weight: 800;
+}
+.btn.stats-action:active { filter: brightness(.92); }
+html.dark .btn.stats-action { background: #3b6cf0; border-color: #3b6cf0; color: #fff; }
+/* Botón sólido rojo (Ingresar gasto). */
+.btn.stats-expense {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+  font-weight: 800;
+}
+.btn.stats-expense:active { filter: brightness(.92); }
+html.dark .btn.stats-expense { background: #ef4444; border-color: #ef4444; color: #fff; }
+.stats-spent,
+.btn.stats-spent {
+  background: #fee2e2; color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+html.dark .stats-spent,
+html.dark .btn.stats-spent { background: #3a1515; color: #fecaca; border-color: #f87171; }
+.stats-leftover {
+  background: #e8f1fc; color: #0f3f7a;
+  border: 1px solid #8bb4e8;
+}
+html.dark .stats-leftover { background: #152a44; color: #c5ddfb; border-color: #3d6ea8; }
+.stats-leftover.is-negative {
+  background: #fde8e8; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}
+html.dark .stats-leftover.is-negative { background: #3a1515; color: #ff8a8a; border-color: #8a3030; }
+.expense-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.expense-list li {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 8px 0; border-bottom: 1px solid var(--line, #e5e7eb);
+}
+.expense-list li:last-child { border-bottom: 0; }
+.expense-list .name { font-weight: 800; font-variant-numeric: tabular-nums; }
+.expense-list .sub { color: var(--muted, #5b6573); }
+.expense-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
+.expense-date-fixed { margin: 0; font-weight: 700; }
 .debt-total { color: var(--danger); font-weight: 800; margin: 0 0 8px; font-variant-numeric: tabular-nums; }
 .credit-total { color: var(--green); font-weight: 800; margin: 0 0 4px; font-variant-numeric: tabular-nums; }
 .player-panel { margin: 0 0 8px; }

@@ -24,9 +24,10 @@ import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isD
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { amountOwed, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
+import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
+import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
 import { addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
@@ -45,7 +46,7 @@ import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './c
 import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
-import { mergeById, monthIsReady, shiftMonth, statsRangesFor, yearMonths } from './stats-range.js';
+import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
 import { DB_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
 import { saveStep, saveStepText, withSaveStep } from './save-step.js';
 import { BACKUP_COLLECTIONS, BACKUP_LOADED_OK, COLLECTION_LABELS, backupFilename, backupProgressText, backupSurfaceMessage, clearTrialResume, parseBackup, readTrialResume, resetProgressText, trialBackupResultText, trialResumeId, writeTrialResume } from './backup.js';
@@ -54,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v267';
+const APP_VERSION = 'f7c-v277';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -233,6 +234,8 @@ const app = {
   credits: [],
   creditsError: null,
   creditsReady: false,
+  expenses: [],
+  expensesError: null,
   playersReady: false,
   log: [],
   logError: '',
@@ -4528,10 +4531,10 @@ function profileMoney(person) {
 }
 
 const STATS_MODES = [
-  { id: 'jugador', label: 'Jugador', title: 'Estadísticas por jugador' },
-  { id: 'dia', label: 'Día', title: 'Estadísticas por día' },
-  { id: 'mes', label: 'Mes', title: 'Estadísticas por mes' },
-  { id: 'anio', label: 'Año', title: 'Estadísticas por año' },
+  { id: 'jugador', label: 'Jugador', title: 'Movimientos por jugador' },
+  { id: 'dia', label: 'Día', title: 'Movimientos por día' },
+  { id: 'mes', label: 'Mes', title: 'Movimientos por mes' },
+  { id: 'anio', label: 'Año', title: 'Movimientos por año' },
 ];
 
 function statsHash(mode, id) {
@@ -4559,6 +4562,12 @@ function renderStats(r) {
   else body += statsPeriodBody(mode === 'anio' ? 'year' : 'month', r.id);
   if (!replaceView(`<div id="stats-view"><h2 class="section" id="stats-title">${esc(current.title)}</h2>${seg}${body}</div>`)) return;
   bindStatsMore();
+  bindStatsMonthPick();
+  if (r.id) {
+    if (mode === 'dia') bindStatsExpenses('day', r.id);
+    else if (mode === 'mes') bindStatsExpenses('month', r.id);
+    else if (mode === 'anio') bindStatsExpenses('year', r.id);
+  }
   const input = $('#stats-q');
   if (input) {
     bindComposedSearch(input, () => {
@@ -4601,7 +4610,7 @@ let statsPump = null;
 function requestStatsRanges(mode, id) {
   const load = app.store?.loadStatsRange;
   if (typeof load !== 'function') return;
-  app.statsWanted = statsRangesFor({ mode, id, today: todayISO(), monthsBack: app.statsMonthsBack || 0 });
+  app.statsWanted = statsRangesFor({ mode, id, today: todayISO(), monthsBack: app.statsMonthsBack || 0, pickedMonths: app.statsPickedMonths || [] });
   if (statsPump) return;
   statsPump = (async () => {
     for (let guard = 0; guard < 40; guard += 1) {
@@ -4655,6 +4664,63 @@ function statsMonthHasRows(ym) {
   const staff = staffUsers(app.users);
   return statsMatchList().some((match) => String(match?.date || '').startsWith(`${ym}-`) && match.cancelled !== true && matchOrganizedBy(match, staff, me));
 }
+function statsMonthPickHtml() {
+  return `<p class="stats-more" id="stats-pick-wrap"><button type="button" class="btn stats-action" id="stats-pick-month">Seleccionar mes</button></p>`;
+}
+function stubMonthBucket(key) {
+  return {
+    key,
+    label: monthLabel(key),
+    matches: 0,
+    cancelled: 0,
+    players: 0,
+    signedAmount: 0,
+    expected: 0,
+    collected: 0,
+    pending: 0,
+    byMethod: [],
+  };
+}
+function bindStatsMonthPick() {
+  const btn = $('#stats-pick-month');
+  if (btn) btn.onclick = () => openStatsMonthPick();
+  const ym = app.statsScrollTo;
+  if (!ym) return;
+  app.statsScrollTo = '';
+  const row = document.querySelector(`#stats-periods [data-period="${CSS.escape(ym)}"]`) || document.querySelector(`[data-period="${CSS.escape(ym)}"]`);
+  if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+function openStatsMonthPick() {
+  const today = todayISO();
+  const current = today.slice(0, 7);
+  openSheet(`<form id="stats-month-form">
+    <h3>Seleccionar mes</h3>
+    <label class="field"><span>Mes y año</span><input type="month" name="month" required max="${esc(current)}" value="${esc(current)}"></label>
+    <div class="field"><div class="err" id="stats-month-err"></div></div>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">Ver mes</button></div>
+  </form>`);
+  const form = $('#stats-month-form');
+  const err = $('#stats-month-err');
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const ym = String(new FormData(form).get('month') || '').trim();
+    if (!canPickStatsMonth(ym, today)) {
+      if (err) err.textContent = 'Elegí un mes que ya empezó.';
+      return;
+    }
+    const acc = accumulatePickedMonths(app.statsPickedMonths || [], ym, today);
+    app.statsPickedMonths = acc.months;
+    app.statsScrollTo = ym;
+    closeSheet();
+    if (acc.already || acc.current) {
+      const row = document.querySelector(`#stats-periods [data-period="${CSS.escape(ym)}"]`) || document.querySelector(`[data-period="${CSS.escape(ym)}"]`);
+      if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    render();
+  });
+}
+
 function statsLoadNote() {
   if (app.statsLoading) return '<p class="hint" id="stats-loading">Cargando los partidos anteriores…</p>';
   if (app.statsError) return `<p class="hint" id="stats-load-error">${esc(app.statsError)}</p>`;
@@ -4785,12 +4851,7 @@ function statsDayBody(id) {
     // anteriores se van sumando al bajar.
     const rows = dates.filter((date) => statsMonthReady(date.slice(0, 7))).map((date) => {
       const dayMatches = byDay.get(date) || [];
-      const mine = mineOf(dayMatches);
-      const times = mine.map((match) => match.time || '--:--').join(' · ');
-      const count = mine.length;
-      const cancelled = mine.filter((match) => match.cancelled === true).length;
-      const tag = cancelled ? `<span class="tag">${cancelled === count ? 'Cancelado' : `${cancelled} cancelado${cancelled === 1 ? '' : 's'}`}</span>` : '';
-      return `<li class="slot" data-date="${esc(date)}"><a class="who" href="${statsHash('dia', date)}"><div class="name">${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled">${esc(entitledLabel(dayShare(date, mine, todayCounts)))}</span></a></li>`;
+      return statsDayCardHtml(date, mineOf(dayMatches), todayCounts, { href: statsHash('dia', date), showLeftover: true }).html;
     }).join('');
     if (!rows && !statsDataReady()) return loadingHtml('stats-days');
     return `<ul class="slots" id="stats-days">${rows || '<li class="empty-wait">No hay partidos.</li>'}</ul>${statsMoreHtml()}`;
@@ -4799,26 +4860,11 @@ function statsDayBody(id) {
   const allDay = byDay.get(wanted) || [];
   const dayMatches = mineOf(allDay);
   if (!dayMatches.length) return `<div class="empty"><p><b>No hay partidos ese día.</b></p><p><a class="btn" href="${statsHash('dia')}">Volver a la lista</a></p></div>`;
-  const who = { uid: me.uid, name: me.name };
-  const summary = daySignupSummary({
-    matches: dayMatches,
-    players: statsPlayerList(),
-    prices: livePrices(),
-    who,
-  });
-  const blocks = summary.matches.map((row) => `
-    <section class="profile-block stats-day-match" data-time="${esc(row.time)}">
-      <h2>${esc(row.time)}</h2>
-      <p class="stats-match-signed">Anotaste: ${esc(spotCountLabel(row.spots))}</p>
-      <p class="stats-match-paid">Pagaron: ${esc(formatARS(row.paid))}</p>
-    </section>`).join('');
+  const card = statsDayCardHtml(wanted, dayMatches, todayCounts, { ids: { name: 'stats-day', entitled: 'stats-entitled' }, detailMoney: true });
   return `
     <p class="hint"><a href="${statsHash('dia')}">Todos los días</a></p>
-    <h2 class="section" id="stats-day">${esc(capitalize(labelDate(wanted)))}</h2>
-    <p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(dayShare(wanted, dayMatches, todayCounts)))}</p>
-    <p id="stats-day-signed">Anotaste en el día: ${esc(spotCountLabel(summary.spots))}</p>
-    <p id="stats-day-paid">Pagaron: ${esc(formatARS(summary.paid))}</p>
-    ${blocks}`;
+    ${card.html}
+    ${statsExpenseBlock('day', wanted, card.entitled)}`;
 }
 
 function spotCountLabel(n) {
@@ -4829,6 +4875,173 @@ function spotCountLabel(n) {
 function entitledLabel(amount) {
   return `Te correspondió: ${formatARS(amount || 0)}`;
 }
+
+function statsCardWrap(inner, { href = '', keyAttr, key } = {}) {
+  const who = href ? `<a class="who" href="${href}">${inner}</a>` : `<div class="who">${inner}</div>`;
+  const tag = href ? 'li' : 'div';
+  const cls = href ? 'slot' : 'slot stats-head';
+  return `<${tag} class="${cls}" ${keyAttr}="${esc(key)}">${who}</${tag}>`;
+}
+
+function statsExpenseFigures(grain, key, entitled) {
+  const range = expenseRange(grain, key, todayISO());
+  const spent = range ? expenseTotal(app.expenses || [], range.from, range.to) : 0;
+  const left = expenseLeftover(entitled, spent);
+  return { spent, left };
+}
+
+function statsLeftoverBoxHtml(left, { id = '' } = {}) {
+  const cls = left < 0 ? 'stats-leftover is-negative' : 'stats-leftover';
+  const idAttr = id ? ` id="${id}"` : '';
+  return `<span class="${cls}"${idAttr}>${esc(leftoverLabel())}: ${esc(formatARS(left))}</span>`;
+}
+
+function statsSpentButtonHtml(spent, { id = 'stats-spent' } = {}) {
+  return `<button type="button" class="btn stats-spent" id="${id}">${esc(spentLabel())}: ${esc(formatARS(spent))}</button>`;
+}
+
+function statsCardMoneyHtml(grain, key, entitled, { showLeftover = false, detailMoney = false } = {}) {
+  if (!detailMoney && !showLeftover) return '';
+  const { spent, left } = statsExpenseFigures(grain, key, entitled);
+  if (detailMoney) return `${statsSpentButtonHtml(spent)}${statsLeftoverBoxHtml(left, { id: 'stats-leftover' })}`;
+  return statsLeftoverBoxHtml(left);
+}
+
+function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {}, showLeftover = false, detailMoney = false } = {}) {
+  const times = mine.map((match) => match.time || '--:--').join(' · ');
+  const count = mine.length;
+  const cancelled = mine.filter((match) => match.cancelled === true).length;
+  const tag = cancelled ? `<span class="tag">${cancelled === count ? 'Cancelado' : `${cancelled} cancelado${cancelled === 1 ? '' : 's'}`}</span>` : '';
+  const entitled = dayShare(date, mine, todayCounts);
+  const nameId = ids.name ? ` id="${ids.name}"` : '';
+  const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
+  const money = statsCardMoneyHtml('day', date, entitled, { showLeftover, detailMoney });
+  const inner = `<div class="name"${nameId}>${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}`;
+  return { html: statsCardWrap(inner, { href, keyAttr: 'data-date', key: date }), entitled };
+}
+
+function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {}, grain = 'month', showLeftover = false, detailMoney = false } = {}) {
+  const nameId = ids.name ? ` id="${ids.name}"` : '';
+  const name = `<div class="name"${nameId}>${esc(bucket.label)}</div>`;
+  // Mientras el período carga, no mostrar 0 partidos ni recuadros con $0 / Te quedaron en rojo.
+  if (wait) return statsCardWrap(`${name}${wait}`, { href, keyAttr: 'data-period', key: bucket.key });
+  const countId = ids.count ? ` id="${ids.count}"` : '';
+  const signedId = ids.signed ? ` id="${ids.signed}"` : '';
+  const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
+  const money = statsCardMoneyHtml(grain, bucket.key, entitled, { showLeftover, detailMoney });
+  const inner = `${name}<div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}`;
+  return statsCardWrap(inner, { href, keyAttr: 'data-period', key: bucket.key });
+}
+
+
+function statsExpenseBlock(grain, key, entitled) {
+  const add = grain === 'year' ? '' : '<button type="button" class="btn stats-expense" id="expense-add">Ingresar gasto</button>';
+  const err = app.expensesError ? `<p class="hint" id="stats-expenses-error">${esc(app.expensesError)}</p>` : '';
+  if (!add && !err) return '';
+  return `
+    <div class="stats-expenses" id="stats-expenses">
+      ${add}
+      ${err}
+    </div>`;
+}
+function bindStatsExpenses(grain, key) {
+  const add = $('#expense-add');
+  if (add) add.onclick = () => openExpenseForm({ grain, key });
+  const spent = $('#stats-spent');
+  if (spent) spent.onclick = () => openExpenseList({ grain, key });
+}
+function openExpenseForm({ grain, key, expense } = {}) {
+  const today = todayISO();
+  const fixed = grain === 'day';
+  const bounds = expenseDateBounds(grain, key, today);
+  const date = expense?.date || defaultExpenseDate(grain, key, today);
+  const dateField = fixed
+    ? `<div class="field"><span>Fecha</span><p class="expense-date-fixed" id="expense-date-label">${esc(capitalize(labelDate(date)))}</p><input type="hidden" name="date" value="${esc(date)}"></div>`
+    : `<label class="field"><span>Fecha</span><input type="date" name="date" required min="${esc(bounds?.min || '')}" max="${esc(bounds?.max || '')}" value="${esc(date)}"></label>`;
+  const title = expense ? 'Editar gasto' : 'Ingresar gasto';
+  const amountValue = expense && Number.isFinite(Number(expense.amount)) ? String(expense.amount).replace('.', ',') : '';
+  openSheet(`<form id="expense-form">
+    <h3>${esc(title)}</h3>
+    ${dateField}
+    <label class="field"><span>Importe</span><input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${esc(amountValue)}"></label>
+    <label class="field"><span>Descripción</span><input name="description" type="text" maxlength="200" required value="${esc(expense?.description || '')}"></label>
+    <div class="field"><div class="err" id="expense-err"></div></div>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">Guardar</button></div>
+  </form>`);
+  const form = $('#expense-form');
+  const err = $('#expense-err');
+  const showErr = (msg) => { if (err) err.textContent = msg || ''; };
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const money = parseExpenseAmount(data.get('amount'));
+    if (!money.ok) { showErr(money.error); return; }
+    const desc = cleanExpenseDescription(data.get('description'));
+    if (!desc.ok) { showErr(desc.error); return; }
+    let picked = String(data.get('date') || '').trim();
+    if (fixed) picked = date;
+    if (bounds && (picked < bounds.min || picked > bounds.max)) {
+      showErr('La fecha tiene que ser de ese mes.');
+      return;
+    }
+    const payload = { date: picked, amount: money.amount, description: desc.description };
+    const save = expense
+      ? app.store.updateExpense(expense.id, payload)
+      : app.store.addExpense(payload);
+    Promise.resolve(save).then(() => {
+      closeSheet();
+      toast(expense ? 'Gasto actualizado' : 'Gasto guardado');
+    }).catch((error) => {
+      showErr(error?.message || 'No se pudo guardar el gasto.');
+    });
+  });
+}
+function openExpenseList({ grain, key } = {}) {
+  const today = todayISO();
+  const range = expenseRange(grain, key, today);
+  const rows = range ? expensesInRange(app.expenses || [], range.from, range.to) : [];
+  const canEdit = grain !== 'year';
+  const items = rows.length
+    ? rows.map((row) => {
+        const actions = canEdit
+          ? `<div class="expense-actions"><button type="button" class="btn" data-expense-edit="${esc(row.id)}">Editar</button><button type="button" class="btn danger" data-expense-del="${esc(row.id)}">Borrar</button></div>`
+          : '';
+        return `<li data-expense="${esc(row.id)}"><div><div class="name">${esc(numericDate(row.date))} · ${esc(formatARS(row.amount))}</div><div class="sub">${esc(row.description || '')}</div></div>${actions}</li>`;
+      }).join('')
+    : '<li class="empty-wait">No hay gastos en este período.</li>';
+  openSheet(`<div id="expense-list-sheet">
+    <h3>${esc(spentLabel(grain))}</h3>
+    <ul class="expense-list" id="expense-list">${items}</ul>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>
+  </div>`);
+  app.refreshExpenseSheet = () => {
+    if (sheet.open && $('#expense-list-sheet')) openExpenseList({ grain, key });
+  };
+  const list = $('#expense-list');
+  if (!list || !canEdit) return;
+  list.addEventListener('click', async (event) => {
+    const edit = event.target.closest('[data-expense-edit]');
+    if (edit) {
+      const row = (app.expenses || []).find((item) => item.id === edit.getAttribute('data-expense-edit'));
+      if (row) openExpenseForm({ grain, key, expense: row });
+      return;
+    }
+    const del = event.target.closest('[data-expense-del]');
+    if (!del) return;
+    const row = (app.expenses || []).find((item) => item.id === del.getAttribute('data-expense-del'));
+    if (!row) return;
+    const ok = await askConfirm(`¿Borrar el gasto de ${formatARS(row.amount)} (${row.description})?`, { danger: true, okText: 'Borrar' });
+    if (!ok) return;
+    try {
+      await app.store.deleteExpense(row.id);
+      toast('Gasto borrado');
+      if (sheet.open && $('#expense-list-sheet')) openExpenseList({ grain, key });
+    } catch (error) {
+      toast(error?.message || 'No se pudo borrar el gasto.');
+    }
+  });
+}
+
 function periodCountLabel(bucket) {
   const matches = `${bucket.matches} ${bucket.matches === 1 ? 'partido' : 'partidos'}`;
   const n = bucket.players;
@@ -4870,31 +5083,30 @@ function statsPeriodBody(grain, id) {
   const ready = (key) => (grain === 'month' ? statsMonthReady(key) : yearMonths(key, today).every((ym) => statsMonthReady(ym)));
   const partialNote = (key) => (grain === 'year' && !ready(key) ? '<span class="hint stats-partial">Sumando los meses… el total puede cambiar</span>' : '');
   if (!id) {
-    const shown = grain === 'month' ? buckets.filter((bucket) => ready(bucket.key)) : buckets;
+    const shown = grain === 'month'
+      ? shownStatsMonths(today, app.statsPickedMonths || []).map((key) => buckets.find((bucket) => bucket.key === key) || stubMonthBucket(key))
+      : buckets;
     const rows = shown.map((bucket) => {
-      const mine = `<span class="stats-entitled">${esc(entitledLabel(shares.get(bucket.key) || 0))}</span>`;
-      return `<li class="slot" data-period="${esc(bucket.key)}"><a class="who" href="${statsHash(mode, bucket.key)}"><div class="name">${esc(bucket.label)}</div><div class="sub"><span>${periodCountLabel(bucket)}</span><span>${esc(formatARS(bucket.signedAmount))}</span></div>${mine}${partialNote(bucket.key)}</a></li>`;
+      const wait = grain === 'month' && !ready(bucket.key) ? '<span class="hint">Cargando el mes…</span>' : partialNote(bucket.key);
+      return statsPeriodCardHtml(bucket, shares.get(bucket.key) || 0, wait, { href: statsHash(mode, bucket.key), grain, showLeftover: grain === 'month' });
     }).join('');
-    const more = grain === 'month' ? statsMoreHtml() : '';
+    const more = grain === 'month' ? statsMonthPickHtml() : '';
     if (!rows && !statsDataReady()) return loadingHtml('stats-periods');
     return `<ul class="slots" id="stats-periods">${rows || '<li class="empty-wait">No hay partidos.</li>'}</ul>${more}`;
   }
-  const bucket = buckets.find((item) => item.key === id);
+  if (grain === 'month' && canPickStatsMonth(id, today)) {
+    const acc = accumulatePickedMonths(app.statsPickedMonths || [], id, today);
+    app.statsPickedMonths = acc.months;
+  }
+  const bucket = buckets.find((item) => item.key === id) || (grain === 'month' && canPickStatsMonth(id, today) ? stubMonthBucket(id) : null);
   if (!bucket) return `<div class="empty"><p><b>No hay datos de ese período.</b></p><p><a class="btn" href="${statsHash(mode)}">Volver a la lista</a></p></div>`;
-  const cancelled = bucket.cancelled > 0 ? `<p class="hint">${bucket.cancelled} ${bucket.cancelled === 1 ? 'cancelado, no suma' : 'cancelados, no suman'}.</p>` : '';
-  const mine = `<p class="stats-entitled" id="stats-entitled">${esc(entitledLabel(shares.get(bucket.key) || 0))}</p>${ready(bucket.key) ? '' : `<p id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</p>`}`;
+  const entitled = shares.get(bucket.key) || 0;
+  const wait = ready(bucket.key) ? '' : `<span id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</span>`;
+  const card = statsPeriodCardHtml(bucket, entitled, wait, { ids: { name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' }, grain, detailMoney: true });
   return `
     <p class="hint"><a href="${statsHash(mode)}">Todos</a></p>
-    <h2 class="section" id="stats-period">${esc(bucket.label)}</h2>
-    <p class="stat-summary" id="stats-period-count">${periodCountLabel(bucket)} <span id="stats-signed">${esc(formatARS(bucket.signedAmount))}</span></p>
-    ${mine}
-    ${cancelled}
-    <section class="profile-block">
-      <p class="stat-summary" id="stats-collected">Cobrado ${esc(formatARS(bucket.collected))} de ${esc(formatARS(bucket.expected))}</p>
-      ${bucket.pending > 0 ? `<p class="pay-pending">Transfiere después ${esc(formatARS(bucket.pending))}</p>` : ''}
-      <h2>Por medio</h2>
-      ${moneyList(bucket.byMethod, 'Sin cobros.')}
-    </section>`;
+    ${card}
+    ${wait ? '' : statsExpenseBlock(grain, bucket.key, entitled)}`;
 }
 
 async function resolveAwaiting(playerId, ids, accept) {
@@ -7820,7 +8032,7 @@ function playerPanelPieces(player, person, ids, debtKey) {
   const balance = `<div class="player-balance" id="${ids.balance}">${creditStack}${debtStack}</div>`;
   const rosterPerson = panelRosterPerson(player, person);
   const notesHtml = notesMarkup(rosterPerson);
-  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver estadísticas</button>`;
+  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver movimientos</button>`;
   return { keys, writeKey: creditWriteKey(keys, me.uid), nick, nickHtml, balance, err, button, rows, notesHtml, statsButton, person: rosterPerson, shownAmount, organizerName };
 }
 
@@ -9364,6 +9576,7 @@ async function boot() {
       app.store.setLogStaff(users);
     }
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
+    if (sheet.open && app.refreshExpenseSheet) app.refreshExpenseSheet();
     // v253: en Usuarios no se redibuja con cada cambio, salvo cuando la lista llega por primera vez (sale de «Cargando…»).
     const usersArrived = app.usersShown === false && app.session.usersReady !== false;
     app.usersShown = app.session.usersReady !== false;
@@ -9445,6 +9658,8 @@ async function boot() {
     app.credits = credits || [];
     app.creditsError = creditsError || null;
     app.creditsReady = view.creditsReady === true;
+    app.expenses = Array.isArray(view.expenses) ? view.expenses : [];
+    app.expensesError = view.expensesError || null;
     app.playersReady = view.playersReady === true;
     if (app.guestPlayer) app.shareOrganizer = view.shareOrganizer || null;
     app.guestShareError = view.guestShareError || '';
@@ -9472,7 +9687,7 @@ async function boot() {
     if (!app.guestPlayer && pricesError && pricesError !== app.pricesError) showError(adminOnlyDetail(pricesError, isAdminUser()));
     app.pricesError = pricesError || null;
     app.loaded = true;
-    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = stamp !== app.viewStamp;
     app.viewStamp = stamp;
     scheduleRetroactiveAutoCredit();

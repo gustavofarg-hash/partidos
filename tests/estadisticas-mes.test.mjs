@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mergeById, monthRange, shiftMonth, statsFetchRange, statsRangesFor } from '../js/stats-range.js';
+import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthRange, shiftMonth, shownStatsMonths, statsFetchRange, statsRangesFor } from '../js/stats-range.js';
 import { FirebaseStore } from '../js/store.js';
 import { periodBuckets, diaDatesForOrganizer } from '../js/stats.js';
 
@@ -18,7 +18,10 @@ test('rangos: el mes en curso siempre; otro mes o el año solo si se eligen', ()
   assert.deepEqual(statsRangesFor({ mode: 'mes', id: '2026-10', today }), [
     { from: '2026-11-01', to: '2026-11-22' }, { from: '2026-10-01', to: '2026-10-31' },
   ]);
-  assert.deepEqual(statsRangesFor({ mode: 'mes', today, monthsBack: 2 }).map((r) => r.from), ['2026-11-01', '2026-10-01', '2026-09-01']);
+  // v270: en Mes, monthsBack no carga meses anteriores; hay que elegirlos.
+  assert.deepEqual(statsRangesFor({ mode: 'mes', today, monthsBack: 2 }).map((r) => r.from), ['2026-11-01']);
+  assert.deepEqual(statsRangesFor({ mode: 'dia', today, monthsBack: 2 }).map((r) => r.from), ['2026-11-01', '2026-10-01', '2026-09-01']);
+  assert.deepEqual(statsRangesFor({ mode: 'mes', today, pickedMonths: ['2026-09', '2026-10'] }).map((r) => r.from), ['2026-11-01', '2026-10-01', '2026-09-01']);
   // v245: el año va de a un mes, del más nuevo al más viejo.
   assert.deepEqual(statsRangesFor({ mode: 'anio', today }).at(-1), { from: '2026-01-01', to: '2026-01-31' });
   assert.equal(statsRangesFor({ mode: 'anio', today }).length, 11);
