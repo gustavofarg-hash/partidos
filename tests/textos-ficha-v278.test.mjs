@@ -20,6 +20,6 @@ test('el botón del final no cambia: «Anotar en N partidos»', () => {
   assert.match(section, /id="btn-signup"/);
 });
 
-test('«Partidos jugados» de la ficha no cambia', () => {
-  assert.match(app, /<h2>Partidos jugados<\/h2>/);
+test('el bloque de anotarlo no depende de «Partidos jugados»', () => {
+  assert.match(section, /<h2>Próximos partidos:<\/h2>/);
 });
