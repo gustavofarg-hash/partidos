@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v268';
+const APP_VERSION = 'f7c-v269';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4846,13 +4846,14 @@ function statsExpenseBlock(grain, key, entitled) {
   const left = expenseLeftover(entitled, spent);
   const leftover = grain === 'day' ? leftoverDayLabel(key, todayISO()) : leftoverPeriodLabel(grain);
   const add = grain === 'year' ? '' : '<button type="button" class="btn" id="expense-add">Ingresar gasto</button>';
+  const leftoverCls = left < 0 ? 'stats-leftover is-negative' : 'stats-leftover';
   const err = app.expensesError ? `<p class="hint" id="stats-expenses-error">${esc(app.expensesError)}</p>` : '';
   return `
     <div class="stats-expenses" id="stats-expenses">
       ${add}
       ${err}
       <button type="button" class="btn stats-spent" id="stats-spent">${esc(spentLabel(grain))}: ${esc(formatARS(spent))}</button>
-      <p class="stats-leftover" id="stats-leftover">${esc(leftover)}: ${esc(formatARS(left))}</p>
+      <p class="${leftoverCls}" id="stats-leftover">${esc(leftover)}: ${esc(formatARS(left))}</p>
     </div>`;
 }
 function bindStatsExpenses(grain, key) {
