@@ -3,11 +3,13 @@
 // sin número, por el id del plantel o por el nombre.
 import { DIAS, addDays, capitalize, labelDate, todayISO, toEpoch, weekdayOf } from './dates.js';
 import { formatARS, paymentShares } from './payments.js';
-import { sameOrganizerIdentity } from './organizers.js';
+import { UNSPECIFIED, organizerChipTone, sameOrganizerIdentity } from './organizers.js';
 import { foldText, personKey, phoneIdentity, playerMatchesPerson } from './roster.js';
 import { playerDebt } from './ledger.js';
 import { alreadyInMatch } from './guests.js';
-import { occupiesSpot } from './self-signup.js';
+import { occupiesSpot, signedUpAutoMark } from './self-signup.js';
+import { priceOfMatch } from './prices.js';
+import { courtLabel, venueLabel } from './venues.js';
 
 export const POSITIONS = ['Arquero', 'Defensa', 'Mediocampo', 'Ataque'];
 export const MAX_NOTES = 20;
@@ -276,6 +278,121 @@ export function playerRecord({ phone, phoneKey, rosterId, name, players, matches
     confirmed,
     declined,
     confirmText: !rows.length ? '' : (answered ? `Confirmó ${confirmed} de ${answered}` : 'Sin respuestas de confirmación'),
+  };
+}
+
+
+/** Con quién se anotó: Se anotó con, o Agregó si ese dato no está. */
+export function signupOrganizer(player) {
+  const uid = String(player?.signedUpWith || '').trim();
+  const name = String(player?.signedUpWithName || '').trim();
+  if (uid || name) return { uid, name };
+  return { uid: String(player?.addedByUid || '').trim(), name: String(player?.addedBy || '').trim() };
+}
+
+function staffForOrganizer(who, staff) {
+  const people = (staff || []).filter((row) => row && (row.uid || row.name));
+  if (who?.uid) {
+    const hit = people.find((row) => row.uid === who.uid);
+    if (hit) return hit;
+  }
+  if (who?.name) return people.find((row) => sameOrganizerIdentity(row, who)) || null;
+  return null;
+}
+
+function organizerKey(who) {
+  if (who?.uid) return `u:${who.uid}`;
+  const name = foldText(who?.name);
+  return name ? `n:${name}` : 'n:sin';
+}
+
+export function monthPlayedTitle(count) {
+  if (!count) return 'Este mes todavía no jugó partidos que organizaste.';
+  if (count === 1) return 'Este mes jugó 1 partido que organizaste:';
+  return `Este mes jugó ${count} partidos que organizaste:`;
+}
+
+function timesWord(n) {
+  return `${n} ${n === 1 ? 'partido' : 'partidos'}`;
+}
+
+function monthPlayedWhen(match) {
+  if (!match?.date) return '';
+  const time = match.time ? ` · ${match.time}` : '';
+  return `${capitalize(labelDate(match.date))}${time}`;
+}
+
+function monthPlayedVenue(match, venues) {
+  const venue = venueLabel(match, venues);
+  const court = courtLabel(match);
+  return [venue, court].filter(Boolean).join(' · ');
+}
+
+/**
+ * Partidos del mes calendario actual (Buenos Aires) ya jugados,
+ * lista principal, no cancelados. Puro para las pruebas.
+ */
+export function monthPlayedStats({
+  phone, phoneKey, rosterId, name, players, matches, prices, venues, staff = [], now = Date.now(),
+} = {}) {
+  const month = todayISO(new Date(now)).slice(0, 7);
+  const person = { phone: phone || '', phoneKey: phoneKey || '', id: rosterId || '', name: name || '' };
+  const byId = new Map((matches || []).map((match) => [match.id, match]));
+  const rows = [];
+  for (const player of players || []) {
+    if (!playerMatchesPerson(player, person)) continue;
+    if (player.waiting === true || player.noPlay === true) continue;
+    const match = player.matchId ? byId.get(player.matchId) : null;
+    if (!match?.date || match.cancelled === true) continue;
+    if (String(match.date).slice(0, 7) !== month) continue;
+    if (!Number.isFinite(startsAtOf(match)) || startsAtOf(match) >= now) continue;
+    const who = signupOrganizer(player);
+    const staffHit = staffForOrganizer(who, staff);
+    const resolved = { uid: staffHit?.uid || who.uid || '', name: who.name || staffHit?.name || '' };
+    const display = String(who.name || staffHit?.name || '').trim() || UNSPECIFIED;
+    const venue = monthPlayedVenue(match, venues);
+    const price = priceOfMatch(match, prices);
+    rows.push({
+      matchId: match.id,
+      date: match.date,
+      time: match.time || '',
+      startsAt: startsAtOf(match),
+      when: monthPlayedWhen(match),
+      venue,
+      price,
+      meta: `${venue} · ${formatARS(price)}`,
+      organizerName: display,
+      organizer: resolved,
+      auto: player.selfSignup === true,
+      tone: organizerChipTone(resolved.uid || resolved.name ? resolved : { name: display }),
+      label: `${display}${signedUpAutoMark(player)}`,
+    });
+  }
+  rows.sort((a, b) => b.startsAt - a.startsAt || String(b.matchId).localeCompare(String(a.matchId)));
+  const buckets = new Map();
+  for (const row of rows) {
+    const key = organizerKey(row.organizer) || organizerKey({ name: row.organizerName });
+    const cur = buckets.get(key) || { key, name: row.organizerName, count: 0, amount: 0, tone: row.tone };
+    cur.count += 1;
+    cur.amount += row.price;
+    if (!cur.name || cur.name === UNSPECIFIED) cur.name = row.organizerName;
+    buckets.set(key, cur);
+  }
+  const totals = [...buckets.values()]
+    .sort((a, b) => b.count - a.count || foldText(a.name).localeCompare(foldText(b.name), 'es'))
+    .map((row) => ({
+      ...row,
+      amountText: formatARS(row.amount),
+      text: `Con ${row.name}: ${timesWord(row.count)} ${formatARS(row.amount)}`,
+    }));
+  const totalAmount = rows.reduce((sum, row) => sum + row.price, 0);
+  return {
+    count: rows.length,
+    title: monthPlayedTitle(rows.length),
+    rows,
+    totals,
+    totalAmount,
+    totalText: `Total general: ${timesWord(rows.length)} ${formatARS(totalAmount)}`,
   };
 }
 

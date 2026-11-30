@@ -77,6 +77,21 @@ export function organizerTagClass(name) {
 }
 
 /**
+ * Color de la etiqueta «Se anotó con» en la ficha (v279).
+ * Gustavo/Gus: verde (propuesta-e). Martín: celeste. El resto, paleta 0-5
+ * estable según uid o nombre. No fija el texto mostrado.
+ */
+export function organizerChipTone(who) {
+  const id = organizerIdentity(who);
+  if (sameOrganizerIdentity(id, { name: 'Gustavo' })) return 'gus';
+  if (sameOrganizerIdentity(id, { name: 'Martín' })) return 'martin';
+  const seed = id.uid || foldText(id.name) || 'x';
+  let hash = 0;
+  for (const ch of seed) hash = (hash * 33 + ch.charCodeAt(0)) >>> 0;
+  return String(hash % 6);
+}
+
+/**
  * Nombres para el selector, en el orden en que se agregaron.
  * Si no hay ninguno guardado, usa el fallback (Gustavo y Martín).
  */
