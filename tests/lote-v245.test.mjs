@@ -200,7 +200,7 @@ test('pedido 19: el store dice si un rango ya está y la app no muestra meses a 
   store.state.historyLoading = true;
   assert.equal(store.statsRangeReady('2026-11-10', '2026-11-22'), false, 'mientras carga el historial, no');
   assert.match(app, /dates\.filter\(\(date\) => statsMonthReady\(date\.slice\(0, 7\)\)\)/);
-  assert.match(app, /const shown = grain === 'month' \? buckets\.filter\(\(bucket\) => ready\(bucket\.key\)\) : buckets;/);
+  assert.match(app, /shownStatsMonths\(today, app\.statsPickedMonths/);
   assert.match(app, /Sumando los meses… el total puede cambiar/);
   assert.match(app, /new IntersectionObserver/);
   assert.match(app, /id="stats-older" data-stats-older="1">Cargar más<\/button>/);

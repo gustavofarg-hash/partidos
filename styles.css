@@ -871,16 +871,16 @@ html.dark .behavior-card #behavior-adjust { background: #eef3fb; color: #122033;
 html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); }
 
 .stats-expenses { margin: 10px 0 12px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-/* Botón sólido azul (distinto del verde de «Te correspondió» y de la barra). */
-.stats-expenses #expense-add {
-  align-self: flex-start;
+.stats-expenses #expense-add { align-self: flex-start; }
+/* Botón sólido azul (Ingresar gasto y Seleccionar mes). */
+.btn.stats-action {
   background: #1d4ed8;
   border-color: #1d4ed8;
   color: #fff;
   font-weight: 800;
 }
-.stats-expenses #expense-add:active { filter: brightness(.92); }
-html.dark .stats-expenses #expense-add { background: #3b6cf0; border-color: #3b6cf0; color: #fff; }
+.btn.stats-action:active { filter: brightness(.92); }
+html.dark .btn.stats-action { background: #3b6cf0; border-color: #3b6cf0; color: #fff; }
 .stats-spent {
   display: block; width: 100%; text-align: left;
   margin: 0; padding: 8px 12px; border-radius: 12px;
