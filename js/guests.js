@@ -77,6 +77,26 @@ export function isAutoGuestName(name) {
   return /^(?:amigo|invitado) \d+(?: \(.+\))?$/.test(normName(name));
 }
 
+/** Sufijo visible, solo en lista / Equipos / texto copiado. No se guarda. */
+export const GUEST_OF_LABEL = 'Inv. de';
+
+/**
+ * v267: «Juan (Inv. de Agus Y)». Si el nombre ya es automático con el
+ * anfitrión entre paréntesis («Invitado 1 (Alfonso L)»), se deja como está
+ * para no repetir el sufijo. No toca la ficha ni el documento del partido.
+ */
+export function guestListedName(name, hostLabel, { storedName = '' } = {}) {
+  const shown = String(name || '').trim();
+  const host = String(hostLabel || '').trim();
+  if (!shown) return '';
+  if (!host) return shown;
+  const suffix = ` (${GUEST_OF_LABEL} ${host})`;
+  if (shown.endsWith(suffix)) return shown;
+  const raw = String(storedName || shown).trim();
+  if ((isAutoGuestName(raw) || isAutoGuestName(shown)) && /\s\(.+\)$/.test(shown)) return shown;
+  return `${shown}${suffix}`;
+}
+
 function guestNumber(name) {
   const match = normName(name).match(/^(?:amigo|invitado) (\d+)(?: \(.+\))?$/);
   return match ? Number(match[1]) : 0;
