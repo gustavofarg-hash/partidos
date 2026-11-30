@@ -14,10 +14,10 @@ test('el detalle de Día, Mes y Año reutiliza la tarjeta de la lista, sin enlac
   assert.match(wrap, /href \? `<a class="who" href="\$\{href\}">\$\{inner\}<\/a>` : `<div class="who">\$\{inner\}<\/div>`/);
   assert.match(wrap, /href \? 'li' : 'div'/);
   assert.match(wrap, /href \? 'slot' : 'slot stats-head'/);
-  assert.match(dayFn, /statsDayCardHtml\(date, mineOf\(dayMatches\), todayCounts, \{ href: statsHash\('dia', date\) \}\)\.html/);
-  assert.match(dayFn, /statsDayCardHtml\(wanted, dayMatches, todayCounts, \{ ids: \{ name: 'stats-day', entitled: 'stats-entitled' \} \}\)/);
-  assert.match(periodFn, /statsPeriodCardHtml\(bucket, shares\.get\(bucket\.key\) \|\| 0, wait, \{ href: statsHash\(mode, bucket\.key\) \}\)/);
-  assert.match(periodFn, /ids: \{ name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' \}/);
+  assert.match(dayFn, /statsDayCardHtml\(date, mineOf\(dayMatches\), todayCounts, \{ href: statsHash\('dia', date\), showLeftover: true \}\)\.html/);
+  assert.match(dayFn, /statsDayCardHtml\(wanted, dayMatches, todayCounts, \{ ids: \{ name: 'stats-day', entitled: 'stats-entitled' \}, detailMoney: true \}\)/);
+  assert.match(periodFn, /statsPeriodCardHtml\(bucket, shares\.get\(bucket\.key\) \|\| 0, wait, \{ href: statsHash\(mode, bucket\.key\), grain, showLeftover: grain === 'month' \}\)/);
+  assert.match(periodFn, /ids: \{ name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' \}, grain, detailMoney: true/);
   assert.doesNotMatch(dayFn, /<h2 class="section" id="stats-day"/);
   assert.doesNotMatch(periodFn, /<h2 class="section" id="stats-period"/);
   assert.match(dayFn, /\$\{card\.html\}/);

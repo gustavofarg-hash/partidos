@@ -72,13 +72,13 @@ test('fecha por defecto y límites del mes; el día no se elige', () => {
 });
 
 test('Te quedaron: hoy, otro día, mes y año, con el formato de moneda de la app', () => {
-  assert.equal(leftoverDayLabel(today, today), 'Te quedaron en el día de hoy');
-  assert.equal(leftoverDayLabel('2026-11-15', today), 'Te quedaron el día 15/11');
-  assert.equal(leftoverPeriodLabel('month'), 'Te quedaron en el mes');
-  assert.equal(leftoverPeriodLabel('year'), 'Te quedaron en el año');
-  assert.equal(spentLabel('day'), 'Total gastado en el día');
-  assert.equal(spentLabel('month'), 'Total gastado en el mes');
-  assert.equal(spentLabel('year'), 'Total gastado en el año');
+  assert.equal(leftoverDayLabel(today, today), 'Te quedaron');
+  assert.equal(leftoverDayLabel('2026-11-15', today), 'Te quedaron');
+  assert.equal(leftoverPeriodLabel('month'), 'Te quedaron');
+  assert.equal(leftoverPeriodLabel('year'), 'Te quedaron');
+  assert.equal(spentLabel('day'), 'Total gastado');
+  assert.equal(spentLabel('month'), 'Total gastado');
+  assert.equal(spentLabel('year'), 'Total gastado');
   assert.equal(expenseLeftover(5000, 1500), 3500);
   assert.equal(formatARS(expenseLeftover(1000, 1500)), '-$500');
 });

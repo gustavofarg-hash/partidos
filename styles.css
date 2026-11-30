@@ -873,6 +873,8 @@ html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); }
 /* Encabezado del detalle de Estadísticas: misma tarjeta que la lista, no clickeable. */
 .slot.stats-head { margin: 0 0 12px; cursor: default; }
 .slot.stats-head:active { background: var(--card); }
+.slot .stats-spent,
+.slot .stats-leftover { margin-top: 8px; width: 100%; box-sizing: border-box; }
 
 .stats-expenses { margin: 10px 0 12px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .stats-expenses #expense-add { align-self: flex-start; }

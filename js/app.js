@@ -27,7 +27,7 @@ import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWri
 import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
-import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverDayLabel, leftoverPeriodLabel, parseExpenseAmount, spentLabel } from './expenses.js';
+import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
 import { addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
@@ -55,7 +55,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v272';
+const APP_VERSION = 'f7c-v273';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4851,7 +4851,7 @@ function statsDayBody(id) {
     // anteriores se van sumando al bajar.
     const rows = dates.filter((date) => statsMonthReady(date.slice(0, 7))).map((date) => {
       const dayMatches = byDay.get(date) || [];
-      return statsDayCardHtml(date, mineOf(dayMatches), todayCounts, { href: statsHash('dia', date) }).html;
+      return statsDayCardHtml(date, mineOf(dayMatches), todayCounts, { href: statsHash('dia', date), showLeftover: true }).html;
     }).join('');
     if (!rows && !statsDataReady()) return loadingHtml('stats-days');
     return `<ul class="slots" id="stats-days">${rows || '<li class="empty-wait">No hay partidos.</li>'}</ul>${statsMoreHtml()}`;
@@ -4860,7 +4860,7 @@ function statsDayBody(id) {
   const allDay = byDay.get(wanted) || [];
   const dayMatches = mineOf(allDay);
   if (!dayMatches.length) return `<div class="empty"><p><b>No hay partidos ese día.</b></p><p><a class="btn" href="${statsHash('dia')}">Volver a la lista</a></p></div>`;
-  const card = statsDayCardHtml(wanted, dayMatches, todayCounts, { ids: { name: 'stats-day', entitled: 'stats-entitled' } });
+  const card = statsDayCardHtml(wanted, dayMatches, todayCounts, { ids: { name: 'stats-day', entitled: 'stats-entitled' }, detailMoney: true });
   return `
     <p class="hint"><a href="${statsHash('dia')}">Todos los días</a></p>
     ${card.html}
@@ -4883,7 +4883,31 @@ function statsCardWrap(inner, { href = '', keyAttr, key } = {}) {
   return `<${tag} class="${cls}" ${keyAttr}="${esc(key)}">${who}</${tag}>`;
 }
 
-function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {} } = {}) {
+function statsExpenseFigures(grain, key, entitled) {
+  const range = expenseRange(grain, key, todayISO());
+  const spent = range ? expenseTotal(app.expenses || [], range.from, range.to) : 0;
+  const left = expenseLeftover(entitled, spent);
+  return { spent, left };
+}
+
+function statsLeftoverBoxHtml(left, { id = '' } = {}) {
+  const cls = left < 0 ? 'stats-leftover is-negative' : 'stats-leftover';
+  const idAttr = id ? ` id="${id}"` : '';
+  return `<span class="${cls}"${idAttr}>${esc(leftoverLabel())}: ${esc(formatARS(left))}</span>`;
+}
+
+function statsSpentButtonHtml(spent, { id = 'stats-spent' } = {}) {
+  return `<button type="button" class="btn stats-spent" id="${id}">${esc(spentLabel())}: ${esc(formatARS(spent))}</button>`;
+}
+
+function statsCardMoneyHtml(grain, key, entitled, { showLeftover = false, detailMoney = false } = {}) {
+  if (!detailMoney && !showLeftover) return '';
+  const { spent, left } = statsExpenseFigures(grain, key, entitled);
+  if (detailMoney) return `${statsSpentButtonHtml(spent)}${statsLeftoverBoxHtml(left, { id: 'stats-leftover' })}`;
+  return statsLeftoverBoxHtml(left);
+}
+
+function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {}, showLeftover = false, detailMoney = false } = {}) {
   const times = mine.map((match) => match.time || '--:--').join(' · ');
   const count = mine.length;
   const cancelled = mine.filter((match) => match.cancelled === true).length;
@@ -4891,34 +4915,30 @@ function statsDayCardHtml(date, mine, todayCounts, { href = '', ids = {} } = {})
   const entitled = dayShare(date, mine, todayCounts);
   const nameId = ids.name ? ` id="${ids.name}"` : '';
   const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
-  const inner = `<div class="name"${nameId}>${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>`;
+  const money = statsCardMoneyHtml('day', date, entitled, { showLeftover, detailMoney });
+  const inner = `<div class="name"${nameId}>${esc(capitalize(labelDate(date)))}</div><div class="sub"><span>${count} ${count === 1 ? 'partido' : 'partidos'} · ${esc(times)}</span>${tag}</div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}`;
   return { html: statsCardWrap(inner, { href, keyAttr: 'data-date', key: date }), entitled };
 }
 
-function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {} } = {}) {
+function statsPeriodCardHtml(bucket, entitled, wait, { href = '', ids = {}, grain = 'month', showLeftover = false, detailMoney = false } = {}) {
   const nameId = ids.name ? ` id="${ids.name}"` : '';
   const countId = ids.count ? ` id="${ids.count}"` : '';
   const signedId = ids.signed ? ` id="${ids.signed}"` : '';
   const entitledId = ids.entitled ? ` id="${ids.entitled}"` : '';
-  const inner = `<div class="name"${nameId}>${esc(bucket.label)}</div><div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${wait || ''}`;
+  const money = statsCardMoneyHtml(grain, bucket.key, entitled, { showLeftover, detailMoney });
+  const inner = `<div class="name"${nameId}>${esc(bucket.label)}</div><div class="sub"${countId}><span>${periodCountLabel(bucket)}</span><span${signedId}>${esc(formatARS(bucket.signedAmount))}</span></div><span class="stats-entitled"${entitledId}>${esc(entitledLabel(entitled))}</span>${money}${wait || ''}`;
   return statsCardWrap(inner, { href, keyAttr: 'data-period', key: bucket.key });
 }
 
 
 function statsExpenseBlock(grain, key, entitled) {
-  const range = expenseRange(grain, key, todayISO());
-  const spent = range ? expenseTotal(app.expenses || [], range.from, range.to) : 0;
-  const left = expenseLeftover(entitled, spent);
-  const leftover = grain === 'day' ? leftoverDayLabel(key, todayISO()) : leftoverPeriodLabel(grain);
   const add = grain === 'year' ? '' : '<button type="button" class="btn stats-action" id="expense-add">Ingresar gasto</button>';
-  const leftoverCls = left < 0 ? 'stats-leftover is-negative' : 'stats-leftover';
   const err = app.expensesError ? `<p class="hint" id="stats-expenses-error">${esc(app.expensesError)}</p>` : '';
+  if (!add && !err) return '';
   return `
     <div class="stats-expenses" id="stats-expenses">
       ${add}
       ${err}
-      <button type="button" class="btn stats-spent" id="stats-spent">${esc(spentLabel(grain))}: ${esc(formatARS(spent))}</button>
-      <p class="${leftoverCls}" id="stats-leftover">${esc(leftover)}: ${esc(formatARS(left))}</p>
     </div>`;
 }
 function bindStatsExpenses(grain, key) {
@@ -5065,7 +5085,7 @@ function statsPeriodBody(grain, id) {
       : buckets;
     const rows = shown.map((bucket) => {
       const wait = grain === 'month' && !ready(bucket.key) ? '<span class="hint">Cargando el mes…</span>' : partialNote(bucket.key);
-      return statsPeriodCardHtml(bucket, shares.get(bucket.key) || 0, wait, { href: statsHash(mode, bucket.key) });
+      return statsPeriodCardHtml(bucket, shares.get(bucket.key) || 0, wait, { href: statsHash(mode, bucket.key), grain, showLeftover: grain === 'month' });
     }).join('');
     const more = grain === 'month' ? statsMonthPickHtml() : '';
     if (!rows && !statsDataReady()) return loadingHtml('stats-periods');
@@ -5079,7 +5099,7 @@ function statsPeriodBody(grain, id) {
   if (!bucket) return `<div class="empty"><p><b>No hay datos de ese período.</b></p><p><a class="btn" href="${statsHash(mode)}">Volver a la lista</a></p></div>`;
   const entitled = shares.get(bucket.key) || 0;
   const wait = ready(bucket.key) ? '' : `<span id="stats-partial">${partialNote(bucket.key) || '<span class="hint">Cargando el mes…</span>'}</span>`;
-  const card = statsPeriodCardHtml(bucket, entitled, wait, { ids: { name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' } });
+  const card = statsPeriodCardHtml(bucket, entitled, wait, { ids: { name: 'stats-period', count: 'stats-period-count', signed: 'stats-signed', entitled: 'stats-entitled' }, grain, detailMoney: true });
   return `
     <p class="hint"><a href="${statsHash(mode)}">Todos</a></p>
     ${card}
