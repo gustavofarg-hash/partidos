@@ -897,7 +897,8 @@ html.dark .stats-entitled { background: #243312; color: var(--lime, #c6f432); bo
 }
 
 .stats-expenses { margin: 10px 0 12px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.stats-expenses #expense-add { align-self: flex-start; }
+.stats-expenses #expense-add { align-self: center; }
+#stats-pick-wrap { text-align: center; }
 /* Botón sólido azul (Seleccionar mes). */
 .btn.stats-action {
   background: #1d4ed8;
