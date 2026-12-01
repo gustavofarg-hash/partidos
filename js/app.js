@@ -706,6 +706,21 @@ function creditDelta(people, entries) {
 /* ───────── datos derivados ───────── */
 const actor = () => ({ uid: app.session?.user?.uid || '', name: app.who || '' });
 const shownName = (player) => displayName(player, app.roster);
+/** Nombre crudo de la fila y nombre base de la ficha, para el aviso de v287. */
+function storedPlayerNames(player) {
+  const names = [];
+  const raw = String(player?.docName || '').trim();
+  const current = String(player?.name || '').trim();
+  if (raw) names.push(raw);
+  if (current) names.push(current);
+  const id = String(player?.rosterId || '').trim();
+  const person = id ? (app.roster || []).find((item) => item.id === id) : null;
+  if (person) {
+    const base = String(('baseName' in person ? person.baseName : person.name) || '').trim();
+    if (base) names.push(base);
+  }
+  return names;
+}
 function suspensionRosterId(source) {
   if (!source) return '';
   if (source.matchId || source.rosterId) return rosterIdForSuspension(app.roster, source);
@@ -6207,6 +6222,7 @@ function bindPartidos(person) {
     for (const row of chosen) {
       const similar = similarListedNames(incomingName, matesOf(row.match.id), {
         nameOf: shownName,
+        alsoNames: storedPlayerNames,
         exceptRosterId: person.id || '',
       });
       if (similar.length) {
@@ -7096,12 +7112,12 @@ function openPlayerForm(m, p, opts = {}) {
       $('#pf-err').textContent = duplicateText(twin, host);
       return;
     }
-    // v287: el aviso compara el nombre que se VE en la lista (apodo, o el
-    // names.{uid} de mi agenda), no players.name crudo. Mismo rosterId
-    // ya tiene su propio aviso.
+    // v287: compara contra el nombre visible y contra el guardado (fila y
+    // base de la ficha). En el texto va el que se ve en la lista.
     const incomingName = hostLabel || host.name;
     const similar = similarListedNames(incomingName, mates, {
       nameOf: shownName,
+      alsoNames: storedPlayerNames,
       exceptRosterId: host.rosterId || '',
     });
     if (similar.length) {
