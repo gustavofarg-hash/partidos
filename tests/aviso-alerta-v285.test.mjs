@@ -28,7 +28,7 @@ test('el texto del aviso empieza con ⚠️ ATENCIÓN ‼️ y sigue el texto ac
 
 test('el diálogo de Agregar jugador pide el modo alerta y reproduce la señal', () => {
   const add = app.slice(app.indexOf('const hostLabel = usePick'), app.indexOf('function friendRowValues'));
-  assert.match(add, /askConfirm\(similarPlayerAsk\(host\.name, similar\), \{ okText: 'Agregar igual', alert: true \}\)/);
+  assert.match(add, /askConfirm\(similarPlayerAsk\(incomingName, similar\), \{ okText: 'Agregar igual', alert: true \}\)/);
   assert.match(app, /function askConfirm\(message, \{ danger = false, notice = false, okText = 'Aceptar', alert = false \} = \{\}\)/);
   assert.match(app, /class="ask-alert-lead"/);
   assert.match(app, /splitAlertMessage\(message\)/);
@@ -99,9 +99,9 @@ test('el título del cartel es visible en claro y en html.dark, sin prefers-colo
   assert.doesNotMatch(block, /prefers-color-scheme/);
 });
 
-test('versión f7c-v286 y reglas/funciones intactas', () => {
-  assert.match(sw, /const VERSION = 'f7c-v286'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v286'/);
+test('versión f7c-v287 y reglas/funciones intactas', () => {
+  assert.match(sw, /const VERSION = 'f7c-v287'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v287'/);
   const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
   assert.doesNotMatch(rules, /playAlertCue|ATENCIÓN|similarPlayerNames/);
 });
