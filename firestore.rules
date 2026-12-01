@@ -1388,12 +1388,27 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['holders', 'names', 'name', 'shortName', 'phoneKey', 'hasPhone', 'phoneOwnerUid', 'phoneShared', 'phone', 'updatedAt', 'mergeFrom']);
       allow create: if isActiveStaff() && validRoster(request.resource.data);
+      // v288: un organizador activo puede guardar solo su names.{uid}
+      // (y updatedAt). Primer atajo, sin validRoster y sin otro allow
+      // update (el tope de 1000 es por pedido). No se mira si el jugador
+      // está en un partido suyo: un exists/get pasaría el tope.
+      // names.{uid} solo cambia lo que ve quien escribe.
       allow update: if isActiveStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
-          && validRoster(request.resource.data)
-          && rosterStampSame()
-          && rosterNotesSame()
-          && rosterNamesOwn()
-          && (rosterIdentitySame() || isRosterCreator() || isRosterHolder());
+          && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['names', 'updatedAt'])
+              && request.resource.data.updatedAt is number
+              && request.resource.data.updatedAt != resource.data.get('updatedAt', 0)
+              && rosterNamesOwn()
+            )
+            || (
+              validRoster(request.resource.data)
+              && rosterStampSame()
+              && rosterNotesSame()
+              && rosterNamesOwn()
+              && (rosterIdentitySame() || isRosterCreator() || isRosterHolder())
+            )
+          );
       // El creador saca las notas viejas del documento compartido. Quedan en rosterNotes.
       allow update: if isActiveStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
           && validRoster(request.resource.data)

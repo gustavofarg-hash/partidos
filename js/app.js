@@ -19,7 +19,7 @@ import { PRIVATE_WA_TEXT } from './privacy.js';
 import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
-import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
+import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v287';
+const APP_VERSION = 'f7c-v288';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -789,17 +789,17 @@ function nameRow(p) {
 /** actor() con el rol, para lo que el admin puede aunque no sea el creador. */
 const actorWithRole = () => ({ ...actor(), role: app.role || '' });
 /**
- * Guarda el apodo de un jugador del partido. Si su ficha de Jugadores la
- * puede tocar (la creó o es admin), va a la ficha y se copia a sus partidos.
- * Si no, queda en este jugador: ahí manda sobre el de la ficha.
+ * Guarda el apodo de un jugador del partido. Si hay ficha, va a la ficha
+ * (names.{uid} si es ajena, o shortName si es propia) y se copia solo a
+ * las filas que este organizador puede editar. No se escribe en la fila
+ * que anotó otro.
  */
 async function saveNick(p, nick, rosterId) {
   const person = rosterId ? app.roster.find((item) => item.id === rosterId) : null;
   if (person && canEditRosterNick(person, actorWithRole())) {
     if (nick !== cleanShortName(person.shortName)) await app.store.setRosterNick(person.id, nick);
-    // v249: si lo tengo en mi agenda, el apodo es mío y ya se copió a mis partidos.
-    // No se escribe en la fila que anotó otro organizador.
-    if (person.ownView === true && !canEditPlayer(p, actor())) return;
+    // El apodo propio vive en la ficha. No se escribe en la fila que anotó otro organizador.
+    if (!canEditPlayer(p, actor())) return;
     const fresh = app.players.find((item) => item.id === p.id) || p;
     const docShort = 'docShortName' in fresh ? fresh.docShortName : fresh.shortName;
     if (cleanShortName(docShort) !== nick) await app.store.setPlayerShortName(p.id, nick);
@@ -807,10 +807,18 @@ async function saveNick(p, nick, rosterId) {
   }
   await app.store.setPlayerShortName(p.id, nick);
 }
+function nickHintHtml(person, actor, hintId) {
+  const hint = `<div class="small muted"${hintId ? ` id="${hintId}"` : ''}>${NICK_HINT}</div>`;
+  if (person && !canEditRoster(person, actor || actorWithRole())) {
+    return `${hint}<div class="small muted" id="nick-own-hint">${esc(NICK_OWN_HINT)}</div>`;
+  }
+  return hint;
+}
 function nickField(p) {
   const value = nickOf(p, app.roster);
+  const person = p?.rosterId ? (app.roster || []).find((item) => item.id === p.rosterId) : null;
   return `<label class="field"><span>Nombre corto (o apodo)</span><input id="player-nick" name="shortName" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Vini" value="${esc(value)}">
-        <div class="small muted" id="pf-nick">Es lo que se ve en la lista del partido y en Equipos.</div></label>`;
+        ${nickHintHtml(person, actorWithRole(), 'pf-nick')}</label>`;
 }
 const addBlock = (m) => {
   const who = actor();
@@ -4399,7 +4407,7 @@ function openRosterForm(person, opts = {}) {
       ${locked ? `<p class="hint edit-lock" id="edit-lock">${esc(EDIT_LOCK_TEXT)}</p>` : ''}
       <p class="hint">Nombre completo. El WhatsApp es opcional. Si otro organizador ya tiene ese número, es el mismo jugador. Si lo tenés vos, no se duplica.</p>
       <label class="field"><span>Nombre</span><input name="name" required autofocus autocomplete="off" autocapitalize="words" data-cap-words="1" maxlength="60" placeholder="Ej: Ernesto Pereira" value="${esc(person?.name || presetName)}"></label>
-      <label class="field"><span>Nombre corto (o apodo)</span><input name="shortName" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Tito" value="${esc(person?.shortName || '')}"></label>
+      <label class="field"><span>Nombre corto (o apodo)</span><input name="shortName" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Tito" value="${esc(person?.shortName || '')}">${locked ? nickHintHtml(person, actorWithRole()) : ''}</label>
       ${lockPhone ? `<p class="hint private-wa">${esc(PRIVATE_WA_TEXT)}</p>` : `<label class="field"><span>WhatsApp</span>${person ? `<input name="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="Ej: 11 1234-5678" value="${esc(displayFromWa(person.phone))}">` : `<div class="phone-row"><input name="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="Ej: 11 1234-5678" value="">${waShareControl('wa-share', { named: true })}</div>`}
         <div class="small muted" id="rf-phone">Característica + número. Sin 0 ni 15 también sirve.</div></label>`}
       <div class="field"><div class="err" id="rf-err"></div></div>
@@ -4417,7 +4425,7 @@ function openRosterForm(person, opts = {}) {
     setTimeout(placeCaret, 80);
   }
   if (locked) {
-    // El admin puede cambiar el apodo aunque la ficha sea de otro organizador.
+    // Un organizador puede guardar su apodo propio aunque la ficha sea de otro.
     const nickOk = canEditRosterNick(person, actorWithRole());
     form.querySelectorAll('input, textarea, select').forEach((el) => { el.disabled = !(nickOk && el.name === 'shortName'); });
     const save = form.querySelector('button[type=submit]');
@@ -4427,7 +4435,15 @@ function openRosterForm(person, opts = {}) {
       if (!nickOk) return;
       const nick = cleanShortName(form.shortName.value);
       if (nick === cleanShortName(person.shortName)) { closeSheet(); return; }
-      Promise.resolve(app.store.setRosterNick(person.id, nick)).then(() => { closeSheet(); toast('Apodo actualizado'); }).catch((err) => rosterFormError(err, 'rf-err'));
+      Promise.resolve(app.store.setRosterNick(person.id, nick)).then(() => { closeSheet(); toast('Apodo actualizado'); }).catch((err) => {
+        if (isRosterDenied(err)) {
+          const el = document.getElementById('rf-err');
+          if (el) el.textContent = ROSTER_NICK_DENIED;
+          showError(ROSTER_NICK_DENIED);
+          return;
+        }
+        rosterFormError(err, 'rf-err');
+      });
     };
     return;
   }
@@ -8282,7 +8298,10 @@ function creditWriteKey(keys, uid) {
 }
 
 function panelNickState(player, person) {
-  if (player) return { value: nickOf(player, app.roster), editable: canWritePlayer(player, staffActor()) };
+  if (player) {
+    const editable = canWritePlayer(player, staffActor()) || !!(person && canEditRosterNick(person, staffActor()));
+    return { value: nickOf(player, app.roster), editable };
+  }
   let value = cleanShortName(person?.shortName);
   if (!value && person) {
     const linked = app.players.find((item) => playerMatchesPerson(item, person));
@@ -8357,7 +8376,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
     });
   } catch (error) { console.error(error); }
   const nick = panelNickState(player, person);
-  const nickHtml = `<label class="field nick-field"><span>Nombre corto (o apodo)</span><input id="${ids.nick}" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Vini" value="${esc(nick.value)}"${nick.editable ? '' : ' disabled'}><div class="small muted">${NICK_HINT}</div></label>`;
+  const nickHtml = `<label class="field nick-field"><span>Nombre corto (o apodo)</span><input id="${ids.nick}" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Vini" value="${esc(nick.value)}"${nick.editable ? '' : ' disabled'}>${nickHintHtml(person, staffActor())}</label>`;
   const debtHtml = debt.total > 0 ? `<p class="debt-total" id="${ids.debt}">${esc(debt.text)}</p>` : '';
   const err = app.creditsError ? `<p class="hint" id="${ids.err}">${esc(app.creditsError)}</p>` : '';
   const mine = credits.find((row) => row.organizerUid === me.uid);
@@ -8401,7 +8420,7 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
         : app.store.setRosterNick(person.id, nick);
       Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
         input.value = before;
-        if (isRosterDenied(error)) showError(ROSTER_DENIED_WRITE);
+        if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
         else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
       });
     });

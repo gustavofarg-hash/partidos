@@ -63,8 +63,12 @@ test('v249: cada organizador escribe solo su nombre propio; la ficha y la agenda
     await assertFails(updateDoc(doc(mar, 'roster', SHARED), { [`names.${MAR}`]: { name: 'Ok', shortName: 'x'.repeat(41) }, updatedAt: 3 }));
     await assertFails(updateDoc(doc(mar, 'roster', SHARED), { [`names.${MAR}`]: { name: 'Ok', phone: PHONE }, updatedAt: 3 }));
     await assertFails(updateDoc(doc(mar, 'roster', SHARED), { names: 'texto', updatedAt: 3 }));
-    // Quien no la tiene no escribe nombre propio.
-    await assertFails(updateDoc(doc(otro, 'roster', SHARED), { [`names.${OTRO}`]: { name: 'Intruso', shortName: '' }, updatedAt: 3 }));
+    // v288: un organizador activo puede guardar solo su names.{uid}, aunque no sea titular.
+    // No puede tocar la entrada de otro ni el shortName de la ficha.
+    await assertSucceeds(updateDoc(doc(otro, 'roster', SHARED), { [`names.${OTRO}`]: { name: 'Intruso', shortName: '' }, updatedAt: 3 }));
+    await assertFails(updateDoc(doc(otro, 'roster', SHARED), { [`names.${GUS}`]: { name: 'Pisado', shortName: '' }, updatedAt: 3 }));
+    await assertFails(updateDoc(doc(otro, 'roster', SHARED), { shortName: 'X', updatedAt: 3 }));
+    await assertSucceeds(updateDoc(doc(otro, 'roster', SHARED), { [`names.${OTRO}`]: deleteField(), updatedAt: 31 }));
     // Gus escribe la suya; la de Martín queda.
     await assertSucceeds(updateDoc(doc(gus, 'roster', SHARED), { [`names.${GUS}`]: { name: 'Juan Carlos Pérez', shortName: 'Juanca' }, updatedAt: 4 }));
     let data = await read(SHARED);
