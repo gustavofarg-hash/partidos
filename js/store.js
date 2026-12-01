@@ -457,7 +457,8 @@ function planShortPatches(players, rosterId, shortName, actor, plan) {
 /** v249: el nombre/apodo editado, en campos de Firestore (names.{uid} o los de siempre). */
 function firestoreNameFields(plan, next, deleteField, touchShort) {
   if (plan.mode === 'own') {
-    next[`names.${plan.uid}`] = { name: plan.entry.name, shortName: plan.entry.shortName || '' };
+    if (plan.dropOwn) next[`names.${plan.uid}`] = deleteField();
+    else next[`names.${plan.uid}`] = { name: plan.entry.name, shortName: plan.entry.shortName || '' };
     return next;
   }
   if (plan.name) next.name = plan.name;
@@ -469,7 +470,11 @@ function firestoreNameFields(plan, next, deleteField, touchShort) {
 /** v249: lo mismo sobre el documento del modo demo. */
 function applyNamePlan(target, plan, touchShort) {
   if (plan.mode === 'own') {
-    target.names = { ...(target.names && typeof target.names === 'object' ? target.names : {}), [plan.uid]: { name: plan.entry.name, shortName: plan.entry.shortName || '' } };
+    const names = { ...(target.names && typeof target.names === 'object' ? target.names : {}) };
+    if (plan.dropOwn) delete names[plan.uid];
+    else names[plan.uid] = { name: plan.entry.name, shortName: plan.entry.shortName || '' };
+    if (Object.keys(names).length) target.names = names;
+    else delete target.names;
     return;
   }
   if (plan.name) target.name = plan.name;
@@ -1686,7 +1691,7 @@ class LocalStore {
       const change = {};
       if (cleanPersonName(data?.name)) change.name = cleanPersonName(data.name);
       if (data && 'shortName' in data) change.shortName = data.shortName;
-      const plan = rosterNamePlan(cur, uid, change);
+      const plan = rosterNamePlan(cur, uid, change, this.actor);
       applyNamePlan(cur, plan, data && 'shortName' in data);
       name = cleanPersonName(change.name || '');
     } else {
@@ -1781,7 +1786,7 @@ class LocalStore {
     if (plan.holders?.length) cur.holders = plan.holders.slice();
     if (plan.names) cur.names = { ...plan.names };
     if (plan.mergeFrom) cur.mergeFrom = plan.mergeFrom;
-    const namePlan = rosterNamePlan(cur, uid, change);
+    const namePlan = rosterNamePlan(cur, uid, change, this.actor);
     if (plan.name) applyNamePlan(cur, namePlan, false);
     cur.updatedAt = now;
     const phones = plan.phonePlan || {};
@@ -1950,7 +1955,7 @@ class LocalStore {
     const nextName = cleanPersonName(data?.name ?? seen.name);
     if (!nextName) throw Object.assign(new Error('Poné el nombre.'), { code: 'invalid-name' });
     const touchShort = 'shortName' in (data || {});
-    const plan = rosterNamePlan(cur, uid, touchShort ? { name: nextName, shortName: data.shortName } : { name: nextName });
+    const plan = rosterNamePlan(cur, uid, touchShort ? { name: nextName, shortName: data.shortName } : { name: nextName }, this.actor);
     const patches = mergePlayerPatches(
       nextName !== cleanPersonName(seen.name) ? rosterNamePatches(rosterPlayers(db), id, nextName, this.actor) : [],
       touchShort ? planShortPatches(rosterPlayers(db), id, data.shortName, this.actor, plan) : [],
@@ -1963,12 +1968,12 @@ class LocalStore {
     applyRosterNamePatches(db, patches, now);
     this._save(db);
   }
-  /** Solo el apodo de la ficha (creador o admin) y su copia en los partidos. */
+  /** Solo el apodo de la ficha (el propio, names.{uid} si es ajena) y su copia en los partidos que puede editar. */
   async setRosterNick(id, value) {
     const db = this._load(); const cur = db.roster[id]; if (!cur) return;
     if (!canEditRosterNick(cur, this.actor)) throw editLockedError();
     const short = cleanShortName(value);
-    const plan = rosterNamePlan(cur, this.actor?.uid || '', { shortName: short });
+    const plan = rosterNamePlan(cur, this.actor?.uid || '', { shortName: short }, this.actor);
     for (const { id: pid, patch } of planShortPatches(rosterPlayers(db), id, short, this.actor, plan)) {
       Object.assign(db.players[pid], patch, { updatedAt: Date.now() });
     }
@@ -2017,7 +2022,7 @@ class LocalStore {
     const nameChange = {};
     if ('name' in patch && cleanPersonName(patch.name)) nameChange.name = cleanPersonName(patch.name);
     if ('shortName' in patch) nameChange.shortName = patch.shortName;
-    const plan = rosterNamePlan(cur, uid, nameChange);
+    const plan = rosterNamePlan(cur, uid, nameChange, this.actor);
     if (nameChange.name && nameChange.name !== cleanPersonName(seen.name)) namePatches = rosterNamePatches(rosterPlayers(db), id, nameChange.name, this.actor);
     if ('level' in patch) {
       const level = storedLevel(patch.level);
@@ -5936,7 +5941,7 @@ export class FirebaseStore {
           const name = cleanPersonName(data?.name ?? '');
           if (name) change.name = name;
           if ('shortName' in (data || {})) change.shortName = data.shortName;
-          if (name || 'shortName' in change) firestoreNameFields(rosterNamePlan(dup, this.actor?.uid || '', change), next, deleteField, 'shortName' in change);
+          if (name || 'shortName' in change) firestoreNameFields(rosterNamePlan(dup, this.actor?.uid || '', change, this.actor), next, deleteField, 'shortName' in change);
           await updateDoc(doc(this.db, 'roster', dup.id), next);
         }
         await this._retargetRoster(id, kept, data?.name);
@@ -5948,7 +5953,7 @@ export class FirebaseStore {
     if (!nextName) throw Object.assign(new Error('Poné el nombre.'), { code: 'invalid-name' });
     // v249: cur ya viene con el nombre y apodo de este organizador (rosterSeenBy).
     const touchShort = 'shortName' in (data || {});
-    const plan = rosterNamePlan(cur, this.actor?.uid || '', touchShort ? { name: nextName, shortName: data.shortName } : { name: nextName });
+    const plan = rosterNamePlan(cur, this.actor?.uid || '', touchShort ? { name: nextName, shortName: data.shortName } : { name: nextName }, this.actor);
     const namePatches = mergePlayerPatches(
       nextName !== cleanPersonName(cur.name) ? rosterNamePatches(this.state.players || [], id, nextName, this.actor) : [],
       touchShort ? planShortPatches(this.state.players || [], id, data.shortName, this.actor, plan) : [],
@@ -5993,7 +5998,7 @@ export class FirebaseStore {
     const { doc, updateDoc, deleteField } = this.fs;
     const short = cleanShortName(value);
     const now = Date.now();
-    const plan = rosterNamePlan(cur, this.actor?.uid || '', { shortName: short });
+    const plan = rosterNamePlan(cur, this.actor?.uid || '', { shortName: short }, this.actor);
     await updateDoc(doc(this.db, 'roster', id), firestoreNameFields(plan, { updatedAt: now }, deleteField, true));
     for (const item of planShortPatches(this.state.players || [], id, short, this.actor, plan)) {
       try {
@@ -6030,7 +6035,7 @@ export class FirebaseStore {
     const nameChange = {};
     if ('name' in patch && cleanPersonName(patch.name)) nameChange.name = cleanPersonName(patch.name);
     if ('shortName' in patch) nameChange.shortName = patch.shortName;
-    const plan = rosterNamePlan(cur, this.actor?.uid || '', nameChange);
+    const plan = rosterNamePlan(cur, this.actor?.uid || '', nameChange, this.actor);
     if (nameChange.name && nameChange.name !== cleanPersonName(cur.name)) namePatches = rosterNamePatches(this.state.players || [], id, nameChange.name, this.actor);
     if ('level' in patch) {
       const level = storedLevel(patch.level);
@@ -6387,7 +6392,7 @@ export class FirebaseStore {
     if (plan.names) next.names = { ...plan.names };
     if (plan.mergeFrom) next.mergeFrom = plan.mergeFrom;
     const keepForName = { ...keep, holders: plan.holders || keep.holders, names: next.names || keep.names };
-    if (plan.name) firestoreNameFields(rosterNamePlan(keepForName, uid, change), next, deleteField, false);
+    if (plan.name) firestoreNameFields(rosterNamePlan(keepForName, uid, change, this.actor), next, deleteField, false);
     const canon = plan.phone || '';
     const phones = plan.phonePlan || {};
     if (!phones.leaveKeepContact) {

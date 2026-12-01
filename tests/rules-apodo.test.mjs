@@ -50,10 +50,11 @@ test('apodo: admin en ficha ajena, organizador en jugador ajeno', async (t) => {
       await setDoc(doc(db, 'players', 'p-rami'), { ...base(2), name: 'Ramiro Maffioli', addedBy: 'Gus', addedByUid: 'gus-uid' });
     });
 
-    // Admin: apodo de la ficha de Martín, y la copia en el jugador.
-    await assertSucceeds(updateDoc(doc(admin, 'roster', 'vini'), { shortName: 'Vinny', updatedAt: 2 }));
+    // v288: el admin no pisa el shortName de una ficha ajena; guarda names.{suUid}.
+    await assertFails(updateDoc(doc(admin, 'roster', 'vini'), { shortName: 'Vinny', updatedAt: 2 }));
+    await assertSucceeds(updateDoc(doc(admin, 'roster', 'vini'), { ['names.gus-uid']: { name: 'Vinicio Ron Cruz Jefferson', shortName: 'Vinny' }, updatedAt: 2 }));
     await assertSucceeds(updateDoc(doc(admin, 'players', 'p-vini'), { shortName: 'Vinny', updatedAt: 2 }));
-    await assertSucceeds(updateDoc(doc(admin, 'roster', 'vini'), { shortName: deleteField(), updatedAt: 3 }));
+    await assertSucceeds(updateDoc(doc(admin, 'roster', 'vini'), { ['names.gus-uid']: deleteField(), updatedAt: 3 }));
     // Admin: jugador sin ficha.
     await assertSucceeds(updateDoc(doc(admin, 'players', 'p-rami'), { shortName: 'Rami', updatedAt: 3 }));
 
@@ -65,9 +66,11 @@ test('apodo: admin en ficha ajena, organizador en jugador ajeno', async (t) => {
     // Martín sí cambia el apodo de su propia ficha.
     await assertSucceeds(updateDoc(doc(org, 'roster', 'vini'), { shortName: 'Vini', updatedAt: 5 }));
 
-    // Otro organizador, que no puede anotar en este partido, no toca nada.
+    // Otro organizador, que no puede anotar en este partido, no toca el jugador ni el shortName de la ficha.
     await assertFails(updateDoc(doc(otro, 'players', 'p-rami'), { shortName: 'X', updatedAt: 6 }));
     await assertFails(updateDoc(doc(otro, 'roster', 'vini'), { shortName: 'X', updatedAt: 6 }));
+    // v288: sí puede guardar su names.{uid} (solo lo que él ve).
+    await assertSucceeds(updateDoc(doc(otro, 'roster', 'vini'), { ['names.otro-uid']: { name: 'Vinicio Ron Cruz Jefferson', shortName: 'Vini O' }, updatedAt: 6 }));
     // Apodo largo o raro: lo sigue frenando validPlayer.
     await assertFails(updateDoc(doc(org, 'players', 'p-rami'), { shortName: 'x'.repeat(200), updatedAt: 7 }));
   } finally {

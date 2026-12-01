@@ -1787,17 +1787,25 @@ test('plantel demo: no duplica por teléfono', async () => {
   const cleared = JSON.parse(mem.get('f7c-test-roster'));
   assert.equal(cleared.roster[id].shortName, undefined);
   assert.equal(cleared.players[playerId].shortName, '');
-  // Otro organizador: la ficha no es suya, pero el apodo del jugador en el partido sí.
+  // v288: otro organizador guarda su apodo en names.{uid}, sin tocar la ficha ni la fila de otro.
   store.setActor({ uid: 'martin', name: 'Martín', role: 'organizer' });
-  await assert.rejects(() => store.setRosterNick(id, 'Nope'), (error) => error.code === 'edit-locked');
+  await store.setRosterNick(id, 'Nope');
+  const byOther = JSON.parse(mem.get('f7c-test-roster'));
+  assert.equal(byOther.roster[id].shortName, undefined);
+  assert.equal(byOther.roster[id].name, 'Ernesto P.');
+  assert.deepEqual(byOther.roster[id].names.martin, { name: 'Ernesto P.', shortName: 'Nope' });
+  assert.equal(byOther.players[playerId].shortName, '');
   await store.setPlayerShortName(playerId, '  Ernes ');
   assert.equal(JSON.parse(mem.get('f7c-test-roster')).players[playerId].shortName, 'Ernes');
-  // El admin cambia el apodo de una ficha ajena y se copia al partido.
+  // El admin también guarda su names.{uid}; no pisa el shortName de la ficha ni la fila de otro.
   store.setActor({ uid: 'jefe', name: 'Jefe', role: 'admin' });
   await store.setRosterNick(id, 'Vini');
   const byAdmin = JSON.parse(mem.get('f7c-test-roster'));
-  assert.equal(byAdmin.roster[id].shortName, 'Vini');
-  assert.equal(byAdmin.players[playerId].shortName, 'Vini');
+  assert.equal(byAdmin.roster[id].shortName, undefined);
+  assert.equal(byAdmin.roster[id].name, 'Ernesto P.');
+  assert.deepEqual(byAdmin.roster[id].names.jefe, { name: 'Ernesto P.', shortName: 'Vini' });
+  assert.deepEqual(byAdmin.roster[id].names.martin, { name: 'Ernesto P.', shortName: 'Nope' });
+  assert.equal(byAdmin.players[playerId].shortName, 'Ernes');
   await store.setPlayerShortName(playerId, '');
   assert.equal(JSON.parse(mem.get('f7c-test-roster')).players[playerId].shortName, undefined);
   store.setActor({ uid: 'gustavo', name: 'Gustavo' });
@@ -4046,7 +4054,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v287');
+  assert.equal(version, 'f7c-v288');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);

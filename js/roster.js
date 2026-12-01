@@ -54,8 +54,10 @@ export function suspensionHistoryOf(record, events) {
   extra.sort((a, b) => b.at - a.at || b.lifted.localeCompare(a.lifted) || b.date.localeCompare(a.date));
   return [...extra.map(({ date, note, lifted, liftNote }) => (liftNote ? { date, note, lifted, liftNote } : { date, note, lifted })), ...cleanSuspensionHistory(record?.history)];
 }
-export const ROSTER_DENIED_READ = 'No se pueden leer los jugadores guardados. Gustavo tiene que republicar las reglas de Firestore para la colección roster.';
-export const ROSTER_DENIED_WRITE = 'No se pudo guardar en Jugadores. Gustavo tiene que republicar las reglas de Firestore para la colección roster.';
+export const ROSTER_DENIED_READ = 'No se pueden leer los jugadores guardados. Probá de nuevo en un rato; si sigue pasando, avisale a Gustavo.';
+export const ROSTER_DENIED_WRITE = 'No se pudo guardar en Jugadores. Probá de nuevo en un rato; si sigue pasando, avisale a Gustavo.';
+export const ROSTER_NICK_DENIED = 'No se pudo guardar el apodo. Probá de nuevo en un rato; si sigue pasando, avisale a Gustavo.';
+export const NICK_OWN_HINT = 'Tu apodo no cambia lo que ve el organizador que lo agregó';
 
 export function isRosterDenied(error) {
   return error?.code === 'permission-denied';
@@ -124,6 +126,7 @@ export function rosterNameFor(person, uid) {
  * La ficha como la ve ese organizador: name y shortName pasan a ser los suyos.
  * Guarda baseName/baseShortName (los de la ficha) para volver a calcular.
  * ownView: la tiene en su agenda.
+ * ownName: tiene entrada propia en names.{uid}, aunque no sea titular.
  */
 export function rosterSeenBy(person, actor) {
   if (!person || typeof person !== 'object') return person;
@@ -131,7 +134,14 @@ export function rosterSeenBy(person, actor) {
   const baseShortName = cleanShortName('baseShortName' in person ? person.baseShortName : person.shortName);
   const uid = String(actor?.uid || '').trim();
   const seen = rosterNameFor({ ...person, baseName, baseShortName }, uid);
-  const out = { ...person, baseName, baseShortName, name: seen.name, ownView: !!uid && rosterHeldBy(person, actor) };
+  const out = {
+    ...person,
+    baseName,
+    baseShortName,
+    name: seen.name,
+    ownView: !!uid && rosterHeldBy(person, actor),
+    ownName: !!seen.own,
+  };
   if (seen.shortName) out.shortName = seen.shortName;
   else delete out.shortName;
   return out;
@@ -140,7 +150,7 @@ export function rosterSeenBy(person, actor) {
 /** Saca los campos calculados antes de copiar la ficha a otro lado. */
 export function rosterBase(person) {
   if (!person || typeof person !== 'object') return person;
-  const { baseName, baseShortName, ownView: _own, ...rest } = person;
+  const { baseName, baseShortName, ownView: _own, ownName: _ownName, ...rest } = person;
   const out = { ...rest };
   if ('baseName' in person) out.name = baseName;
   if ('baseShortName' in person) {
@@ -152,15 +162,15 @@ export function rosterBase(person) {
 
 /**
  * Dónde guarda el nombre/apodo que edita este organizador.
- * - 'base': es el único que la tiene (o no la tiene: el admin con el apodo,
- *   las fichas viejas sin dueño). Se escribe name/shortName como siempre y se
- *   borra su entrada en names si había.
- * - 'own': la ficha la tiene otro organizador más. Se escribe names[uid] y la
- *   agenda del otro no cambia.
+ * - 'base': es el único titular (o ficha vieja sin dueño). Se escribe
+ *   name/shortName como siempre y se borra su entrada en names si había.
+ * - 'own': la ficha es compartida, o es de otro organizador. Se escribe
+ *   names[uid] y la agenda del titular no cambia. v288: también cuando
+ *   quien edita no es titular.
  * change: { name?, shortName? }. Lo que falta queda como lo ve él ahora.
  */
-export function rosterNamePlan(person, uid, change = {}) {
-  const id = String(uid || '').trim();
+export function rosterNamePlan(person, uid, change = {}, actor) {
+  const id = String(uid || actor?.uid || '').trim();
   const holders = rosterHolderIds(rosterBase(person) || {});
   const current = rosterNameFor(person, id);
   const name = 'name' in change && change.name != null && String(change.name).trim()
@@ -168,8 +178,16 @@ export function rosterNamePlan(person, uid, change = {}) {
     : current.name;
   const shortName = 'shortName' in change ? cleanShortName(change.shortName) : current.shortName;
   const hasEntry = !!(id && person?.names && typeof person.names === 'object' && person.names[id]);
-  const shared = !!id && holders.includes(id) && holders.length > 1;
-  if (shared) return { mode: 'own', uid: id, entry: { name, shortName } };
+  const who = { uid: id, name: actor?.name };
+  const held = rosterHeldBy(person, who);
+  const sole = held && holders.length <= 1;
+  const ownMode = !!id && !sole;
+  if (ownMode) {
+    const base = rosterNameFor(rosterBase(person) || {}, '');
+    const dropOwn = !shortName && name === String(base.name || '').trim();
+    if (dropOwn) return { mode: 'own', uid: id, dropOwn: true };
+    return { mode: 'own', uid: id, entry: { name, shortName } };
+  }
   return { mode: 'base', uid: id, name, shortName, dropOwn: hasEntry };
 }
 
@@ -180,6 +198,22 @@ export function rosterLinkEntry(person, uid, data = {}) {
   const name = typed || seen.name;
   const shortName = data && 'shortName' in data ? cleanShortName(data.shortName) : '';
   return { name, shortName };
+}
+
+/**
+ * Ficha con el nombre/apodo que este organizador ve para ese jugador:
+ * la tiene en su agenda, o escribió names.{uid} aunque no sea titular (v288).
+ */
+export function visibleRosterOf(player, roster) {
+  const list = roster || [];
+  const id = String(player?.rosterId || '').trim();
+  if (id) {
+    const byId = list.find((item) => item?.id === id);
+    if (byId && (byId.ownView === true || byId.ownName === true)) return byId;
+  }
+  const key = phoneIdentity(player);
+  if (!key) return null;
+  return list.find((item) => item?.id && (item.ownView === true || item.ownName === true) && phoneIdentity(item) === key) || null;
 }
 
 /** La ficha que este organizador tiene en su agenda para ese jugador del partido. */
@@ -196,16 +230,16 @@ export function ownRosterOf(player, roster) {
 }
 
 /**
- * v249: los jugadores de los partidos con el nombre y apodo de MI agenda
- * (si lo tengo agendado). docName/docShortName guardan lo que dice el partido.
- * Sin ficha mía, queda como está.
+ * v249/v288: los jugadores de los partidos con el nombre y apodo de MI
+ * agenda, o el names.{uid} propio aunque no sea titular.
+ * docName/docShortName guardan lo que dice el partido. Sin nombre propio, queda como está.
  */
 export function playersSeenBy(players, roster) {
   const list = Array.isArray(players) ? players : [];
-  const mine = (roster || []).filter((person) => person?.ownView === true);
+  const mine = (roster || []).filter((person) => person?.ownView === true || person?.ownName === true);
   if (!mine.length) return list;
   return list.map((player) => {
-    const own = player ? ownRosterOf(player, mine) : null;
+    const own = player ? visibleRosterOf(player, mine) : null;
     if (!own) return player;
     const name = String(own.name || '').trim();
     const short = cleanShortName(own.shortName);
@@ -226,8 +260,8 @@ export function playersSeenBy(players, roster) {
  * vinculada, por el WhatsApp). Si nadie tiene apodo, el nombre.
  */
 export function nickOf(player, roster) {
-  // v249: si lo tengo en mi agenda, mi apodo (aunque el partido traiga el de otro).
-  const mine = ownRosterOf(player, roster);
+  // v249/v288: manda el apodo propio (agenda o names.{uid}), aunque el partido traiga el de otro.
+  const mine = visibleRosterOf(player, roster);
   if (mine) return cleanShortName(mine.shortName);
   const own = cleanShortName(player?.shortName);
   if (own) return own;
@@ -240,7 +274,7 @@ export function nickOf(player, roster) {
 }
 
 export function displayName(player, roster) {
-  const mine = ownRosterOf(player, roster);
+  const mine = visibleRosterOf(player, roster);
   return nickOf(player, roster) || mine?.name || player?.name || '';
 }
 
@@ -254,14 +288,14 @@ export function givenName(player, roster) {
   if (nick) return nick;
   const list = roster || [];
   const id = String(player?.rosterId || '').trim();
-  const person = ownRosterOf(player, list) || (id ? list.find((item) => item?.id === id) : null);
+  const person = visibleRosterOf(player, list) || (id ? list.find((item) => item?.id === id) : null);
   const source = String(person?.name || player?.name || '').trim().replace(/\s+/g, ' ');
   return source.split(' ').filter(Boolean)[0] || '';
 }
 
 /** El nombre completo, solo si en la lista se ve el apodo en su lugar. */
 export function fullNameBehind(player, roster) {
-  const name = String(ownRosterOf(player, roster)?.name || player?.name || '').trim();
+  const name = String(visibleRosterOf(player, roster)?.name || player?.name || '').trim();
   if (!name) return '';
   return foldText(displayName(player, roster)) === foldText(name) ? '' : name;
 }
