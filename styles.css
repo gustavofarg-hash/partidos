@@ -1693,3 +1693,24 @@ html.dark .tag.hold {
 }
 .ask-card .ask-alert-lead strong { font-weight: 800; }
 html.dark .ask-card .ask-alert-lead { color: #f6e2a2; }
+
+/* v286: unir contactos duplicados (menú de la ficha, elegir nombre/teléfono/pago, lista de pares). */
+.merge-set {
+  margin: 0 0 14px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--card);
+}
+.merge-set legend { font-weight: 800; padding: 0 4px; }
+.merge-pick {
+  display: flex; align-items: flex-start; gap: 10px;
+  margin: 8px 0; font-weight: 600;
+}
+.merge-pick input { margin-top: 4px; accent-color: var(--green); }
+.merge-pick span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.merge-pick small { color: var(--muted); font-weight: 600; }
+html.dark .merge-set { border-color: var(--line); }
+#dup-list .merge-dup {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+#dup-list .merge-dup .who { flex: 1; min-width: 0; }
+#dup-list .merge-dup .btn { flex: none; }
