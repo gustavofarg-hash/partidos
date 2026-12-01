@@ -21,7 +21,7 @@ import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
-import { playAlertCue, similarPlayerAsk, similarPlayerNames, splitAlertMessage } from './similar-names.js';
+import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v286';
+const APP_VERSION = 'f7c-v287';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6201,7 +6201,22 @@ function bindPartidos(person) {
     }
     paint();
     if (!chosen.length) return;
-    const waits = chosen.filter((row) => row.state.willWait);
+    // v287: mismo aviso que en Agregar jugador, también al anotar desde la ficha.
+    const incomingName = cleanShortName(person.shortName) || person.name;
+    const toAdd = [];
+    for (const row of chosen) {
+      const similar = similarListedNames(incomingName, matesOf(row.match.id), {
+        nameOf: shownName,
+        exceptRosterId: person.id || '',
+      });
+      if (similar.length) {
+        const ok = await askConfirm(similarPlayerAsk(incomingName, similar), { okText: 'Agregar igual', alert: true });
+        if (!ok) continue;
+      }
+      toAdd.push(row);
+    }
+    if (!toAdd.length) return;
+    const waits = toAdd.filter((row) => row.state.willWait);
     if (waits.length) {
       const which = waits.map((row) => `${labelDate(row.match.date)} ${row.match.time || ''} hs`).join(', ');
       if (!(await askConfirm(`En ${which} no hay lugar: va a quedar en la lista de espera. ¿Seguís?`))) return;
@@ -6209,13 +6224,13 @@ function bindPartidos(person) {
     button.disabled = true;
     const tentative = draft.tentative;
     draft.tentative = false;
-    const msg = waits.length === chosen.length
-      ? (chosen.length === 1 ? `${person.name} quedó en la lista de espera` : `${person.name} quedó en la espera de ${chosen.length} partidos`)
+    const msg = waits.length === toAdd.length
+      ? (toAdd.length === 1 ? `${person.name} quedó en la lista de espera` : `${person.name} quedó en la espera de ${toAdd.length} partidos`)
       : waits.length
         ? `${person.name} anotado · ${waits.length} en espera`
-        : (chosen.length === 1 ? `${person.name} anotado` : `${person.name} anotado en ${chosen.length} partidos`);
+        : (toAdd.length === 1 ? `${person.name} anotado` : `${person.name} anotado en ${toAdd.length} partidos`);
     run((async () => {
-      for (const row of chosen) {
+      for (const row of toAdd) {
         const again = matchSignupState({ ...rosterIdentity(person), match: row.match, players: app.players });
         if (again.existing) { toast(duplicateText(app.players.find((item) => item.id === again.playerId), { ...rosterIdentity(person), rosterId: person.id }) || ALREADY_IN_MATCH); continue; }
         if (playerBlockedOn(row.match, person)) { askNotice(blockedByText(row.match, person) || SUSPENDED_TEXT); continue; }
@@ -7081,9 +7096,16 @@ function openPlayerForm(m, p, opts = {}) {
       $('#pf-err').textContent = duplicateText(twin, host);
       return;
     }
-    const similar = similarPlayerNames(host.name, mates.map((row) => row.name));
+    // v287: el aviso compara el nombre que se VE en la lista (apodo, o el
+    // names.{uid} de mi agenda), no players.name crudo. Mismo rosterId
+    // ya tiene su propio aviso.
+    const incomingName = hostLabel || host.name;
+    const similar = similarListedNames(incomingName, mates, {
+      nameOf: shownName,
+      exceptRosterId: host.rosterId || '',
+    });
     if (similar.length) {
-      const ok = await askConfirm(similarPlayerAsk(host.name, similar), { okText: 'Agregar igual', alert: true });
+      const ok = await askConfirm(similarPlayerAsk(incomingName, similar), { okText: 'Agregar igual', alert: true });
       if (!ok) return;
     }
     const result = await addSignedPlayer(m, host, asWait, !!$('#player-tentative')?.checked, friendRowValues(), { reveal: true, hostLabel });

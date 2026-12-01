@@ -1,9 +1,14 @@
 // v284: nombres parecidos al agregar un jugador al partido.
 import { foldText } from './roster.js';
 
-/** Minúsculas, sin tildes, recortado, espacios colapsados. */
+/** Minúsculas, sin tildes, recortado, espacios colapsados.
+ *  También saca caracteres invisibles (zero-width, soft hyphen, bidi marks)
+ *  que pueden hacer que dos "Rodri B" no coincidan. */
 export function normalizePlayerName(value) {
-  return foldText(value).replace(/\s+/g, ' ').trim();
+  return foldText(value)
+    .replace(/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function levenshtein(a, b) {
@@ -67,6 +72,22 @@ export function similarPlayerNames(nuevo, existentes) {
     hits.push(label);
   }
   return hits;
+}
+
+/**
+ * Como similarPlayerNames, pero usa el nombre que se ve en la lista del
+ * partido (`nameOf`, en la app: apodo o names.{uid} / displayName).
+ * No incluye a quien tiene el mismo rosterId: ese caso ya tiene su aviso.
+ */
+export function similarListedNames(nuevo, players, { nameOf, exceptRosterId = '' } = {}) {
+  const skip = String(exceptRosterId || '').trim();
+  const labels = [];
+  for (const row of players || []) {
+    if (skip && String(row?.rosterId || '').trim() === skip) continue;
+    const label = String((typeof nameOf === 'function' ? nameOf(row) : row?.name) || '').trim();
+    if (label) labels.push(label);
+  }
+  return similarPlayerNames(nuevo, labels);
 }
 
 export const SIMILAR_NAME_ALERT = '⚠️ ATENCIÓN ‼️';
