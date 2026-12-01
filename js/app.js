@@ -21,7 +21,7 @@ import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
-import { similarPlayerAsk, similarPlayerNames } from './similar-names.js';
+import { playAlertCue, similarPlayerAsk, similarPlayerNames, splitAlertMessage } from './similar-names.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
@@ -56,7 +56,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v284';
+const APP_VERSION = 'f7c-v285';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6872,7 +6872,7 @@ function openPlayerForm(m, p, opts = {}) {
     }
     const similar = similarPlayerNames(host.name, mates.map((row) => row.name));
     if (similar.length) {
-      const ok = await askConfirm(similarPlayerAsk(host.name, similar), { okText: 'Agregar igual' });
+      const ok = await askConfirm(similarPlayerAsk(host.name, similar), { okText: 'Agregar igual', alert: true });
       if (!ok) return;
     }
     const result = await addSignedPlayer(m, host, asWait, !!$('#player-tentative')?.checked, friendRowValues(), { reveal: true, hostLabel });
@@ -8820,7 +8820,7 @@ const ask = $('#ask');
 function askNotice(message) {
   return askConfirm(message, { notice: true });
 }
-function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar' } = {}) {
+function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar', alert = false } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     let pushed = false;
@@ -8847,8 +8847,17 @@ function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar
     const onCancel = (event) => { event.preventDefault(); finish(false); };
     const onClose = () => finish(false);
     const cancel = notice ? '' : '<button type="button" class="btn" id="ask-cancel">Cancelar</button>';
-    ask.innerHTML = `<div class="ask-card" id="app-ask"><p id="app-ask-text"></p><div class="sheet-actions">${cancel}<button type="button" class="btn ${danger ? 'danger solid' : 'primary'}" id="ask-ok">${esc(okText)}</button></div></div>`;
-    ask.querySelector('#app-ask-text').textContent = String(message || '');
+    const lead = alert ? '<p class="ask-alert-lead" id="app-ask-lead"><strong></strong></p>' : '';
+    ask.innerHTML = `<div class="ask-card" id="app-ask">${lead}<p id="app-ask-text"></p><div class="sheet-actions">${cancel}<button type="button" class="btn ${danger ? 'danger solid' : 'primary'}" id="ask-ok">${esc(okText)}</button></div></div>`;
+    if (alert) {
+      const parts = splitAlertMessage(message);
+      const leadEl = ask.querySelector('#app-ask-lead strong');
+      if (leadEl) leadEl.textContent = parts.lead;
+      ask.querySelector('#app-ask-text').textContent = parts.body;
+      playAlertCue();
+    } else {
+      ask.querySelector('#app-ask-text').textContent = String(message || '');
+    }
     const cancelBtn = ask.querySelector('#ask-cancel');
     if (cancelBtn) cancelBtn.onclick = () => finish(false);
     ask.querySelector('#ask-ok').onclick = () => finish(!notice);

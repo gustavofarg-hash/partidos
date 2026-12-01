@@ -69,7 +69,61 @@ export function similarPlayerNames(nuevo, existentes) {
   return hits;
 }
 
+export const SIMILAR_NAME_ALERT = '⚠️ ATENCIÓN ‼️';
+
 export function similarPlayerAsk(nuevo, similares) {
   const listed = (similares || []).join(', ');
-  return `Ya hay un jugador con un nombre parecido en este partido: ${listed}. ¿Querés agregar igual a ${nuevo}?`;
+  const body = `Ya hay un jugador con un nombre parecido en este partido: ${listed}. ¿Querés agregar igual a ${nuevo}?`;
+  return `${SIMILAR_NAME_ALERT}\n\n${body}`;
+}
+
+/** Separa la primera línea (el «⚠️ ATENCIÓN ‼️») del resto del texto. */
+export function splitAlertMessage(message) {
+  const raw = String(message || '');
+  const match = raw.match(/^([^\n]+)\n+([\s\S]*)$/);
+  if (match) return { lead: match[1], body: match[2] };
+  return { lead: SIMILAR_NAME_ALERT, body: raw };
+}
+
+/**
+ * Dos beeps cortos (Web Audio, sin archivos) y vibración [200, 100, 200].
+ * Si el navegador bloquea el audio o no hay vibrate, falla en silencio.
+ * `host` sirve para tests; en la app se usa el entorno global.
+ */
+export function playAlertCue(host = globalThis) {
+  try {
+    const vibrate = host?.navigator?.vibrate;
+    if (typeof vibrate === 'function') vibrate.call(host.navigator, [200, 100, 200]);
+  } catch {
+    /* ignore */
+  }
+  try {
+    const win = host?.window && (host.window.AudioContext || host.window.webkitAudioContext)
+      ? host.window
+      : host;
+    const Ctx = win?.AudioContext || win?.webkitAudioContext;
+    if (typeof Ctx !== 'function') return;
+    const ctx = new Ctx();
+    const start = (typeof ctx.currentTime === 'number' ? ctx.currentTime : 0) + 0.02;
+    const beep = (at, freq, dur) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, at);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.12, at + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(at);
+      osc.stop(at + dur + 0.01);
+    };
+    beep(start, 880, 0.11);
+    beep(start + 0.18, 698.46, 0.14);
+    if (typeof ctx.close === 'function' && typeof setTimeout === 'function') {
+      setTimeout(() => { try { ctx.close(); } catch { /* ignore */ } }, 700);
+    }
+  } catch {
+    /* audio bloqueado o no disponible */
+  }
 }
