@@ -50,7 +50,7 @@ try {
   check('Perfil: los tres puntos quedan a la derecha de compartir', order.join(',') === 'section,profile-share,more-wrap', order.join(','));
   check('El menú arranca cerrado', await page.$eval('#profile-more-menu', (el) => el.hidden));
   await page.click('#profile-more');
-  check('Perfil: Resetear link, Compartir link, Cargar Crédito y Devolver Crédito (deshabilitado con $0)', (await items('profile-more')) === '🔃 Resetear link | Compartir link | Cargar Crédito | Devolver Crédito (deshabilitado)', await items('profile-more'));
+  check('Perfil: Resetear link, Compartir link, Unir con otro contacto, Cargar Crédito y Devolver Crédito (deshabilitado con $0)', (await items('profile-more')) === '🔃 Resetear link | Compartir link | Unir con otro contacto | Cargar Crédito | Devolver Crédito (deshabilitado)', await items('profile-more'));
   await page.mouse.click(20, 780);
   check('Tocar afuera lo cierra', await page.$eval('#profile-more-menu', (el) => el.hidden));
   await page.click('#profile-more');

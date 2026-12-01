@@ -21,6 +21,8 @@ import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
+import { playAlertCue, similarPlayerAsk, similarPlayerNames, splitAlertMessage } from './similar-names.js';
+import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
@@ -55,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v283';
+const APP_VERSION = 'f7c-v286';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1067,6 +1069,7 @@ function route() {
     return { name: 'stats', mode, id: picked };
   }
   if (name === 'registro') return { name: 'registro', section: id === 'pagos' ? 'pagos' : 'partidos' };
+  if (name === 'jugadores' && id === 'duplicados') return { name: 'roster-dups' };
   if (name === 'jugadores' || name === 'pagos') return { name: 'roster' };
   if (name === 'a-confirmar') return { name: 'pending' };
   if (name === 'usuarios') return { name: 'users' };
@@ -1211,7 +1214,7 @@ function hashForTab(tab) {
 }
 function tabFor(r) {
   if (r.name === 'history') return 'history';
-  if (r.name === 'roster') return 'roster';
+  if (r.name === 'roster' || r.name === 'roster-dups') return 'roster';
   if (r.name === 'stats') return 'stats';
   if (r.name === 'registro') return 'registro';
   if (r.name === 'pending' || r.name === 'home') return 'home';
@@ -1328,6 +1331,7 @@ function render() {
   else if (r.name === 'stats') renderStats(r);
   else if (r.name === 'registro') renderRegistro(r);
   else if (r.name === 'roster') renderRoster();
+  else if (r.name === 'roster-dups') renderDuplicateSearch();
   else if (r.name === 'profile') renderProfile(r.id);
   else if (r.name === 'users') renderUsers();
   else renderHome(r.name === 'pending');
@@ -2968,7 +2972,8 @@ function playerShareButton(id) {
 function playerMoreControl(id, panel, rosterId = '') {
   const person = rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null;
   const canReset = !!person && canResetLink(person, staffActor()) && typeof app.store?.resetPlayerLink === 'function';
-  const items = playerMoreItems({ canCredit: canOfferCredit(staffActor()), creditAmount: panel?.shownAmount || 0, canReset });
+  const canMerge = id === 'profile-more' && canOfferMerge(person, actor());
+  const items = playerMoreItems({ canCredit: canOfferCredit(staffActor()), creditAmount: panel?.shownAmount || 0, canReset, canMerge });
   const buttons = items.map((item) => `<button type="button" class="more-item" role="menuitem" data-more="${esc(item.key)}"${item.disabled ? ' disabled' : ''}>${esc(item.label)}</button>`).join('');
   return `<div class="more-wrap"><button type="button" class="icon-btn player-more" id="${id}" aria-label="Más opciones" aria-haspopup="menu" aria-expanded="false">${ICON.more}</button><div class="more-pop" id="${id}-menu" role="menu" hidden>${buttons}</div></div>`;
 }
@@ -3001,6 +3006,10 @@ function bindPlayerMore(id, { rosterId, phone, player = null, person = null, pan
     const kind = item.dataset.more;
     if (kind === 'reset') resetPlayerLinkFlow(rosterId, phone);
     else if (kind === 'share') sharePlayerLink(rosterId, phone);
+    else if (kind === 'merge') {
+      const target = person || (rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null);
+      if (target) openMergePicker(target);
+    }
     else if (kind === 'credit') openCreditForm({ player, person, panel });
     else if (kind === 'refund' && Number(panel?.shownAmount) > 0) openCreditReturnForm({ player, person, panel });
   };
@@ -4294,7 +4303,7 @@ function renderRoster() {
     <h2 class="section">Jugadores</h2>
     ${app.rosterError ? `<div class="banner error roster-error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
     <label class="field roster-search"><span>Buscar</span><div class="find-row"><input id="roster-q" autocomplete="off" placeholder="Nombre o teléfono" value="${esc(q)}"><button type="button" class="btn find-add" id="roster-add-new"${showAdd ? '' : ' hidden'} aria-label="Agregar jugador">+</button></div></label>
-    <div class="chips" id="roster-filters"><button type="button" class="btn chip${debtOn ? ' on' : ''}" id="roster-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Jugadores con deuda</button></div>
+    <div class="chips" id="roster-filters"><button type="button" class="btn chip${debtOn ? ' on' : ''}" id="roster-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Jugadores con deuda</button><button type="button" class="btn chip" id="roster-dups">Buscar jugadores duplicados</button></div>
     <div id="roster-body">${rosterBodyHtml()}</div>
     <div class="actionbar"><div class="actionbar-inner">
       <button class="btn primary" id="btn-add-roster">${ICON.plus}Agregar jugador</button>
@@ -4325,6 +4334,8 @@ function renderRoster() {
     debtFilter.setAttribute('aria-pressed', app.rosterDebtors ? 'true' : 'false');
     paintRosterBody();
   };
+  const dupsBtn = $('#roster-dups');
+  if (dupsBtn) dupsBtn.onclick = () => { location.hash = '#/jugadores/duplicados'; };
   bindRosterList();
   revealRosterPlayer();
 }
@@ -5394,6 +5405,207 @@ function renderUsers() {
 }
 
 let levelCaretIntent = null;
+
+/** v286: contactos de este organizador, sin el que ya está abierto. */
+function mergeCandidates(exceptId = '') {
+  return ownHeldContacts(app.roster || [], actor()).filter((row) => row.id !== exceptId);
+}
+
+function rosterLockFlag(id) {
+  const locks = app.rosterLocks || app.store?.state?.rosterLocks || {};
+  return !!locks[id];
+}
+
+
+async function runMergeRoster(keep, drop, payload, err) {
+  try {
+    await app.store.mergeRoster(keep.id, drop.id, payload);
+    closeSheet();
+    toast(`Se unieron ${drop.name} y ${keep.name}`);
+    location.hash = `#/jugador/${encodeURIComponent(keep.id)}`;
+  } catch (error) {
+    const msg = error?.message || error?.code || 'No se pudo unir.';
+    if (err) err.textContent = msg;
+    else toast(msg);
+  }
+}
+
+function openMergePayments(keep, drop, name, phone, overlaps, bothPaid) {
+  const others = (overlaps || []).filter((row) => !bothPaid.some((item) => item.matchId === row.matchId));
+  const paidRows = bothPaid.map((row, i) => {
+    const keepPay = paymentChoiceLabel(row.keepPlayer);
+    const dropPay = paymentChoiceLabel(row.dropPlayer);
+    return `<fieldset class="merge-set merge-pay">
+      <legend>${esc(row.label || 'Partido')}</legend>
+      <label class="merge-pick"><input type="radio" name="pay-${esc(row.matchId)}" value="keep" ${i === 0 ? 'checked' : 'checked'}><span><b>${esc(keep.name)}</b><small>${esc(keepPay)}</small></span></label>
+      <label class="merge-pick"><input type="radio" name="pay-${esc(row.matchId)}" value="drop"><span><b>${esc(drop.name)}</b><small>${esc(dropPay)}</small></span></label>
+    </fieldset>`;
+  }).join('');
+  const extra = others.length
+    ? `<p class="hint">También están los dos en: ${esc(others.map((row) => row.label).join(', '))}. En esos queda uno solo.</p>`
+    : '';
+  openSheet(`
+    <form id="merge-pay-form">
+      <h3>Elegí qué pago queda</h3>
+      <p class="hint">En estos partidos los dos contactos ya tienen un pago. Se conserva uno solo; el otro no se suma.</p>
+      ${paidRows}
+      ${extra}
+      <p class="error" id="merge-pay-err"></p>
+      <div class="sheet-actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary">Unir</button>
+      </div>
+    </form>`);
+  const form = $('#merge-pay-form');
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const paymentChoices = {};
+    for (const row of bothPaid) {
+      const pick = data.get(`pay-${row.matchId}`);
+      if (pick !== 'keep' && pick !== 'drop') {
+        const err = $('#merge-pay-err');
+        if (err) err.textContent = 'Elegí un pago en cada partido.';
+        return;
+      }
+      paymentChoices[row.matchId] = pick;
+    }
+    await runMergeRoster(keep, drop, { name, phone, paymentChoices }, $('#merge-pay-err'));
+  };
+}
+
+function openMergePicker(person) {
+  const others = mergeCandidates(person.id);
+  if (!others.length) {
+    toast('No hay otro contacto en tu agenda para unir.');
+    return;
+  }
+  const paint = (query) => {
+    const q = foldText(query);
+    const rows = others.filter((row) => {
+      if (!q) return true;
+      return foldText(row.name).includes(q)
+        || foldText(row.phone || '').includes(q)
+        || displayFromWa(row.phone || '').includes(String(query || '').trim());
+    });
+    if (!rows.length) return '<li class="empty-wait">No hay coincidencias.</li>';
+    return rows.map((row) => {
+      const phone = row.phone ? esc(displayFromWa(row.phone)) : 'Sin número';
+      return `<li><button type="button" class="roster-hit" data-merge-pick="${esc(row.id)}"><b>${esc(row.name)}</b><small>${phone}</small></button></li>`;
+    }).join('');
+  };
+  openSheet(`
+    <h3>Unir con otro contacto</h3>
+    <p class="hint">Elegí el duplicado de ${esc(person.name)}. Solo aparecen contactos de tu agenda.</p>
+    <label class="field"><span>Buscar</span><input id="merge-find" autocomplete="off" placeholder="Nombre o teléfono"></label>
+    <ul class="hits" id="merge-hits">${paint('')}</ul>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button></div>`);
+  const input = $('#merge-find');
+  const hits = $('#merge-hits');
+  const bind = () => {
+    hits.querySelectorAll('[data-merge-pick]').forEach((btn) => {
+      btn.onclick = () => {
+        const other = others.find((row) => row.id === btn.dataset.mergePick);
+        if (other) openMergeFields(person, other);
+      };
+    });
+  };
+  bind();
+  if (input) input.addEventListener('input', () => {
+    hits.innerHTML = paint(input.value);
+    bind();
+  });
+}
+
+function openMergeFields(keep, drop) {
+  const early = mergeBlockReason({ keep, drop, actor: actor() });
+  if (early && early.code !== 'merge-same') {
+    closeSheet();
+    toast(early.message);
+    return;
+  }
+  const phoneK = keep.phone ? displayFromWa(keep.phone) : 'Sin número';
+  const phoneD = drop.phone ? displayFromWa(drop.phone) : 'Sin número';
+  openSheet(`
+    <form id="merge-form">
+      <h3>Unir contactos</h3>
+      <p class="hint">Se mantiene la ficha de ${esc(keep.name)}. Elegí qué nombre y qué teléfono quedan. Lo del otro contacto pasa a esa ficha y el duplicado se borra.</p>
+      <fieldset class="merge-set">
+        <legend>Nombre</legend>
+        <label class="merge-pick"><input type="radio" name="merge-name" value="keep" checked><span><b>${esc(keep.name)}</b><small>${esc(phoneK)}</small></span></label>
+        <label class="merge-pick"><input type="radio" name="merge-name" value="drop"><span><b>${esc(drop.name)}</b><small>${esc(phoneD)}</small></span></label>
+      </fieldset>
+      <fieldset class="merge-set">
+        <legend>Teléfono</legend>
+        <label class="merge-pick"><input type="radio" name="merge-phone" value="keep" checked><span><b>${esc(phoneK)}</b><small>${esc(keep.name)}</small></span></label>
+        <label class="merge-pick"><input type="radio" name="merge-phone" value="drop"><span><b>${esc(phoneD)}</b><small>${esc(drop.name)}</small></span></label>
+      </fieldset>
+      <p class="error" id="merge-err"></p>
+      <div class="sheet-actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary" id="merge-go">Unir</button>
+      </div>
+    </form>`);
+  const form = $('#merge-form');
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const name = data.get('merge-name') === 'drop' ? drop.name : keep.name;
+    const phone = data.get('merge-phone') === 'drop' ? (drop.phone || '') : (keep.phone || '');
+    const err = $('#merge-err');
+    if (err) err.textContent = '';
+    const overlaps = overlapMatches(keep.id, drop.id, app.players || [], app.matches || []);
+    const blocked = mergeBlockReason({ keep, drop, actor: actor(), phone });
+    if (blocked) {
+      if (err) err.textContent = blocked.message;
+      else toast(blocked.message);
+      return;
+    }
+    const bothPaid = bothPaidOverlaps(overlaps);
+    if (bothPaid.length) {
+      openMergePayments(keep, drop, name, phone, overlaps, bothPaid);
+      return;
+    }
+    if (overlaps.length) {
+      const ok = await askConfirm(overlapAsk(overlaps), { okText: 'Unir igual' });
+      if (!ok) return;
+    }
+    await runMergeRoster(keep, drop, { name, phone }, err);
+  };
+}
+
+function renderDuplicateSearch() {
+  const people = ownHeldContacts(app.roster || [], actor());
+  const pairs = duplicateContactPairs(people);
+  const rows = pairs.map((pair) => {
+    const phoneA = pair.a.phone ? displayFromWa(pair.a.phone) : 'Sin número';
+    const phoneB = pair.b.phone ? displayFromWa(pair.b.phone) : 'Sin número';
+    return `<li class="slot merge-dup">
+      <div class="who">
+        <div class="name">${esc(pair.a.name)}</div>
+        <div class="sub">${esc(phoneA)}</div>
+        <div class="name">${esc(pair.b.name)}</div>
+        <div class="sub">${esc(phoneB)}</div>
+      </div>
+      <button type="button" class="btn primary" data-merge-pair="${esc(pair.a.id)}|${esc(pair.b.id)}">Unir</button>
+    </li>`;
+  }).join('');
+  replaceView(`
+    <h2 class="section">Jugadores duplicados</h2>
+    <p class="hint">Pares de tu agenda con un nombre parecido. Al unir podés elegir qué nombre y qué teléfono quedan.</p>
+    ${rows ? `<ul class="list" id="dup-list">${rows}</ul>` : '<div class="empty"><p>No encontramos contactos parecidos en tu agenda.</p></div>'}
+    <div class="actionbar"><div class="actionbar-inner">
+      <a class="btn" href="#/jugadores">Volver a Jugadores</a>
+    </div></div>`);
+  document.querySelectorAll('[data-merge-pair]').forEach((btn) => {
+    btn.onclick = () => {
+      const [a, b] = String(btn.dataset.mergePair || '').split('|');
+      const keep = people.find((row) => row.id === a);
+      const drop = people.find((row) => row.id === b);
+      if (keep && drop) openMergeFields(keep, drop);
+    };
+  });
+}
 
 function renderProfile(id) {
   const person = app.roster.find((r) => r.id === id);
@@ -6863,6 +7075,17 @@ function openPlayerForm(m, p, opts = {}) {
         }
       : { name, phone, phoneShared: $('#wa-share')?.checked === true };
     const hostLabel = usePick ? (cleanShortName(person.shortName) || person.name) : name;
+    const mates = matesOf(m.id);
+    const twin = alreadyInMatch(mates, host);
+    if (twin) {
+      $('#pf-err').textContent = duplicateText(twin, host);
+      return;
+    }
+    const similar = similarPlayerNames(host.name, mates.map((row) => row.name));
+    if (similar.length) {
+      const ok = await askConfirm(similarPlayerAsk(host.name, similar), { okText: 'Agregar igual', alert: true });
+      if (!ok) return;
+    }
     const result = await addSignedPlayer(m, host, asWait, !!$('#player-tentative')?.checked, friendRowValues(), { reveal: true, hostLabel });
     if (isDuplicateText(result) || result === SUSPENDED_TEXT) $('#pf-err').textContent = result;
   };
@@ -8808,7 +9031,7 @@ const ask = $('#ask');
 function askNotice(message) {
   return askConfirm(message, { notice: true });
 }
-function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar' } = {}) {
+function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar', alert = false } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     let pushed = false;
@@ -8835,8 +9058,17 @@ function askConfirm(message, { danger = false, notice = false, okText = 'Aceptar
     const onCancel = (event) => { event.preventDefault(); finish(false); };
     const onClose = () => finish(false);
     const cancel = notice ? '' : '<button type="button" class="btn" id="ask-cancel">Cancelar</button>';
-    ask.innerHTML = `<div class="ask-card" id="app-ask"><p id="app-ask-text"></p><div class="sheet-actions">${cancel}<button type="button" class="btn ${danger ? 'danger solid' : 'primary'}" id="ask-ok">${esc(okText)}</button></div></div>`;
-    ask.querySelector('#app-ask-text').textContent = String(message || '');
+    const lead = alert ? '<p class="ask-alert-lead" id="app-ask-lead"><strong></strong></p>' : '';
+    ask.innerHTML = `<div class="ask-card" id="app-ask">${lead}<p id="app-ask-text"></p><div class="sheet-actions">${cancel}<button type="button" class="btn ${danger ? 'danger solid' : 'primary'}" id="ask-ok">${esc(okText)}</button></div></div>`;
+    if (alert) {
+      const parts = splitAlertMessage(message);
+      const leadEl = ask.querySelector('#app-ask-lead strong');
+      if (leadEl) leadEl.textContent = parts.lead;
+      ask.querySelector('#app-ask-text').textContent = parts.body;
+      playAlertCue();
+    } else {
+      ask.querySelector('#app-ask-text').textContent = String(message || '');
+    }
     const cancelBtn = ask.querySelector('#ask-cancel');
     if (cancelBtn) cancelBtn.onclick = () => finish(false);
     ask.querySelector('#ask-ok').onclick = () => finish(!notice);
@@ -9741,6 +9973,7 @@ async function boot() {
     app.suspensionHistory = view.suspensionHistory || [];
     app.payBatches = view.payBatches || [];
     app.behavior = view.behavior || [];
+    app.rosterLocks = view.rosterLocks || {};
     app.organizers = organizers || [];
     app.venues = venues || [];
     app.prices = prices || null;

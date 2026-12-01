@@ -85,6 +85,44 @@ export function canSeePhone(contact, uid, entity) {
  * Copia para la pantalla. El teléfono crudo no sale en el objeto.
  * Si hay número y este uid no lo puede ver, phone queda vacío y phonePrivate es true.
  */
+
+/** Sigue rosterRedirects hasta la ficha que quedó. */
+export function followRosterRedirect(id, redirects) {
+  let cur = String(id || '');
+  const seen = new Set();
+  while (cur && redirects?.[cur]?.intoId && !seen.has(cur)) {
+    seen.add(cur);
+    const next = String(redirects[cur].intoId || '');
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+/**
+ * Contacto de esta ficha para este organizador.
+ * Si el suyo quedó en el id del duplicado (redirigido), usa ese: no ve el número del otro.
+ */
+export function contactForRoster(rosterId, contacts, redirects, uid) {
+  const target = followRosterRedirect(rosterId, redirects) || String(rosterId || '');
+  const mapped = [];
+  for (const [id, contact] of Object.entries(contacts || {})) {
+    if (!contact) continue;
+    const into = followRosterRedirect(id, redirects) || id;
+    if (id !== rosterId && id !== target && into !== target) continue;
+    mapped.push({ id, contact, exact: id === rosterId || id === target });
+  }
+  const pick = (rows) => (rows.find((row) => row.exact) || rows[0])?.contact || null;
+  const mine = (row) => uid && (row.contact.ownerUid === uid
+    || (Array.isArray(row.contact.readers) && row.contact.readers.includes(uid)));
+  const owned = mapped.filter((row) => uid && row.contact.ownerUid === uid);
+  if (owned.length) return pick(owned);
+  const readable = mapped.filter(mine);
+  if (readable.length) return pick(readable);
+  if (contacts?.[rosterId]) return contacts[rosterId];
+  return pick(mapped.filter((row) => !row.exact)) || contacts?.[target] || null;
+}
+
 export function attachPhone(entity, contact, uid) {
   const raw = String(entity?.phone || '').trim();
   const { phone: _drop, ...rest } = entity || {};

@@ -566,7 +566,8 @@ service cloud.firestore {
           && (!('notes' in d) || notesOk(d.notes))
           && (!('shortName' in d) || (d.shortName is string && d.shortName.size() <= 40))
           && (!('holders' in d) || holdersOk(d.holders))
-          && (!('names' in d) || d.names is map);
+          && (!('names' in d) || d.names is map)
+          && (!('mergeFrom' in d) || (d.mergeFrom is string && d.mergeFrom.size() > 0 && d.mergeFrom.size() <= 200));
     }
     function validOrganizer(d) {
       return d.name is string && d.name.size() > 0 && d.name.size() <= 40
@@ -1276,6 +1277,65 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+
+    // v286: unir fichas. El lote escribe rosterRedirects/{mergeFrom} { intoId } y
+    // suma a la ficha que queda los holders y names.{uid} del duplicado.
+    function holderInEither(id, keep, drop) {
+      return (keep is list && keep.hasAny([id]))
+          || (drop is list && drop.hasAny([id]));
+    }
+    function holdersUnionOk(fromId) {
+      let drop = get(rosterPath(fromId)).data.get('holders', []);
+      let before = resource.data.get('holders', []);
+      let after = request.resource.data.holders;
+      return after is list
+          && after.size() >= 1
+          && after.size() <= 8
+          && after.hasAll(before)
+          && after.hasAll(drop)
+          && (after.size() < 1 || holderInEither(after[0], before, drop))
+          && (after.size() < 2 || holderInEither(after[1], before, drop))
+          && (after.size() < 3 || holderInEither(after[2], before, drop))
+          && (after.size() < 4 || holderInEither(after[3], before, drop))
+          && (after.size() < 5 || holderInEither(after[4], before, drop))
+          && (after.size() < 6 || holderInEither(after[5], before, drop))
+          && (after.size() < 7 || holderInEither(after[6], before, drop))
+          && (after.size() < 8 || holderInEither(after[7], before, drop));
+    }
+    function nameEntryUnionOk(uid, before, after, dropNames) {
+      let a = after.get(uid, {});
+      let b = before.get(uid, {});
+      let d = dropNames.get(uid, {});
+      return a == b
+          || (uid == request.auth.uid && (!(uid in after) || rosterNameEntryOk(a)))
+          || (a == d && rosterNameEntryOk(d));
+    }
+    function namesUnionOk(fromId) {
+      let dropData = get(rosterPath(fromId)).data;
+      let dropNames = dropData.get('names', {});
+      let hs = request.resource.data.get('holders', []);
+      let before = resource.data.get('names', {});
+      let after = request.resource.data.get('names', {});
+      let prev = before is map ? before : {};
+      let copied = dropNames is map ? dropNames : {};
+      return after is map
+          && (hs.size() < 1 || nameEntryUnionOk(hs[0], prev, after, copied))
+          && (hs.size() < 2 || nameEntryUnionOk(hs[1], prev, after, copied))
+          && (hs.size() < 3 || nameEntryUnionOk(hs[2], prev, after, copied))
+          && (hs.size() < 4 || nameEntryUnionOk(hs[3], prev, after, copied))
+          && (hs.size() < 5 || nameEntryUnionOk(hs[4], prev, after, copied))
+          && (hs.size() < 6 || nameEntryUnionOk(hs[5], prev, after, copied))
+          && (hs.size() < 7 || nameEntryUnionOk(hs[6], prev, after, copied))
+          && (hs.size() < 8 || nameEntryUnionOk(hs[7], prev, after, copied));
+    }
+    function mergeRedirectOk(fromId, intoId) {
+      return fromId is string && fromId.size() > 0 && fromId.size() <= 200
+          && fromId != intoId
+          && exists(rosterPath(fromId))
+          && get(rosterPath(fromId)).data.get('holders', []).hasAny([request.auth.uid])
+          && getAfter(/databases/$(database)/documents/rosterRedirects/$(fromId)).data.intoId == intoId;
+    }
+
     match /roster/{rosterId} {
       // El borrado no puede mirar players: las reglas no consultan otra
       // colección. La app rechaza el borrado si esa ficha está anotada.
@@ -1286,6 +1346,7 @@ service cloud.firestore {
       // validar la ficha entera (notas incluidas) más las otras reglas de
       // update pasa el tope de 1000 expresiones y Firebase niega el vínculo.
       allow update: if isActiveStaff()
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
           && exists(claimPath(rosterId))
           && get(claimPath(rosterId)).data.phone == get(/databases/$(database)/documents/rosterContacts/$(rosterId)).data.phone
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['holders', 'name', 'shortName', 'names', 'updatedAt'])
@@ -1307,14 +1368,35 @@ service cloud.firestore {
           && request.resource.data.holders.hasAll(resource.data.get('holders', []))
           && (resource.data.get('createdByUid', '') == '' || request.resource.data.holders.hasAny([resource.data.createdByUid]))
           && request.resource.data.holders.size() == resource.data.get('holders', []).size() + (resource.data.keys().hasAny(['holders']) ? 1 : (resource.data.get('createdByUid', '') == '' ? 1 : 2));
+      // v286: unir con un duplicado. Sin validRoster: si no, el lote supera
+      // el tope de 1000 expresiones. Copia holders y names del otro, sin pisar
+      // names.{uid} que ya tenía esta ficha (salvo el del organizador que une).
+      allow update: if isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
+          && request.resource.data.mergeFrom is string
+          && request.resource.data.mergeFrom.size() > 0
+          && request.resource.data.mergeFrom.size() <= 200
+          && isRosterHolder()
+          && rosterStampSame()
+          && rosterNotesSame()
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 60
+          && mergeRedirectOk(request.resource.data.mergeFrom, rosterId)
+          && holdersUnionOk(request.resource.data.mergeFrom)
+          && namesUnionOk(request.resource.data.mergeFrom)
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['holders', 'names', 'name', 'shortName', 'phoneKey', 'hasPhone', 'phoneOwnerUid', 'phoneShared', 'phone', 'updatedAt', 'mergeFrom']);
       allow create: if isActiveStaff() && validRoster(request.resource.data);
-      allow update: if isActiveStaff() && validRoster(request.resource.data)
+      allow update: if isActiveStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
+          && validRoster(request.resource.data)
           && rosterStampSame()
           && rosterNotesSame()
           && rosterNamesOwn()
           && (rosterIdentitySame() || isRosterCreator() || isRosterHolder());
       // El creador saca las notas viejas del documento compartido. Quedan en rosterNotes.
-      allow update: if isActiveStaff() && validRoster(request.resource.data)
+      allow update: if isActiveStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
+          && validRoster(request.resource.data)
           && rosterStampSame()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'updatedAt'])
           && resource.data.keys().hasAny(['notes'])
@@ -1472,14 +1554,17 @@ service cloud.firestore {
       allow list: if isActiveStaff() && resource.data.ownerUid == request.auth.uid;
       allow list: if isActiveStaff() && resource.data.visibleToAll == true;
       allow list: if isActiveStaff() && resource.data.readers.hasAny([request.auth.uid]);
-      allow create: if isActiveStaff() && validRosterContact(request.resource.data)
-          && exists(rosterPath(rosterId))
+      allow create: if isActiveStaff()
           && request.resource.data.ownerUid == request.auth.uid
+          && validRosterContact(request.resource.data)
+          && exists(rosterPath(rosterId))
           && (
             get(rosterPath(rosterId)).data.get('createdByUid', '') == request.auth.uid
             || get(rosterPath(rosterId)).data.get('phoneOwnerUid', '') == request.auth.uid
           );
-      allow create: if isActiveStaff() && validRosterContact(request.resource.data)
+      allow create: if isActiveStaff()
+          && request.resource.data.ownerUid != request.auth.uid
+          && validRosterContact(request.resource.data)
           && exists(rosterPath(rosterId))
           && request.resource.data.visibleToAll == false
           && get(rosterPath(rosterId)).data.get('phone', '') == request.resource.data.phone
@@ -1494,6 +1579,17 @@ service cloud.firestore {
               && get(rosterPath(rosterId)).data.createdBy.lower() == userData().name.lower()
             )
           );
+      // v286: clonar el teléfono del duplicado conservando el dueño original.
+      allow create: if isActiveStaff()
+          && exists(rosterPath(rosterId))
+          && getAfter(rosterPath(rosterId)).data.get('mergeFrom', '') is string
+          && getAfter(rosterPath(rosterId)).data.mergeFrom.size() > 0
+          && getAfter(rosterPath(rosterId)).data.get('holders', []).hasAny([request.auth.uid])
+          && mergeRedirectOk(getAfter(rosterPath(rosterId)).data.mergeFrom, rosterId)
+          && exists(/databases/$(database)/documents/rosterContacts/$(getAfter(rosterPath(rosterId)).data.mergeFrom))
+          && get(/databases/$(database)/documents/rosterContacts/$(getAfter(rosterPath(rosterId)).data.mergeFrom)).data.phone == request.resource.data.phone
+          && get(/databases/$(database)/documents/rosterContacts/$(getAfter(rosterPath(rosterId)).data.mergeFrom)).data.ownerUid == request.resource.data.ownerUid
+          && validRosterContact(request.resource.data);
       allow update: if isActiveStaff() && validRosterContact(request.resource.data)
           && resource.data.ownerUid == request.auth.uid
           && request.resource.data.ownerUid == resource.data.ownerUid;
@@ -1516,6 +1612,18 @@ service cloud.firestore {
           && !request.resource.data.readers.hasAny([request.auth.uid])
           && request.resource.data.readers.size() == resource.data.readers.size() - 1
           && resource.data.readers.hasAll(request.resource.data.readers);
+      // v286: al unir, un holder suma lectores del duplicado sin cambiar el teléfono.
+      allow update: if isActiveStaff() && validRosterContact(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readers'])
+          && exists(rosterPath(rosterId))
+          && getAfter(rosterPath(rosterId)).data.get('holders', []).hasAny([request.auth.uid])
+          && mergeRedirectOk(getAfter(rosterPath(rosterId)).data.get('mergeFrom', ''), rosterId)
+          && request.resource.data.phone == resource.data.phone
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.phoneKey == resource.data.phoneKey
+          && request.resource.data.visibleToAll == resource.data.visibleToAll
+          && request.resource.data.readers.hasAll(resource.data.get('readers', []))
+          && readersOk(request.resource.data.readers);
       allow delete: if isActiveStaff();
     }
 
@@ -1523,7 +1631,8 @@ service cloud.firestore {
       // El alta a una ficha ajena está arriba, sin validRoster: si no, el tope
       // de 1000 expresiones niega el vínculo.
       // Sale de la ficha compartida sin borrarla para el resto.
-      allow update: if isActiveStaff() && validRoster(request.resource.data)
+      allow update: if isActiveStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['mergeFrom'])
+          && validRoster(request.resource.data)
           && rosterStampSame()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['holders', 'names', 'updatedAt'])
           && rosterNamesOwn()
