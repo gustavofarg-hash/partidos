@@ -51,14 +51,14 @@ test('varios parecidos se listan y el texto del diálogo es el acordado', () => 
   assert.deepEqual(hits, ['Juan Pérez', 'Juan Carlos']);
   assert.equal(
     similarPlayerAsk('Juan', hits),
-    'Ya hay un jugador con un nombre parecido en este partido: Juan Pérez, Juan Carlos. ¿Querés agregar igual a Juan?',
+    '⚠️ ATENCIÓN ‼️\n\nYa hay un jugador con un nombre parecido en este partido: Juan Pérez, Juan Carlos. ¿Querés agregar igual a Juan?',
   );
 });
 
 test('el aviso está solo en Agregar jugador, con Agregar igual / Cancelar', () => {
   const add = app.slice(app.indexOf('const hostLabel = usePick'), app.indexOf('function friendRowValues'));
   assert.match(add, /similarPlayerNames\(host\.name, mates\.map\(\(row\) => row\.name\)\)/);
-  assert.match(add, /askConfirm\(similarPlayerAsk\(host\.name, similar\), \{ okText: 'Agregar igual' \}\)/);
+  assert.match(add, /askConfirm\(similarPlayerAsk\(host\.name, similar\), \{ okText: 'Agregar igual', alert: true \}\)/);
   assert.match(add, /if \(!ok\) return;/);
   assert.match(add, /alreadyInMatch\(mates, host\)/);
   // No se engancha en el store (Autoservicio y altas automáticas no pasan por acá).

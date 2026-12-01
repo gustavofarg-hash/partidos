@@ -1681,3 +1681,15 @@ html.dark .tag.hold {
   width: 32px; height: 32px; min-width: 32px; min-height: 32px;
   font-size: 1rem; border-radius: 10px;
 }
+
+/* v285: título «⚠️ ATENCIÓN ‼️» del aviso de nombre parecido, visible en claro y en html.dark. */
+.ask-card .ask-alert-lead {
+  margin: 0 0 10px;
+  font-size: 1.2rem;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--warn-text);
+}
+.ask-card .ask-alert-lead strong { font-weight: 800; }
+html.dark .ask-card .ask-alert-lead { color: #f6e2a2; }
