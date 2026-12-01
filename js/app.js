@@ -21,6 +21,7 @@ import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset
 import { activityNoticeText, activityNotices } from './notify.js';
 import { ROSTER_DENIED_WRITE, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
+import { similarPlayerAsk, similarPlayerNames } from './similar-names.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
@@ -55,7 +56,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v283';
+const APP_VERSION = 'f7c-v284';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6863,6 +6864,17 @@ function openPlayerForm(m, p, opts = {}) {
         }
       : { name, phone, phoneShared: $('#wa-share')?.checked === true };
     const hostLabel = usePick ? (cleanShortName(person.shortName) || person.name) : name;
+    const mates = matesOf(m.id);
+    const twin = alreadyInMatch(mates, host);
+    if (twin) {
+      $('#pf-err').textContent = duplicateText(twin, host);
+      return;
+    }
+    const similar = similarPlayerNames(host.name, mates.map((row) => row.name));
+    if (similar.length) {
+      const ok = await askConfirm(similarPlayerAsk(host.name, similar), { okText: 'Agregar igual' });
+      if (!ok) return;
+    }
     const result = await addSignedPlayer(m, host, asWait, !!$('#player-tentative')?.checked, friendRowValues(), { reveal: true, hostLabel });
     if (isDuplicateText(result) || result === SUSPENDED_TEXT) $('#pf-err').textContent = result;
   };
