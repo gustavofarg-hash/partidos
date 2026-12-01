@@ -113,8 +113,9 @@ import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, gue
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
+import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
-import { PRIVATE_WA_TEXT, attachPhone, canonicalWa, phoneKey } from './privacy.js';
+import { PRIVATE_WA_TEXT, attachPhone, canonicalWa, contactForRoster, phoneKey } from './privacy.js';
 import {
   ORGANIZERS_DENIED_READ, ORGANIZERS_DENIED_WRITE, cleanOrganizerName, isOrganizerDenied, organizerSlug, sameOrganizer,
 } from './organizers.js';
@@ -696,8 +697,8 @@ function migratePhones(db) {
   return changed;
 }
 
-function presentRows(rows, contacts, uid) {
-  return rows.map(([id, entity]) => attachPhone({ id, ...entity }, contacts?.[id], uid));
+function presentRows(rows, contacts, uid, redirects) {
+  return rows.map(([id, entity]) => attachPhone({ id, ...entity }, contactForRoster(id, contacts, redirects, uid), uid));
 }
 
 /**
@@ -827,7 +828,7 @@ class LocalStore {
   }
   /** v254: la agenda como la ve quien escribe, para que el Registro diga el nombre de la lista. */
   _logRoster(db) {
-    return presentRows(Object.entries(db?.roster || {}), db?.contacts?.roster, this.actor?.uid || '').map(({ notes: _notes, ...person }) => rosterSeenBy(person, this.actor));
+    return presentRows(Object.entries(db?.roster || {}), db?.contacts?.roster, this.actor?.uid || '', db?.rosterRedirects).map(({ notes: _notes, ...person }) => rosterSeenBy(person, this.actor));
   }
   _matesOf(db, matchId) {
     return Object.entries(db.players || {})
@@ -946,7 +947,7 @@ class LocalStore {
     const matches = visible.matches;
     const cards = visible.cards;
     const players = overlayConfirmations(presentRows(visible.players.map((p) => [p.id, p]), db.contacts.players, uid).map(({ id, ...rest }) => ({ id, ...rest })), cards);
-    const roster = presentRows(Object.entries(db.roster), db.contacts.roster, uid).map(({ notes: _notes, ...person }) => rosterSeenBy(person, this.actor));
+    const roster = presentRows(Object.entries(db.roster), db.contacts.roster, uid, db.rosterRedirects).map(({ notes: _notes, ...person }) => rosterSeenBy(person, this.actor));
     const rosterNotes = {};
     for (const row of Object.values(db.rosterNotes || {})) {
       if (row?.ownerUid === uid && row.rosterId) rosterNotes[row.rosterId] = row.notes || [];
@@ -974,6 +975,7 @@ class LocalStore {
       players, roster, rosterNotes, suspensions, suspensionHistory, payBatches, behavior, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
       credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
+      rosterLocks: db.rosterLocks || {},
     }));
   }
   async init() {
@@ -1753,6 +1755,165 @@ class LocalStore {
     }
     return intoId;
   }
+
+  async mergeRoster(keepId, dropId, { name, phone, paymentChoices } = {}) {
+    const db = this._load();
+    const keep = db.roster[keepId] ? { ...db.roster[keepId], id: keepId, phone: this._rosterPhone(db, keepId) } : null;
+    const drop = db.roster[dropId] ? { ...db.roster[dropId], id: dropId, phone: this._rosterPhone(db, dropId) } : null;
+    const players = dbPlayers(db);
+    const matches = dbMatches(db);
+    const credits = Object.entries(db.credits || {}).map(([id, row]) => ({ id, ...row }));
+    const keepLocked = !!db.rosterLocks?.[keepId];
+    const dropLocked = !!db.rosterLocks?.[dropId];
+    const overlaps = overlapMatches(keepId, dropId, players, matches);
+    const keepContact0 = (ensureContacts(db).roster || {})[keepId];
+    const dropContact0 = (ensureContacts(db).roster || {})[dropId];
+    const plan = mergeRosterPlan({
+      keep, drop, name, phone, actor: this.actor, players, matches, credits, overlaps, keepLocked, dropLocked, paymentChoices,
+      keepContact: keepContact0, dropContact: dropContact0,
+    });
+    if (!plan.ok) throw Object.assign(new Error(plan.message), { code: plan.code, matches: plan.matches });
+    const now = Date.now();
+    const uid = this.actor?.uid || '';
+    const cur = db.roster[keepId];
+    const change = {};
+    if (plan.name) change.name = plan.name;
+    if (plan.holders?.length) cur.holders = plan.holders.slice();
+    if (plan.names) cur.names = { ...plan.names };
+    if (plan.mergeFrom) cur.mergeFrom = plan.mergeFrom;
+    const namePlan = rosterNamePlan(cur, uid, change);
+    if (plan.name) applyNamePlan(cur, namePlan, false);
+    cur.updatedAt = now;
+    const phones = plan.phonePlan || {};
+    const dropContact = (db.contacts.roster || {})[dropId];
+    if (phones.writeKeepChosen) {
+      if (plan.phone && dropContact?.phone === plan.phone && !this._rosterPhone(db, keepId) && dropContact.ownerUid) {
+        cur.phoneOwnerUid = dropContact.ownerUid;
+      }
+      writeContact(db, 'roster', keepId, plan.phone || '', cur, uid);
+      const keepContact = (db.contacts.roster || {})[keepId];
+      if (keepContact) {
+        const readers = new Set([...(keepContact.readers || []), uid].filter(Boolean));
+        keepContact.readers = [...readers];
+      }
+    } else if (phones.writeDropChosen && plan.phone) {
+      writeContact(db, 'roster', dropId, plan.phone, { phoneOwnerUid: uid }, uid);
+    }
+    if (phones.leaveDropContact && dropContact) {
+      const others = (plan.holders || []).filter((id) => id && id !== uid);
+      const readers = new Set([...(dropContact.readers || []), dropContact.ownerUid, ...others].filter(Boolean));
+      // Quienes veían el número del duplicado siguen como lectores de ese contacto.
+      if (phones.dropReserved) {
+        const reserved = rosterHolderIds(drop).filter((id) => id && id !== uid);
+        dropContact.readers = [...new Set([...(dropContact.readers || []), dropContact.ownerUid, ...reserved].filter(Boolean))];
+      } else {
+        dropContact.readers = [...readers];
+      }
+    }
+    if (!phones.leaveDropContact) {
+      delete (db.contacts.roster || {})[dropId];
+    }
+    const namePatches = plan.name ? rosterNamePatches(rosterPlayers(db), keepId, plan.name, this.actor) : [];
+    applyRosterNamePatches(db, namePatches, now);
+    for (const { id, patch } of plan.playerPatches) {
+      if (!db.players[id]) continue;
+      Object.assign(db.players[id], patch, { updatedAt: now });
+    }
+    for (const { id, invitedBy, invitedByName } of plan.invitedByMoves) {
+      if (!db.players[id]) continue;
+      db.players[id].invitedBy = invitedBy;
+      if (invitedByName) db.players[id].invitedByName = invitedByName;
+      db.players[id].updatedAt = now;
+    }
+    for (const row of plan.playerDeletes) {
+      this._dropFromTeams(db, row.matchId, row.id);
+      if (row.confirmToken) {
+        db.confirmations ||= {};
+        delete db.confirmations[row.confirmToken];
+      }
+      delete db.players[row.id];
+      ensureContacts(db);
+      delete db.contacts.players[row.id];
+    }
+    db.credits ||= {};
+    const grouped = new Map();
+    for (const move of plan.creditMoves) {
+      const prev = grouped.get(move.toId) || { ...move, amount: 0 };
+      prev.amount += Number(move.amount) || 0;
+      grouped.set(move.toId, prev);
+      if (move.fromId && move.fromId !== move.toId) delete db.credits[move.fromId];
+    }
+    for (const [id, move] of grouped) {
+      const prev = Number(db.credits[id]?.amount) || 0;
+      const next = nextCredit(prev, move.amount);
+      if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+      if (next.amount <= 0) delete db.credits[id];
+      else {
+        db.credits[id] = {
+          personKey: move.toKey,
+          organizerUid: move.organizerUid,
+          organizerName: move.organizerName || '',
+          name: String(move.name || '').trim().slice(0, 60),
+          amount: next.amount,
+          updatedAt: now,
+          updatedBy: move.updatedBy || '',
+        };
+      }
+    }
+    db.rosterNotes ||= {};
+    for (const [key, row] of Object.entries(db.rosterNotes)) {
+      if (row?.rosterId !== dropId) continue;
+      const nextKey = rosterNoteDocId(keepId, row.ownerUid);
+      const prev = db.rosterNotes[nextKey]?.notes || [];
+      const seen = new Set(prev.map((note) => note.id));
+      const notes = [...prev];
+      for (const note of row.notes || []) {
+        if (seen.has(note.id)) continue;
+        notes.push(note);
+      }
+      db.rosterNotes[nextKey] = { ownerUid: row.ownerUid, rosterId: keepId, notes: notes.slice(0, 20) };
+      if (nextKey !== key) delete db.rosterNotes[key];
+    }
+    db.behavior ||= {};
+    for (const [id, row] of Object.entries(db.behavior)) {
+      if (row?.rosterId !== dropId) continue;
+      const at = row.createdAt;
+      const who = row.createdByUid || uid;
+      const nextId = `${keepId}_${who}_${at}`;
+      if (!db.behavior[nextId]) db.behavior[nextId] = { ...row, rosterId: keepId };
+      if (nextId !== id) delete db.behavior[id];
+    }
+    db.rosterSuspensions ||= {};
+    for (const [id, row] of Object.entries(db.rosterSuspensions)) {
+      if (row?.rosterId !== dropId) continue;
+      const who = row.ownerUid || uid;
+      const nextId = suspensionDocId(keepId, who);
+      if (!nextId) continue;
+      if (!db.rosterSuspensions[nextId]) db.rosterSuspensions[nextId] = { ...row, rosterId: keepId, ownerUid: who };
+      delete db.rosterSuspensions[id];
+    }
+    db.suspensionHistory ||= {};
+    for (const [id, row] of Object.entries(db.suspensionHistory)) {
+      if (row?.rosterId !== dropId) continue;
+      const who = row.ownerUid || uid;
+      const at = row.at;
+      const nextId = `${keepId}_${who}_${at}`;
+      db.suspensionHistory[nextId] = { ...row, rosterId: keepId };
+      if (nextId !== id) delete db.suspensionHistory[id];
+    }
+    db.rosterRedirects ||= {};
+    db.rosterRedirects[dropId] = { intoId: keepId };
+    if (plan.moveLock && db.rosterLocks?.[dropId]) {
+      db.rosterLocks ||= {};
+      db.rosterLocks[keepId] = db.rosterLocks[dropId];
+      delete db.rosterLocks[dropId];
+    }
+    delete db.roster[dropId];
+    ensureContacts(db);
+    if (!phones.leaveDropContact) delete db.contacts.roster[dropId];
+    this._save(db);
+    return keepId;
+  }
   async addRoster(data, who) {
     const db = this._load();
     const phone = data.phone || '';
@@ -2205,7 +2366,7 @@ export class FirebaseStore {
     this._compUnscoped = false;
     this._named = {};
     this._unsubs = [];
-    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
+    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
     this._noteMoves = new Set();
     this._rosterReady = false;
     this._logRange = weekRange();
@@ -2841,12 +3002,34 @@ export class FirebaseStore {
     const token = String(shareToken || '').trim();
     const key = String(linkKey || '').trim();
     if (!id || !this.fs) return;
-    if (this._guest && this._guestRosterId === id && String(this._shareToken || '') === token
+    if (this._guest && (this._guestRequestedId === id || this._guestRosterId === id)
+      && String(this._shareToken || '') === token
       && String(this._linkKey || '') === key && this._unsubs?.length) return;
     this._guest = true;
     this._shareToken = token;
     this._linkKey = key;
-    this._listenGuest(id);
+    this._guestRequestedId = id;
+    void this._listenGuestFollowing(id);
+  }
+  /** v286: si la ficha se unió a otra, el link viejo sigue a rosterRedirects. */
+  async _listenGuestFollowing(id) {
+    let target = id;
+    try {
+      const getDoc = this.fs?.getDoc;
+      const doc = this.fs?.doc;
+      if (typeof getDoc === 'function' && typeof doc === 'function') {
+        const seen = new Set();
+        while (target && !seen.has(target)) {
+          seen.add(target);
+          const snap = await getDoc(doc(this.db, 'rosterRedirects', target));
+          const next = snap.exists() ? String(snap.data()?.intoId || '') : '';
+          if (!next) break;
+          target = next;
+        }
+      }
+    } catch { /* sin redirección, se abre la ficha pedida */ }
+    if (this._guestRequestedId !== id) return;
+    this._listenGuest(target || id);
   }
   /** v237: la clave del link, solo sin sesión. Con ella, cada escritura lleva la prueba. */
   _guestLinkKey() {
@@ -4079,12 +4262,23 @@ export class FirebaseStore {
       this._emit();
       this._migrateContacts();
       this._claimLegacyNotes();
-      this._rehomeNotes();
+      this._rehomeOwnAfterMerge();
       void this._syncLinkMirrors();
     }, (e) => {
       this.state.rosterError = isRosterDenied(e) ? ROSTER_DENIED_READ : ('No se pudo leer Jugadores: ' + (e?.message || e?.code || e));
       this.state.rosterReady = true;
       this._emit();
+    });
+    watch('roster-redirects', collection(this.db, 'rosterRedirects'), null, (snap) => {
+      const map = {};
+      snap.docs.forEach((item) => {
+        const intoId = item.data()?.intoId;
+        if (intoId) map[item.id] = { intoId: String(intoId) };
+      });
+      this.state.rosterRedirects = map;
+      this._emit();
+    }, () => {
+      this.state.rosterRedirects = {};
     });
     // v237: claves de los links reseteados (solo organizadores).
     watch('roster-locks', collection(this.db, 'rosterLocks'), null, (snap) => {
@@ -4108,7 +4302,7 @@ export class FirebaseStore {
         });
         this.state.rosterNotes = map;
         this._emit();
-        this._rehomeNotes();
+        this._rehomeOwnAfterMerge();
       }, () => {
         this.state.rosterNotes = {};
         this._emit();
@@ -4292,7 +4486,8 @@ export class FirebaseStore {
     const shown = players.map((player) => attachPhone(player, this.state.playerContacts?.[player.id], uidView));
     const roster = (this.state.roster || []).map((person) => {
       const { notes: _notes, ...rest } = person;
-      return attachPhone(rest, this.state.rosterContacts?.[person.id], uidView);
+      const contact = contactForRoster(person.id, this.state.rosterContacts, this.state.rosterRedirects, uidView);
+      return attachPhone(rest, contact, uidView);
     });
     const { playerContacts: _playerContacts, rosterContacts: _rosterContacts, ...rest } = this.state;
     const bounds = this._historyBounds || historyBounds(this._historyFilter);
@@ -5615,29 +5810,87 @@ export class FirebaseStore {
     delete next[fromId];
     this.state.rosterNotes = next;
   }
+  async _followRosterRedirect(fromId) {
+    const rosterIds = new Set((this.state.roster || []).map((person) => person.id));
+    if (!fromId || rosterIds.has(fromId) || !this.fs?.getDoc) return '';
+    const { doc, getDoc } = this.fs;
+    let intoId = fromId;
+    const seen = new Set();
+    while (intoId && !rosterIds.has(intoId) && !seen.has(intoId)) {
+      seen.add(intoId);
+      const redirect = await getDoc(doc(this.db, 'rosterRedirects', intoId));
+      intoId = redirect.exists() ? String(redirect.data()?.intoId || '') : '';
+    }
+    return intoId && rosterIds.has(intoId) ? intoId : '';
+  }
   async _rehomeNotes() {
     if (!this._rosterReady || !this.actor?.uid || !this.fs) return;
     const rosterIds = new Set((this.state.roster || []).map((person) => person.id));
-    const { doc, getDoc } = this.fs;
     for (const fromId of Object.keys(this.state.rosterNotes || {})) {
       if (!fromId || rosterIds.has(fromId)) continue;
       const mark = `rehome:${fromId}`;
       if (this._noteMoves.has(mark)) continue;
       this._noteMoves.add(mark);
       try {
-        let intoId = fromId;
-        const seen = new Set();
-        while (intoId && !rosterIds.has(intoId) && !seen.has(intoId)) {
-          seen.add(intoId);
-          const redirect = await getDoc(doc(this.db, 'rosterRedirects', intoId));
-          intoId = redirect.exists() ? String(redirect.data()?.intoId || '') : '';
-        }
-        if (!intoId || !rosterIds.has(intoId)) continue;
+        const intoId = await this._followRosterRedirect(fromId);
+        if (!intoId) continue;
         await this._moveOwnNotes(fromId, intoId);
       } catch (e) {
         if (e?.code !== 'permission-denied') console.error(e);
       }
     }
+  }
+  /** v286: conducta y suspensiones propias de una ficha unida siguen a rosterRedirects. */
+  async _rehomeOwnAfterMerge() {
+    await this._rehomeNotes();
+    if (!this._rosterReady || !this.actor?.uid || !this.fs) return;
+    const uid = this.actor.uid;
+    const { doc, setDoc, deleteDoc } = this.fs;
+    const move = async (rows, col, build) => {
+      const rosterIds = new Set((this.state.roster || []).map((person) => person.id));
+      for (const row of rows || []) {
+        const fromId = row?.rosterId || '';
+        if (!fromId || rosterIds.has(fromId) || row.ownerUid !== uid) continue;
+        const mark = `rehome-${col}:${fromId}:${row.id || ''}`;
+        if (this._noteMoves.has(mark)) continue;
+        this._noteMoves.add(mark);
+        try {
+          const intoId = await this._followRosterRedirect(fromId);
+          if (!intoId) continue;
+          const next = build(row, intoId);
+          if (!next) continue;
+          if (next.data) await setDoc(doc(this.db, col, next.id), next.data);
+          if (next.deleteId && next.deleteId !== next.id) {
+            try { await deleteDoc(doc(this.db, col, next.deleteId)); }
+            catch (e) { if (e?.code !== 'permission-denied') throw e; }
+          }
+        } catch (e) {
+          if (e?.code !== 'permission-denied') console.error(e);
+        }
+      }
+    };
+    await move(this.state.behavior, 'behavior', (row, intoId) => {
+      const who = row.createdByUid || uid;
+      if (who !== uid) return null;
+      const at = row.createdAt;
+      const nextId = `${intoId}_${who}_${at}`;
+      const { id: _id, ...rest } = row;
+      return { id: nextId, deleteId: row.id, data: { ...rest, rosterId: intoId, createdByUid: who, createdAt: at } };
+    });
+    await move(this.state.suspensions, 'rosterSuspensions', (row, intoId) => {
+      if (row.ownerUid !== uid) return null;
+      const exists = (this.state.suspensions || []).some((item) => item.rosterId === intoId && item.ownerUid === uid);
+      if (exists) return { id: row.id, deleteId: row.id, data: null };
+      const { id: _id, ...rest } = row;
+      return { id: `${intoId}_${uid}`, deleteId: row.id, data: { ...rest, rosterId: intoId, ownerUid: uid } };
+    });
+    await move(this.state.suspensionHistory, 'suspensionHistory', (row, intoId) => {
+      if (row.ownerUid !== uid) return null;
+      const nextId = `${intoId}_${uid}_${row.at || Date.now()}`;
+      if ((this.state.suspensionHistory || []).some((item) => item.id === nextId)) return null;
+      const { id: _id, ...rest } = row;
+      return { id: nextId, deleteId: '', data: { ...rest, rosterId: intoId, ownerUid: uid } };
+    });
   }
   async addRoster(data, who) {
     const phone = canonicalWa(data.phone || '');
@@ -6055,6 +6308,267 @@ export class FirebaseStore {
     batch.delete(doc(this.db, 'roster', id));
     if (this._contactsLive) batch.delete(doc(this.db, 'rosterContacts', id));
     await batch.commit();
+  }
+
+  async _playersByRosterIds(ids) {
+    const wanted = new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean));
+    const found = new Map();
+    const add = (row) => {
+      if (row?.id && wanted.has(String(row.rosterId || ''))) found.set(row.id, row);
+    };
+    for (const row of this.state.players || []) add(row);
+    for (const row of this.state.statsPlayers || []) add(row);
+    if (!this.fs?.getDocs || !wanted.size) return [...found.values()];
+    const { collection, query, where, getDocs } = this.fs;
+    const uid = this.actor?.uid || '';
+    const base = collection(this.db, 'players');
+    for (const rid of wanted) {
+      const snaps = [];
+      snaps.push(getDocs(query(base, where('rosterId', '==', rid), where('viewers', 'array-contains', EVERYONE))));
+      if (uid) snaps.push(getDocs(query(base, where('rosterId', '==', rid), where('viewers', 'array-contains', uid))));
+      for (const snap of await Promise.all(snaps)) {
+        for (const row of this._docRows(snap)) if (row?.id) found.set(row.id, row);
+      }
+    }
+    return [...found.values()];
+  }
+  async mergeRoster(keepId, dropId, { name, phone, paymentChoices } = {}) {
+    const keepRow = (this.state.roster || []).find((row) => row.id === keepId);
+    const dropRow = (this.state.roster || []).find((row) => row.id === dropId);
+    const keepPhone = keepRow?.phone || this.state.rosterContacts?.[keepId]?.phone || '';
+    const dropPhone = dropRow?.phone || this.state.rosterContacts?.[dropId]?.phone || '';
+    const keep = keepRow ? { ...keepRow, phone: keepPhone } : null;
+    const drop = dropRow ? { ...dropRow, phone: dropPhone } : null;
+    const players = await this._playersByRosterIds([keepId, dropId]);
+    // Invitados del duplicado en esos partidos (para retarget invitedBy).
+    const matchIds = new Set(players.map((row) => row.matchId).filter(Boolean));
+    const mates = (this.state.players || []).filter((row) => matchIds.has(row.matchId));
+    const allPlayers = [...new Map([...mates, ...players].map((row) => [row.id, row])).values()];
+    const matches = this.state.matches || [];
+    const credits = this.state.credits || [];
+    const keepLocked = !!this.state.rosterLocks?.[keepId];
+    const dropLocked = !!this.state.rosterLocks?.[dropId];
+    const overlaps = overlapMatches(keepId, dropId, allPlayers, matches);
+    const plan = mergeRosterPlan({
+      keep, drop, name, phone, actor: this.actor, players: allPlayers, matches, credits, overlaps, keepLocked, dropLocked, paymentChoices,
+      keepContact: this.state.rosterContacts?.[keepId], dropContact: this.state.rosterContacts?.[dropId],
+    });
+    if (!plan.ok) throw Object.assign(new Error(plan.message), { code: plan.code, matches: plan.matches });
+    const { doc, writeBatch, deleteField, getDocs, collection, query, where } = this.fs;
+    const now = Date.now();
+    const uid = this.actor?.uid || '';
+    // Créditos que no estén en memoria: se piden antes del lote.
+    const keys = new Set();
+    for (const row of credits) keys.add(String(row?.personKey || ''));
+    if (drop) keys.add(`r:${dropId}`);
+    if (keep) keys.add(`r:${keepId}`);
+    if (this.fs.getDocs) {
+      const extra = [];
+      for (const key of [...keys].filter(Boolean)) {
+        extra.push(getDocs(query(collection(this.db, 'credits'), where('personKey', '==', key))));
+      }
+      const found = new Map((credits || []).map((row) => [row.id, row]));
+      for (const snap of await Promise.all(extra)) {
+        for (const item of snap.docs) found.set(item.id, { id: item.id, ...item.data() });
+      }
+      const again = mergeRosterPlan({
+        keep, drop, name, phone, actor: this.actor, players: allPlayers, matches, credits: [...found.values()], overlaps, keepLocked, dropLocked, paymentChoices,
+        keepContact: this.state.rosterContacts?.[keepId], dropContact: this.state.rosterContacts?.[dropId],
+      });
+      if (!again.ok) throw Object.assign(new Error(again.message), { code: again.code, matches: again.matches });
+      plan.creditMoves = again.creditMoves;
+      plan.destKey = again.destKey;
+    }
+    const batch = writeBatch(this.db);
+    const next = { updatedAt: now };
+    const change = {};
+    if (plan.name) change.name = plan.name;
+    if (plan.holders?.length) next.holders = plan.holders;
+    if (plan.names) next.names = { ...plan.names };
+    if (plan.mergeFrom) next.mergeFrom = plan.mergeFrom;
+    const keepForName = { ...keep, holders: plan.holders || keep.holders, names: next.names || keep.names };
+    if (plan.name) firestoreNameFields(rosterNamePlan(keepForName, uid, change), next, deleteField, false);
+    const canon = plan.phone || '';
+    const phones = plan.phonePlan || {};
+    if (!phones.leaveKeepContact) {
+      if (canon) {
+        next.hasPhone = true;
+        next.phoneKey = phoneKey(canon);
+        next.phone = deleteField();
+      } else {
+        next.hasPhone = false;
+        next.phoneKey = '';
+      }
+    }
+    batch.update(doc(this.db, 'roster', keepId), next);
+    const existingContact = this.state.rosterContacts?.[keepId];
+    const dropContact = this.state.rosterContacts?.[dropId];
+    const contactAfter = { canon, existingContact, dropContact, phones };
+    for (const { id, patch } of plan.playerPatches) {
+      const body = { ...patch, updatedAt: now };
+      if (body.name && !body.rosterId) body.rosterId = keepId;
+      batch.update(doc(this.db, 'players', id), body);
+    }
+    for (const { id, invitedBy, invitedByName } of plan.invitedByMoves) {
+      batch.update(doc(this.db, 'players', id), { invitedBy, invitedByName, updatedAt: now });
+    }
+    for (const row of plan.playerDeletes) {
+      batch.delete(doc(this.db, 'players', row.id));
+      if (row.confirmToken) batch.delete(doc(this.db, 'confirmations', row.confirmToken));
+      if (row.shortCode) batch.delete(doc(this.db, 'links', row.shortCode));
+      if (this._contactsLive) batch.delete(doc(this.db, 'playerContacts', row.id));
+      const player = allPlayers.find((item) => item.id === row.id);
+      const gKey = player ? guardKeyFor(player, this._rosterPhoneKey(dropId)) : '';
+      const gid = player ? phoneGuardId(player.matchId, gKey) : '';
+      if (gid) batch.delete(doc(this.db, GUARD_COLLECTION, gid));
+    }
+    for (const { matchId, fromPlayerId } of plan.teamReplaces) {
+      const match = matches.find((item) => item.id === matchId);
+      if (!match) continue;
+      const dropped = dropPlayer(match.teams, fromPlayerId);
+      const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
+      const patch = { ...countPatch(this.fs, match, -1, localCount), updatedAt: now };
+      if (dropped.changed) patch.teams = dropped.teams;
+      batch.update(doc(this.db, 'matches', matchId), patch);
+    }
+    const grouped = new Map();
+    for (const move of plan.creditMoves) {
+      const prev = grouped.get(move.toId) || { ...move, amount: 0 };
+      prev.amount += Number(move.amount) || 0;
+      grouped.set(move.toId, prev);
+      if (move.fromId && move.fromId !== move.toId) batch.delete(doc(this.db, 'credits', move.fromId));
+    }
+    for (const [id, move] of grouped) {
+      const already = (this.state.credits || []).find((row) => row.id === id);
+      const prev = already && !plan.creditMoves.some((m) => m.fromId === id) ? Number(already.amount) || 0 : 0;
+      const nextCreditRow = nextCredit(prev, move.amount);
+      if (!nextCreditRow.ok) throw Object.assign(new Error(nextCreditRow.error), { code: 'invalid-credit' });
+      if (nextCreditRow.amount <= 0) batch.delete(doc(this.db, 'credits', id));
+      else {
+        batch.set(doc(this.db, 'credits', id), {
+          personKey: move.toKey,
+          organizerUid: move.organizerUid,
+          organizerName: String(move.organizerName || '').slice(0, 40),
+          name: String(move.name || '').trim().slice(0, 60),
+          amount: nextCreditRow.amount,
+          updatedAt: now,
+          updatedBy: String(move.updatedBy || '').slice(0, 40),
+        });
+      }
+    }
+    const mine = this.state.rosterNotes?.[dropId] || [];
+    if (Array.isArray(mine) && mine.length) {
+      const kept = this.state.rosterNotes?.[keepId] || [];
+      const seen = new Set(kept.map((note) => note.id));
+      const notes = [...kept];
+      for (const note of mine) {
+        if (seen.has(note.id)) continue;
+        notes.push(note);
+      }
+      const clean = cleanRosterNotes(notes.slice(0, 20), uid);
+      batch.set(doc(this.db, 'rosterNotes', rosterNoteDocId(keepId, uid)), { ownerUid: uid, rosterId: keepId, notes: clean });
+      batch.delete(doc(this.db, 'rosterNotes', rosterNoteDocId(dropId, uid)));
+    }
+    for (const row of this.state.behavior || []) {
+      if (row?.rosterId !== dropId) continue;
+      const at = row.createdAt;
+      const who = row.createdByUid || uid;
+      if (who !== uid) continue;
+      const nextId = `${keepId}_${who}_${at}`;
+      const { id: _id, ...rest } = row;
+      batch.set(doc(this.db, 'behavior', nextId), { ...rest, rosterId: keepId, createdByUid: who, createdAt: at });
+      if (row.id) batch.delete(doc(this.db, 'behavior', row.id));
+    }
+    for (const row of this.state.suspensions || []) {
+      if (row?.rosterId !== dropId) continue;
+      const who = row.ownerUid || uid;
+      if (who !== uid) continue;
+      const nextId = suspensionDocId(keepId, who);
+      if (!nextId) continue;
+      const exists = (this.state.suspensions || []).some((item) => item.rosterId === keepId && item.ownerUid === who);
+      if (!exists) {
+        const { id: _sid, ...rest } = row;
+        batch.set(doc(this.db, 'rosterSuspensions', nextId), { ...rest, rosterId: keepId, ownerUid: who });
+      }
+      if (row.id) batch.delete(doc(this.db, 'rosterSuspensions', row.id));
+    }
+    for (const row of this.state.suspensionHistory || []) {
+      if (row?.rosterId !== dropId) continue;
+      const who = row.ownerUid || uid;
+      if (who !== uid) continue;
+      const at = row.at;
+      const nextId = `${keepId}_${who}_${at}`;
+      const { id: _hid, ...rest } = row;
+      batch.set(doc(this.db, 'suspensionHistory', nextId), { ...rest, rosterId: keepId, ownerUid: who, at });
+    }
+    const dropFlag = (this.state.suspendFlags || []).find?.((row) => row.rosterId === dropId && row.ownerUid === uid);
+    // suspendFlags may only exist remotely; try deterministic id.
+    batch.delete(doc(this.db, 'suspendFlags', `${dropId}_${uid}`));
+    const keepSuspended = (this.state.suspensions || []).some((row) => row.rosterId === keepId && row.ownerUid === uid && row.suspended === true)
+      || (this.state.suspensions || []).some((row) => row.rosterId === dropId && row.ownerUid === uid && row.suspended === true);
+    if (keepSuspended) {
+      batch.set(doc(this.db, 'suspendFlags', `${keepId}_${uid}`), { ownerUid: uid, rosterId: keepId, at: now });
+    }
+    batch.set(doc(this.db, 'rosterRedirects', dropId), { intoId: keepId });
+    if (plan.moveLock) {
+      const key = this.state.rosterLocks?.[dropId];
+      const lock = typeof key === 'string' ? { key, at: now, by: uid, byName: String(this.actor?.name || '').slice(0, 60) } : (key && key.key ? { ...key } : null);
+      if (lock?.key) {
+        batch.set(doc(this.db, 'rosterLocks', keepId), lock);
+        batch.set(doc(this.db, 'rosterLinks', keepId), { locked: true, at: now });
+        const person = { ...keep, name: plan.name || keep.name, id: keepId };
+        batch.set(doc(this.db, 'rosterLinks', keepId, 'k', lock.key), rosterMirror(person));
+        batch.delete(doc(this.db, 'rosterLocks', dropId));
+      }
+    }
+    batch.delete(doc(this.db, 'roster', dropId));
+    await batch.commit();
+    // El teléfono se escribe después: el lote de la ficha ya va al tope de
+    // expresiones de las reglas. Si el otro organizador ya veía un número
+    // distinto, se deja su contacto (a veces en el id del duplicado).
+    if (this._contactsLive || contactAfter.canon) {
+      const { setDoc, deleteDoc } = this.fs;
+      const keepRef = doc(this.db, 'rosterContacts', keepId);
+      const dropRef = doc(this.db, 'rosterContacts', dropId);
+      const { canon, existingContact: existing, dropContact, phones } = contactAfter;
+      try {
+        if (phones.writeKeepChosen && canon) {
+          if (!existing || !existing.ownerUid || existing.ownerUid === uid) {
+            await setDoc(keepRef, {
+              phone: canon,
+              ownerUid: existing?.ownerUid || uid,
+              visibleToAll: existing?.visibleToAll === true,
+              phoneKey: phoneKey(canon),
+              readers: [...new Set([...(existing?.readers || []), uid].filter(Boolean))],
+            });
+          }
+        } else if (phones.writeDropChosen && canon) {
+          await setDoc(dropRef, {
+            phone: canon,
+            ownerUid: uid,
+            visibleToAll: false,
+            phoneKey: phoneKey(canon),
+            readers: [uid],
+          });
+        } else if (!canon && !phones.leaveKeepContact && existing && (!existing.ownerUid || existing.ownerUid === uid)) {
+          await deleteDoc(keepRef);
+        }
+        if (phones.leaveDropContact && phones.dropReserved && dropContact && (!dropContact.ownerUid || dropContact.ownerUid === uid)) {
+          const reserved = rosterHolderIds(drop).filter((id) => id && id !== uid);
+          const readers = [...new Set([...(dropContact.readers || []), dropContact.ownerUid, ...reserved].filter(Boolean))];
+          const { setDoc } = this.fs;
+          await setDoc(dropRef, { ...dropContact, readers, phone: dropContact.phone, ownerUid: dropContact.ownerUid || uid, visibleToAll: dropContact.visibleToAll === true, phoneKey: dropContact.phoneKey || phoneKey(dropContact.phone) });
+        }
+        if (this._contactsLive && !phones.leaveDropContact) {
+          try { await deleteDoc(dropRef); }
+          catch (e) { if (e?.code !== 'permission-denied') throw e; }
+        }
+      } catch (e) {
+        if (e?.code !== 'permission-denied') throw e;
+        console.error(e);
+      }
+    }
+    return keepId;
   }
   async setPhoneShared(target, visible) {
     const uid = this.actor?.uid || '';
