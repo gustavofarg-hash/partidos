@@ -1,9 +1,14 @@
 // v284: nombres parecidos al agregar un jugador al partido.
 import { foldText } from './roster.js';
 
-/** Minúsculas, sin tildes, recortado, espacios colapsados. */
+/** Minúsculas, sin tildes, recortado, espacios colapsados.
+ *  También saca caracteres invisibles (zero-width, soft hyphen, bidi marks)
+ *  que pueden hacer que dos "Rodri B" no coincidan. */
 export function normalizePlayerName(value) {
-  return foldText(value).replace(/\s+/g, ' ').trim();
+  return foldText(value)
+    .replace(/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function levenshtein(a, b) {
@@ -65,6 +70,39 @@ export function similarPlayerNames(nuevo, existentes) {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     hits.push(label);
+  }
+  return hits;
+}
+
+/**
+ * Si el nuevo se parece al nombre visible (`nameOf`: apodo, names.{uid},
+ * displayName) o a un nombre guardado (`alsoNames`, o si no: name, docName,
+ * baseName), avisa. En el resultado va el nombre que se ve en la lista.
+ * No incluye a quien tiene el mismo rosterId: ese caso ya tiene su aviso.
+ */
+export function similarListedNames(nuevo, players, { nameOf, alsoNames, exceptRosterId = '' } = {}) {
+  const skip = String(exceptRosterId || '').trim();
+  const incoming = (Array.isArray(nuevo) ? nuevo : [nuevo])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  const seen = new Set();
+  const hits = [];
+  for (const row of players || []) {
+    if (skip && String(row?.rosterId || '').trim() === skip) continue;
+    const visible = String((typeof nameOf === 'function' ? nameOf(row) : row?.name) || '').trim();
+    const extras = typeof alsoNames === 'function'
+      ? (alsoNames(row) || [])
+      : [row?.name, row?.docName, row?.baseName];
+    const aliases = [visible, ...(Array.isArray(extras) ? extras : [extras])]
+      .map((value) => String(value || '').trim())
+      .filter(Boolean);
+    if (!incoming.some((name) => aliases.some((label) => namesLookSimilar(name, label)))) continue;
+    const shown = visible || aliases[0] || '';
+    if (!shown) continue;
+    const key = normalizePlayerName(shown);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    hits.push(shown);
   }
   return hits;
 }

@@ -55,16 +55,17 @@ test('varios parecidos se listan y el texto del diálogo es el acordado', () => 
   );
 });
 
-test('el aviso está solo en Agregar jugador, con Agregar igual / Cancelar', () => {
+test('el aviso está en Agregar jugador, con Agregar igual / Cancelar', () => {
   const add = app.slice(app.indexOf('const hostLabel = usePick'), app.indexOf('function friendRowValues'));
-  assert.match(add, /similarPlayerNames\(host\.name, mates\.map\(\(row\) => row\.name\)\)/);
-  assert.match(add, /askConfirm\(similarPlayerAsk\(host\.name, similar\), \{ okText: 'Agregar igual', alert: true \}\)/);
+  assert.match(add, /similarListedNames\(incomingName, mates/);
+  assert.match(add, /nameOf: shownName/);
+  assert.match(add, /askConfirm\(similarPlayerAsk\(incomingName, similar\), \{ okText: 'Agregar igual', alert: true \}\)/);
   assert.match(add, /if \(!ok\) return;/);
   assert.match(add, /alreadyInMatch\(mates, host\)/);
   // No se engancha en el store (Autoservicio y altas automáticas no pasan por acá).
-  assert.doesNotMatch(store, /similarPlayerNames/);
+  assert.doesNotMatch(store, /similarPlayerNames|similarListedNames/);
   const friendFn = app.slice(app.indexOf('function openFriendForm'), app.indexOf('function openFriendForm') + 4000);
-  assert.doesNotMatch(friendFn, /similarPlayerNames/);
+  assert.doesNotMatch(friendFn, /similarPlayerNames|similarListedNames/);
 });
 
 test('no cambia reglas de Firestore', () => {
