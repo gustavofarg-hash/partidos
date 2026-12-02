@@ -43,9 +43,14 @@ export function playerPatchEditsIdentity(data, player) {
   return false;
 }
 
-/** El apodo de una ficha de Jugadores: quien la creó o el admin. */
+/**
+ * El apodo de una ficha de Jugadores: el titular, o cualquier organizador
+ * con sesión (guarda su names.{uid} si la ficha es ajena). v288.
+ */
 export function canEditRosterNick(person, actor) {
-  return canEditRoster(person, actor) || (!!person && actor?.role === 'admin');
+  if (!person) return false;
+  if (canEditRoster(person, actor)) return true;
+  return !!String(actor?.uid || '').trim();
 }
 
 /**
