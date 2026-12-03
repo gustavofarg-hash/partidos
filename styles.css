@@ -1037,6 +1037,12 @@ html.dark .stats-leftover.is-negative { background: #3a1515; color: #ff8a8a; bor
 .stats-seg { gap: 4px; margin: 0 0 12px; }
 .stats-seg .btn { min-width: 0; padding: 8px 2px; font-size: 0.8rem; }
 .panel-notes { margin-top: 12px; }
+.panel-player-notes { margin-top: 12px; }
+.panel-player-notes h2 { color: #146963; }
+.panel-player-notes .hint { margin: -2px 0 10px; font-size: 0.8125rem; }
+.pnote.player-note { background: #e7f6f4; border-color: #3db8ae; }
+html.dark .panel-player-notes h2 { color: #7ee0d6; }
+html.dark .pnote.player-note { background: #143a42; border-color: #3db8ae; }
 .wa-btn {
   width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; flex: none;
   background: var(--wa); color: #fff; text-decoration: none;
@@ -1606,6 +1612,55 @@ html:root #trial-banner { background: #7a1010; color: #fff; }
 .played-main { flex: 1; min-width: 0; }
 .played-when { font-weight: 700; }
 .played-meta { margin-top: 2px; font-size: 0.8125rem; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* v290: detalle del mes en Caja > Jugador. */
+.played-anoto { margin-top: 2px; font-size: 0.8125rem; font-weight: 700; }
+.stats-month-slot { align-items: stretch; }
+.stats-month-slot > .stats-month-toggle {
+  flex: 1 1 100%;
+  position: relative;
+  padding-right: 22px;
+}
+.stats-month-toggle::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: translateY(-70%) rotate(45deg);
+}
+.stats-month-slot.is-open > .stats-month-toggle::after {
+  transform: translateY(-30%) rotate(225deg);
+}
+.stats-month-detail {
+  flex: 1 1 100%;
+  margin: 2px 0 2px;
+  gap: 6px;
+}
+.stats-month-detail .played-item {
+  background: color-mix(in srgb, var(--bg) 65%, var(--card));
+  box-shadow: none;
+}
+.pay-tag {
+  flex: none;
+  font-weight: 800;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.pay-tag.is-paid { color: #15803d; background: #e3f4e8; border-color: #8fb82a; }
+.pay-tag.is-unpaid { color: #b91c1c; background: #fee2e2; border-color: #fca5a5; }
+.pay-tag.is-pending { color: #b45309; background: #fff4e5; border-color: #fdba74; }
+.pay-tag.is-free { color: #0f766e; background: #e6fffa; border-color: #5eead4; }
+html.dark .pay-tag.is-paid { color: #4ade80; background: #12301f; border-color: #3d8f5a; }
+html.dark .pay-tag.is-unpaid { color: #fda4af; background: #3a151c; border-color: #be123c; }
+html.dark .pay-tag.is-pending { color: #fdba74; background: #3a2410; border-color: #b45309; }
+html.dark .pay-tag.is-free { color: #5eead4; background: #0f2a28; border-color: #0f766e; }
 .org {
   flex: none; font-weight: 800; font-size: 0.8125rem; line-height: 1.2;
   padding: 4px 8px; border-radius: 999px; border: 1px solid transparent;
