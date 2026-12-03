@@ -1609,6 +1609,7 @@ html:root #trial-banner { background: #7a1010; color: #fff; }
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 10px 12px; box-shadow: var(--shadow);
 }
+a.played-item { text-decoration: none; color: inherit; cursor: pointer; }
 .played-main { flex: 1; min-width: 0; }
 .played-when { font-weight: 700; }
 .played-meta { margin-top: 2px; font-size: 0.8125rem; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
