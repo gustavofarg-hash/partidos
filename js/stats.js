@@ -1,15 +1,16 @@
 // Totales para la pestaña Estadísticas. Puro: no lee Firebase.
 // Un partido cancelado no suma plata ni cupo. La espera no debe.
 import { dayCompensation, matchAdders, matchCompensation, playerNeedsPayState } from './compensate.js';
-import { todayISO } from './dates.js';
+import { capitalize, labelDate, todayISO } from './dates.js';
 import { groupByInviter } from './guests.js';
 import { monthKeyOf, monthLabel } from './ledger.js';
 import { sameOrganizer, sameOrganizerIdentity, UNSPECIFIED } from './organizers.js';
-import { isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
+import { formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
 import { priceOfMatch, promoForPlayer } from './prices.js';
-import { matchAlreadyPlayed, startsAtOf } from './profile.js';
+import { matchAlreadyPlayed, signupOrganizer, startsAtOf } from './profile.js';
 import { foldText, personKey, playerMatchesPerson } from './roster.js';
-import { matchCapacity } from './venues.js';
+import { signedUpAutoMark } from './self-signup.js';
+import { courtLabel, matchCapacity, venueLabel } from './venues.js';
 import { rosterSplit } from './waiting.js';
 
 /**
@@ -632,31 +633,108 @@ function paidReceived(player) {
   return roundARS(paymentParts(player).received || 0);
 }
 
+function matchVenueText(match, venues) {
+  return [venueLabel(match, venues), courtLabel(match)].filter(Boolean).join(' · ');
+}
+
+function monthDetailWhen(match) {
+  if (!match?.date) return '';
+  const time = match.time ? ` · ${match.time}` : '';
+  return `${capitalize(labelDate(match.date))}${time}`;
+}
+
+function signupDisplayName(player, staff) {
+  const who = signupOrganizer(player);
+  if (who.name) return who.name;
+  if (who.uid) {
+    const hit = (staff || []).find((row) => row?.uid === who.uid);
+    const name = String(hit?.name || '').trim();
+    if (name) return name;
+  }
+  return '';
+}
+
+/** Pagó / No pagó / Transfiere después / Juega gratis. */
+export function monthDetailPaid(player) {
+  if (isFreePlay(player)) return { kind: 'free', text: 'Juega gratis', amount: 0 };
+  const received = paidReceived(player);
+  if (received > 0) return { kind: 'paid', text: 'Pagó', amount: received };
+  const pending = paymentParts(player).pending || 0;
+  if (pending > 0) return { kind: 'pending', text: 'Transfiere después', amount: 0 };
+  return { kind: 'unpaid', text: 'No pagó', amount: 0 };
+}
+
+function monthKeyFrom(value) {
+  return monthKeyOf(value) || (/^\d{4}-\d{2}$/.test(String(value || '')) ? String(value) : '');
+}
+
 /**
- * Mes a mes, solo lo que esta persona jugó y pagó con el organizador logueado.
- * Entra si se anotó con él, no está en la espera ni el partido está cancelado,
- * el día ya pasó (el mismo corte que el historial), no está en «No juega»
- * (confirmed === 'no') ni en «No jugó» (noPlay), y hay un pago cobrado mayor a 0.
- * La plata es ese pago entero, aunque lo haya recibido otro. No se parte.
+ * Partidos que esa persona ya jugó, no cancelados, en los que el organizador
+ * logueado participó (puede anotar). No exige que se haya anotado con él ni
+ * que haya pagado. El monto es lo cobrado si pagó; si no, el precio (o $0 si
+ * juega gratis). No entran espera, «No jugó» ni «No juega». Un partido se
+ * cuenta una sola vez.
  */
-export function playerOrganizerMonths({ person, players, matches, who, now = Date.now() } = {}) {
-  const uid = String(who?.uid || '').trim();
-  if (!person || !uid) return [];
+export function playerOrganizerMatchRows({
+  person, players, matches, prices, venues, staff = [], who, now = Date.now(),
+} = {}) {
+  if (!person) return [];
   const visible = (matches || []).filter((match) => match?.id && ISO_DAY.test(match.date || ''));
-  const months = new Map();
+  const ctx = { players, matches, prices };
+  const byMatch = new Map();
   for (const player of players || []) {
     if (!playerMatchesPerson(player, person)) continue;
     if (player.waiting === true || player.noPlay === true || player.confirmed === 'no') continue;
-    if (signupOrganizerUid(player) !== uid) continue;
     const match = visible.find((item) => item.id === player.matchId);
     if (!match || match.cancelled === true || !matchAlreadyPlayed(match, now)) continue;
-    const paid = paidReceived(player);
-    if (!(paid > 0)) continue;
-    const key = monthKeyOf(match.date);
+    if (!matchOrganizedBy(match, staff, who)) continue;
+    if (byMatch.has(match.id)) continue;
+    const paid = monthDetailPaid(player);
+    const due = priceDue(player, ctx);
+    const amount = paid.kind === 'paid' ? paid.amount : due;
+    const display = signupDisplayName(player, staff) || UNSPECIFIED;
+    byMatch.set(match.id, {
+      matchId: match.id,
+      date: match.date,
+      time: match.time || '',
+      startsAt: startsAtOf(match),
+      when: monthDetailWhen(match),
+      venue: matchVenueText(match, venues),
+      amount,
+      amountText: formatARS(amount),
+      paid: paid.kind === 'paid',
+      paidKind: paid.kind,
+      paidText: paid.text,
+      organizerName: display,
+      auto: player.selfSignup === true,
+      addedLabel: `Anotó: ${display}${signedUpAutoMark(player)}`,
+    });
+  }
+  return [...byMatch.values()].sort((a, b) => b.startsAt - a.startsAt || String(b.matchId).localeCompare(String(a.matchId)));
+}
+
+/** Detalle de un mes en Caja > Jugador. Mismas filas que el resumen de ese mes. */
+export function playerOrganizerMonthDetails(opts = {}) {
+  const key = monthKeyFrom(opts.month);
+  if (!key) return [];
+  return playerOrganizerMatchRows(opts).filter((row) => monthKeyOf(row.date) === key);
+}
+
+/**
+ * Mes a mes, los partidos que esa persona ya jugó en los que el organizador
+ * logueado participó, los haya pagado o no. El total es la suma de los montos
+ * del detalle: lo cobrado si pagó, el precio si no, $0 si juega gratis.
+ * `paid` en cada mes es esa suma (no solo lo cobrado).
+ */
+export function playerOrganizerMonths({ person, players, matches, who, staff = [], prices, now = Date.now() } = {}) {
+  const rows = playerOrganizerMatchRows({ person, players, matches, prices, staff, who, now });
+  const months = new Map();
+  for (const item of rows) {
+    const key = monthKeyOf(item.date);
     if (!key) continue;
     const row = months.get(key) || { key, label: monthLabel(key), matches: 0, paid: 0 };
     row.matches += 1;
-    row.paid = roundARS(row.paid + paid);
+    row.paid = roundARS(row.paid + (Number(item.amount) || 0));
     months.set(key, row);
   }
   return [...months.values()].sort((a, b) => b.key.localeCompare(a.key));

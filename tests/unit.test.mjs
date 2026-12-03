@@ -4054,7 +4054,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v289');
+  assert.equal(version, 'f7c-v290');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
@@ -4866,7 +4866,7 @@ test('te correspondió: solo el total, partes iguales o lo que anotó', () => {
   assert.equal(month.get('2026-11'), solo + equal + signed);
 });
 
-test('Jugador cuenta solo lo que se anotó con el organizador logueado', () => {
+test('Jugador cuenta todos los partidos que organizó, los haya pagado o no', () => {
   const staff = [
     { uid: 'gus', name: 'Gustavo', role: 'admin', active: true },
     { uid: 'mar', name: 'Martín', role: 'organizer', active: true },
@@ -4906,6 +4906,7 @@ test('Jugador cuenta solo lo que se anotó con el organizador logueado', () => {
   const oct = months.find((item) => item.key === '2026-10');
   assert.equal(nov.matches, 2);
   assert.equal(nov.paid, 6000 + 8000);
+  // eq se cuenta una vez aunque también haya una fila anotada con el otro organizador.
   assert.equal(oct.matches, 2);
   assert.equal(oct.paid, 5000 + 8000);
   assert.equal(oct.label, 'Oct 2026');
@@ -4919,16 +4920,20 @@ test('Jugador cuenta solo lo que se anotó con el organizador logueado', () => {
       row('fut', 'fut', { cash: 5000, cashTo: 'Martín', signedUpWith: 'gus', signedUpWithName: 'Gustavo' }),
     ],
     matches: [
-      { id: 'due', date: '2026-11-09', price: 5000 },
+      { id: 'due', date: '2026-11-08', price: 5000 },
       { id: 'pend', date: '2026-11-09', price: 5000 },
-      { id: 'aus', date: '2026-11-09', price: 5000 },
-      { id: 'np', date: '2026-11-09', price: 5000 },
+      { id: 'aus', date: '2026-11-10', price: 5000 },
+      { id: 'np', date: '2026-11-11', price: 5000 },
       { id: 'fut', date: '2026-12-20', price: 5000 },
     ],
+    staff,
     who: gus,
     now,
   });
-  assert.deepEqual(skipped, []);
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].key, '2026-11');
+  assert.equal(skipped[0].matches, 2);
+  assert.equal(skipped[0].paid, 5000 + 5000);
   const seven = playerOrganizerMonths({
     person,
     players: [1, 2, 3, 4, 5, 6, 7].map((n) => row(`n${n}`, `m${n}`, {
@@ -4937,6 +4942,7 @@ test('Jugador cuenta solo lo que se anotó con el organizador logueado', () => {
     matches: [1, 2, 3, 4, 5, 6, 7].map((n) => ({
       id: `m${n}`, date: `2026-11-${String(n).padStart(2, '0')}`, price: 5000,
     })),
+    staff,
     who: gus,
     now,
   });
