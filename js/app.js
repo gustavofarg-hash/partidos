@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v288';
+const APP_VERSION = 'f7c-v289';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6318,6 +6318,34 @@ function openNoteForm(person, note, player) {
   };
 }
 
+function savePlayerNote(id, text, done) {
+  Promise.resolve(app.store.setPlayerNote(id, text)).then(() => { if (done) done(); }).catch((error) => {
+    if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar la nota. Probá de nuevo en un rato.');
+    else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+  });
+}
+
+function openPlayerNoteForm(person, player) {
+  const current = (app.rosterPlayerNotes && app.rosterPlayerNotes[person.id]) || '';
+  openSheet(`
+    <form id="player-note-form" novalidate>
+      <h3>${current ? 'Editar nota' : 'Nota del jugador'}</h3>
+      <label class="field"><span>Nota</span><textarea name="text" maxlength="${MAX_NOTE_TEXT}" required placeholder="Ej: prefiere jugar de defensor">${esc(current)}</textarea></label>
+      <div class="field"><div class="err" id="player-note-err"></div></div>
+      <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">Guardar</button></div>
+    </form>`);
+  const form = $('#player-note-form');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const text = form.text.value.trim();
+    if (!text) { $('#player-note-err').textContent = 'Escribí la nota.'; return; }
+    closeSheet();
+    savePlayerNote(person.id, text, () => {
+      if (player) reopenPlayerMenu(player);
+    });
+  };
+}
+
 async function linkedRosterId({ name, phone, rosterId, phoneKey: key, phoneShared, strictName = false }) {
   try { return await ensureRoster({ name, phone, rosterId, phoneKey: key || (phone ? phoneIdentity({ phone }) : ''), phoneShared, strictName }); }
   catch (error) {
@@ -8321,9 +8349,29 @@ function panelRosterPerson(player, person) {
   return (app.roster || []).find((row) => row.id === subject.id) || null;
 }
 
-function notesMarkup(person) {
+function playerNotesMarkup(person) {
   if (!person) {
-    return `<section class="profile-block panel-notes"><h2>Notas de partido</h2><p class="empty-wait">Sin ficha en Jugadores.</p></section>`;
+    return `<section class="profile-block panel-player-notes"><h2>Notas del jugador</h2><p class="hint">Solo la ves vos.</p><p class="empty-wait">Sin ficha en Jugadores.</p></section>`;
+  }
+  const own = Boolean(actor()?.uid);
+  const text = (app.rosterPlayerNotes && app.rosterPlayerNotes[person.id]) || '';
+  const body = text
+    ? `<article class="pnote player-note">
+        <p>${esc(text)}</p>
+        <div class="row">
+          <button type="button" class="btn" data-player-note-edit${own ? '' : ' disabled'}>Editar</button>
+          <button type="button" class="btn danger" data-player-note-del${own ? '' : ' disabled'}>Borrar</button>
+        </div>
+      </article>`
+    : '<p class="empty-wait">Sin notas.</p>';
+  const add = text ? '' : `<button type="button" class="btn block" id="btn-add-player-note"${own ? '' : ' disabled'}>Agregar nota</button>`;
+  return `<section class="profile-block panel-player-notes"><h2>Notas del jugador</h2><p class="hint">Solo la ves vos.</p>${body}${add}</section>`;
+}
+
+function notesMarkup(person) {
+  const playerBlock = playerNotesMarkup(person);
+  if (!person) {
+    return `${playerBlock}<section class="profile-block panel-notes"><h2>Notas de partido</h2><p class="empty-wait">Sin ficha en Jugadores.</p></section>`;
   }
   const own = canEditRoster(person, actor());
   const notes = sortedNotes((app.rosterNotes && app.rosterNotes[person.id]) || []);
@@ -8336,7 +8384,7 @@ function notesMarkup(person) {
         <button type="button" class="btn danger" data-note-del="${esc(note.id)}"${own ? '' : ' disabled'}>Borrar</button>
       </div>
     </article>`).join('') : '<p class="empty-wait">Sin notas.</p>';
-  return `<section class="profile-block panel-notes"><h2>Notas de partido</h2><div id="notes">${list}</div><button type="button" class="btn block" id="btn-add-note"${own ? '' : ' disabled'}>Agregar nota</button></section>`;
+  return `${playerBlock}<section class="profile-block panel-notes"><h2>Notas de partido</h2><div id="notes">${list}</div><button type="button" class="btn block" id="btn-add-note"${own ? '' : ' disabled'}>Agregar nota</button></section>`;
 }
 
 function reopenPlayerMenu(player) {
@@ -8455,7 +8503,23 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
   bindPlayerNotes(scope, player, panel.person);
 }
 
+function bindPlayerGeneralNote(scope, player, person) {
+  if (!person || !actor()?.uid) return;
+  const add = scope?.querySelector('#btn-add-player-note');
+  if (add && !add.disabled) add.onclick = () => openPlayerNoteForm(person, player);
+  const edit = scope?.querySelector('[data-player-note-edit]');
+  if (edit && !edit.disabled) edit.onclick = () => openPlayerNoteForm(person, player);
+  const del = scope?.querySelector('[data-player-note-del]');
+  if (del && !del.disabled) del.onclick = async () => {
+    if (!(await askConfirm('¿Borrar esta nota?', { danger: true }))) return;
+    savePlayerNote(person.id, '', () => {
+      if (player && sheet.open) reopenPlayerMenu(player);
+    });
+  };
+}
+
 function bindPlayerNotes(scope, player, person) {
+  bindPlayerGeneralNote(scope, player, person);
   if (!person || !canEditRoster(person, actor())) return;
   const add = scope?.querySelector('#btn-add-note');
   if (add && !add.disabled) add.onclick = () => openNoteForm(person, null, player);
@@ -10026,6 +10090,7 @@ async function boot() {
       app.statsPlayers = playersSeenBy(app.statsPlayers, app.roster);
     }
     app.rosterNotes = view.rosterNotes || {};
+    app.rosterPlayerNotes = view.rosterPlayerNotes || {};
     app.suspensions = view.suspensions || [];
     app.suspensionHistory = view.suspensionHistory || [];
     app.payBatches = view.payBatches || [];

@@ -312,8 +312,8 @@ test('el menú de 3 puntitos de la ficha trae Unir; no hay botón en la ficha', 
   const v286 = css.indexOf('/* v286:');
   assert.ok(v286 >= 0);
   assert.doesNotMatch(css.slice(v286), /prefers-color-scheme/);
-  assert.match(sw, /const VERSION = 'f7c-v288'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v288'/);
+  assert.match(sw, /const VERSION = 'f7c-v289'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v289'/);
   assert.deepEqual(
     playerMoreItems({ canReset: true, canCredit: true, creditAmount: 10, canMerge: true }).map((i) => i.label),
     ['🔃 Resetear link', 'Compartir link', 'Unir con otro contacto', 'Cargar Crédito', 'Devolver Crédito'],

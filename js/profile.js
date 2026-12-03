@@ -15,6 +15,11 @@ export const POSITIONS = ['Arquero', 'Defensa', 'Mediocampo', 'Ataque'];
 export const MAX_NOTES = 20;
 export const MAX_NOTE_TEXT = 400;
 
+/** Una sola nota privada del organizador sobre el jugador (sin fecha). */
+export function cleanPlayerNote(value) {
+  return String(value ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_NOTE_TEXT);
+}
+
 const LEVEL_INPUT = /^\d{1,2}([.,]\d)?$/;
 
 /** Mientras se escribe: un solo decimal. 6,85 queda en 6,8. */

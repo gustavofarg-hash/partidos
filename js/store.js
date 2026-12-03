@@ -96,7 +96,7 @@ import { blocksProductionFirebase, isTrialPage } from './trial.js';
 import { toEpoch, todayISO } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
-import { guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
+import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
 import { creditDocId, nextCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
@@ -617,6 +617,17 @@ function cleanRosterNotes(notes, uid) {
   })).filter((note) => note.id && note.text && note.matchId);
 }
 
+function keptPlayerNote(keep, drop) {
+  return cleanPlayerNote(keep) || cleanPlayerNote(drop);
+}
+
+function rosterNoteDoc(uid, rosterId, notes, playerNote) {
+  const body = { ownerUid: uid, rosterId, notes: cleanRosterNotes(notes, uid) };
+  const text = cleanPlayerNote(playerNote);
+  if (text) body.playerNote = text;
+  return body;
+}
+
 /** Saca las notas del documento compartido y las deja solo para quien creó la ficha. */
 function migrateRosterNotes(db) {
   db.rosterNotes ||= {};
@@ -628,7 +639,8 @@ function migrateRosterNotes(db) {
     const owner = legacyNoteOwnerUid(person);
     if (!owner) continue;
     const key = rosterNoteDocId(id, owner);
-    const prev = db.rosterNotes[key]?.notes || [];
+    const prevRow = db.rosterNotes[key] || {};
+    const prev = prevRow.notes || [];
     const seen = new Set(prev.map((note) => note.id));
     const notes = [...prev];
     for (const note of cleanRosterNotes(person.notes, owner)) {
@@ -636,7 +648,7 @@ function migrateRosterNotes(db) {
       notes.push(note);
       seen.add(note.id);
     }
-    db.rosterNotes[key] = { ownerUid: owner, rosterId: id, notes: notes.slice(0, 20) };
+    db.rosterNotes[key] = rosterNoteDoc(owner, id, notes, prevRow.playerNote);
     delete person.notes;
   }
 }
@@ -954,8 +966,12 @@ class LocalStore {
     const players = overlayConfirmations(presentRows(visible.players.map((p) => [p.id, p]), db.contacts.players, uid).map(({ id, ...rest }) => ({ id, ...rest })), cards);
     const roster = presentRows(Object.entries(db.roster), db.contacts.roster, uid, db.rosterRedirects).map(({ notes: _notes, ...person }) => rosterSeenBy(person, this.actor));
     const rosterNotes = {};
+    const rosterPlayerNotes = {};
     for (const row of Object.values(db.rosterNotes || {})) {
-      if (row?.ownerUid === uid && row.rosterId) rosterNotes[row.rosterId] = row.notes || [];
+      if (row?.ownerUid !== uid || !row.rosterId) continue;
+      rosterNotes[row.rosterId] = row.notes || [];
+      const text = cleanPlayerNote(row.playerNote);
+      if (text) rosterPlayerNotes[row.rosterId] = text;
     }
     const suspensions = Object.entries(db.rosterSuspensions || {}).map(([id, row]) => ({ id, ...row }));
     const suspensionHistory = Object.entries(db.suspensionHistory || {}).map(([id, row]) => ({ id, ...row }));
@@ -977,7 +993,7 @@ class LocalStore {
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
-      players, roster, rosterNotes, suspensions, suspensionHistory, payBatches, behavior, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
+      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
       credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
       rosterLocks: db.rosterLocks || {},
@@ -1748,14 +1764,15 @@ class LocalStore {
     for (const [key, row] of Object.entries(db.rosterNotes)) {
       if (row?.rosterId !== fromId) continue;
       const nextKey = rosterNoteDocId(intoId, row.ownerUid);
-      const prev = db.rosterNotes[nextKey]?.notes || [];
+      const existing = db.rosterNotes[nextKey];
+      const prev = existing?.notes || [];
       const seen = new Set(prev.map((note) => note.id));
       const notes = [...prev];
       for (const note of row.notes || []) {
         if (seen.has(note.id)) continue;
         notes.push(note);
       }
-      db.rosterNotes[nextKey] = { ownerUid: row.ownerUid, rosterId: intoId, notes: notes.slice(0, 20) };
+      db.rosterNotes[nextKey] = rosterNoteDoc(row.ownerUid, intoId, notes, keptPlayerNote(existing?.playerNote, row.playerNote));
       if (nextKey !== key) delete db.rosterNotes[key];
     }
     return intoId;
@@ -1869,14 +1886,15 @@ class LocalStore {
     for (const [key, row] of Object.entries(db.rosterNotes)) {
       if (row?.rosterId !== dropId) continue;
       const nextKey = rosterNoteDocId(keepId, row.ownerUid);
-      const prev = db.rosterNotes[nextKey]?.notes || [];
+      const existing = db.rosterNotes[nextKey];
+      const prev = existing?.notes || [];
       const seen = new Set(prev.map((note) => note.id));
       const notes = [...prev];
       for (const note of row.notes || []) {
         if (seen.has(note.id)) continue;
         notes.push(note);
       }
-      db.rosterNotes[nextKey] = { ownerUid: row.ownerUid, rosterId: keepId, notes: notes.slice(0, 20) };
+      db.rosterNotes[nextKey] = rosterNoteDoc(row.ownerUid, keepId, notes, keptPlayerNote(existing?.playerNote, row.playerNote));
       if (nextKey !== key) delete db.rosterNotes[key];
     }
     db.behavior ||= {};
@@ -1999,13 +2017,24 @@ class LocalStore {
     }
     this._save(db);
   }
-  _writeOwnNotes(db, rosterId, notes) {
+  _writeOwnNotes(db, rosterId, notes, playerNote) {
     const uid = this.actor?.uid || '';
     if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
     db.rosterNotes ||= {};
     const key = rosterNoteDocId(rosterId, uid);
-    db.rosterNotes[key] = { ownerUid: uid, rosterId, notes: cleanRosterNotes(notes, uid) };
+    const prev = db.rosterNotes[key] || {};
+    const nextNotes = arguments.length >= 3 && notes !== undefined ? notes : prev.notes;
+    const nextPlayer = arguments.length >= 4 ? playerNote : prev.playerNote;
+    db.rosterNotes[key] = rosterNoteDoc(uid, rosterId, nextNotes, nextPlayer);
     if (db.roster[rosterId]?.notes) delete db.roster[rosterId].notes;
+  }
+  async setPlayerNote(id, text) {
+    const uid = this.actor?.uid || '';
+    if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
+    const db = this._load();
+    if (!db.roster[id]) throw new Error('Jugador inexistente');
+    this._writeOwnNotes(db, id, undefined, text);
+    this._save(db);
   }
   async patchRoster(id, patch) {
     const db = this._load(); const cur = db.roster[id]; if (!cur) return;
@@ -2317,7 +2346,7 @@ class LocalStore {
       matches: {}, players: {}, roster: {}, organizers: {}, venues: {},
       confirmations: {}, settings: {}, links: {}, credits: {}, expenses: {}, log: {},
       compensations: {},
-      rosterNotes: {}, rosterClaims: {}, rosterRedirects: {}, rosterSuspensions: {}, suspensionHistory: {}, payBatches: {}, behavior: {},
+      rosterNotes: {}, rosterPlayerNotes: {}, rosterClaims: {}, rosterRedirects: {}, rosterSuspensions: {}, suspensionHistory: {}, payBatches: {}, behavior: {},
       contacts: { players: {}, roster: {} },
     };
     localStorage.setItem(this.key, JSON.stringify(db));
@@ -2371,7 +2400,7 @@ export class FirebaseStore {
     this._compUnscoped = false;
     this._named = {};
     this._unsubs = [];
-    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
+    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, rosterPlayerNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
     this._noteMoves = new Set();
     this._rosterReady = false;
     this._logRange = weekRange();
@@ -4301,15 +4330,21 @@ export class FirebaseStore {
     if (uid) {
       watch('roster-notes', query(collection(this.db, 'rosterNotes'), where('ownerUid', '==', uid)), null, (snap) => {
         const map = {};
+        const playerNotes = {};
         snap.docs.forEach((item) => {
           const data = item.data() || {};
-          if (data.rosterId) map[data.rosterId] = data.notes || [];
+          if (!data.rosterId) return;
+          map[data.rosterId] = data.notes || [];
+          const text = cleanPlayerNote(data.playerNote);
+          if (text) playerNotes[data.rosterId] = text;
         });
         this.state.rosterNotes = map;
+        this.state.rosterPlayerNotes = playerNotes;
         this._emit();
         this._rehomeOwnAfterMerge();
       }, () => {
         this.state.rosterNotes = {};
+        this.state.rosterPlayerNotes = {};
         this._emit();
       });
     }
@@ -4507,6 +4542,7 @@ export class FirebaseStore {
       confirmations,
       roster,
       rosterNotes: this.state.rosterNotes || {},
+      rosterPlayerNotes: this.state.rosterPlayerNotes || {},
       players: overlayConfirmations(shown, confirmations),
     };
   }
@@ -4695,17 +4731,30 @@ export class FirebaseStore {
     if (sameOrganizer(entity?.createdBy, this.actor?.name)) return uid;
     return '';
   }
-  async _writeRosterNotes(rosterId, notes) {
+  async _writeNoteDoc(rosterId, { notes, playerNote } = {}) {
     const uid = this.actor?.uid || '';
     if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
     const { doc, setDoc } = this.fs;
-    const clean = cleanRosterNotes(notes, uid);
-    await setDoc(doc(this.db, 'rosterNotes', rosterNoteDocId(rosterId, uid)), {
-      ownerUid: uid,
-      rosterId,
-      notes: clean,
-    });
-    this.state.rosterNotes = { ...(this.state.rosterNotes || {}), [rosterId]: clean };
+    const prevNotes = this.state.rosterNotes?.[rosterId] || [];
+    const prevPlayer = this.state.rosterPlayerNotes?.[rosterId] || '';
+    const nextNotes = notes !== undefined ? notes : prevNotes;
+    const nextPlayer = playerNote !== undefined ? playerNote : prevPlayer;
+    const body = rosterNoteDoc(uid, rosterId, nextNotes, nextPlayer);
+    await setDoc(doc(this.db, 'rosterNotes', rosterNoteDocId(rosterId, uid)), body);
+    this.state.rosterNotes = { ...(this.state.rosterNotes || {}), [rosterId]: body.notes };
+    const nextMap = { ...(this.state.rosterPlayerNotes || {}) };
+    if (body.playerNote) nextMap[rosterId] = body.playerNote;
+    else delete nextMap[rosterId];
+    this.state.rosterPlayerNotes = nextMap;
+  }
+  async _writeRosterNotes(rosterId, notes) {
+    await this._writeNoteDoc(rosterId, { notes });
+  }
+  async setPlayerNote(id, text) {
+    const uid = this.actor?.uid || '';
+    if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
+    await this._writeNoteDoc(id, { playerNote: text });
+    this._emit();
   }
   async _claimLegacyNotes() {
     const uid = this.actor?.uid || '';
@@ -4725,7 +4774,7 @@ export class FirebaseStore {
           if (seen.has(note.id)) continue;
           notes.push(note);
         }
-        await setDoc(doc(this.db, 'rosterNotes', key), { ownerUid: uid, rosterId: person.id, notes: notes.slice(0, 20) });
+        await setDoc(doc(this.db, 'rosterNotes', key), rosterNoteDoc(uid, person.id, notes, this.state.rosterPlayerNotes?.[person.id]));
         await updateDoc(doc(this.db, 'roster', person.id), { notes: deleteField(), updatedAt: Date.now() });
       } catch (e) {
         if (e?.code !== 'permission-denied') console.error(e);
@@ -5797,8 +5846,10 @@ export class FirebaseStore {
     }
   }
   async _moveOwnNotes(fromId, intoId) {
-    const mine = this.state.rosterNotes?.[fromId];
-    if (!Array.isArray(mine) || !mine.length || !intoId || fromId === intoId) return;
+    const mine = this.state.rosterNotes?.[fromId] || [];
+    const minePlayer = this.state.rosterPlayerNotes?.[fromId] || '';
+    if ((!Array.isArray(mine) || !mine.length) && !minePlayer) return;
+    if (!intoId || fromId === intoId) return;
     const kept = this.state.rosterNotes?.[intoId] || [];
     const seen = new Set(kept.map((note) => note.id));
     const notes = [...kept];
@@ -5806,7 +5857,10 @@ export class FirebaseStore {
       if (seen.has(note.id)) continue;
       notes.push(note);
     }
-    await this._writeRosterNotes(intoId, notes.slice(0, 20));
+    await this._writeNoteDoc(intoId, {
+      notes: notes.slice(0, 20),
+      playerNote: keptPlayerNote(this.state.rosterPlayerNotes?.[intoId], minePlayer),
+    });
     const uid = this.actor?.uid || '';
     const { doc, deleteDoc } = this.fs;
     try { await deleteDoc(doc(this.db, 'rosterNotes', rosterNoteDocId(fromId, uid))); }
@@ -5814,6 +5868,9 @@ export class FirebaseStore {
     const next = { ...(this.state.rosterNotes || {}) };
     delete next[fromId];
     this.state.rosterNotes = next;
+    const nextPlayer = { ...(this.state.rosterPlayerNotes || {}) };
+    delete nextPlayer[fromId];
+    this.state.rosterPlayerNotes = nextPlayer;
   }
   async _followRosterRedirect(fromId) {
     const rosterIds = new Set((this.state.roster || []).map((person) => person.id));
@@ -6462,7 +6519,8 @@ export class FirebaseStore {
       }
     }
     const mine = this.state.rosterNotes?.[dropId] || [];
-    if (Array.isArray(mine) && mine.length) {
+    const minePlayer = this.state.rosterPlayerNotes?.[dropId] || '';
+    if ((Array.isArray(mine) && mine.length) || minePlayer) {
       const kept = this.state.rosterNotes?.[keepId] || [];
       const seen = new Set(kept.map((note) => note.id));
       const notes = [...kept];
@@ -6470,8 +6528,7 @@ export class FirebaseStore {
         if (seen.has(note.id)) continue;
         notes.push(note);
       }
-      const clean = cleanRosterNotes(notes.slice(0, 20), uid);
-      batch.set(doc(this.db, 'rosterNotes', rosterNoteDocId(keepId, uid)), { ownerUid: uid, rosterId: keepId, notes: clean });
+      batch.set(doc(this.db, 'rosterNotes', rosterNoteDocId(keepId, uid)), rosterNoteDoc(uid, keepId, notes, keptPlayerNote(this.state.rosterPlayerNotes?.[keepId], minePlayer)));
       batch.delete(doc(this.db, 'rosterNotes', rosterNoteDocId(dropId, uid)));
     }
     for (const row of this.state.behavior || []) {
