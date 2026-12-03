@@ -127,8 +127,8 @@ test('la tarjeta va arriba de Notas de partido, con el hint, los botones y los c
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(sw, /const VERSION = 'f7c-v290'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v290'/);
+  assert.match(sw, /const VERSION = 'f7c-v291'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v291'/);
 
   const playerAt = app.indexOf('Notas del jugador');
   const matchAt = app.indexOf('Notas de partido');

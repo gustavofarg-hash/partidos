@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v290';
+const APP_VERSION = 'f7c-v291';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3721,7 +3721,7 @@ function accessEditor(m) {
     <legend>Quién entra</legend>
     <label class="checkline"><input type="checkbox" id="match-solo" ${solo ? 'checked' : ''}> Solo yo: nadie más lo ve, tampoco el admin</label>
     <div id="match-access-fields" ${solo ? 'hidden' : ''}>
-      <p class="hint">Quién puede ver este partido y quién puede anotar. El límite cuenta titulares y lista de espera. Vacío = sin límite.</p>
+      <p class="hint">Marcar qué organizadores pueden ver el partido y anotar jugadores. 'Límite' es el máximo de jugadores (titulares + espera) que puede anotar ese organizador. Si se deja vacío no hay límite.</p>
       ${rows || '<p class="hint">Todavía no hay otras cuentas.</p>'}
     </div>
   </fieldset>`;
@@ -3849,14 +3849,13 @@ function openMatchForm(m) {
       </div>
       <label class="field"><span>N° de cancha (opcional)</span><input name="court" id="match-court-input" maxlength="20" placeholder="Ej: 3" autocomplete="off" value="${esc(m?.court || '')}"></label>
       <label class="field"><span>Valor del partido</span><input name="price" id="match-price-input" inputmode="numeric" autocomplete="off" value="${priceOfMatch(m, livePrices())}"></label>
-      <p class="hint">Por jugador. Arranca con el valor de Ajustes y se puede cambiar en este partido.</p>
-      <fieldset class="comp-choice" id="match-split">
+            <fieldset class="comp-choice" id="match-split">
         <legend>¿Cómo reparten ganancias?</legend>
         <label class="checkline"><input type="radio" name="splitMode" id="match-split-equal" value="equal"${splitModeOf(m) === 'equal' ? ' checked' : ''}><span>El total del partido en partes iguales</span></label>
         <label class="checkline"><input type="radio" name="splitMode" id="match-split-signed" value="signed"${splitModeOf(m) === 'signed' ? ' checked' : ''}><span>Cada uno la cantidad que anotó</span></label>
       </fieldset>
-      <label class="field"><span>Nota (opcional)</span><input type="text" name="note" maxlength="300" placeholder="Ej: cancha 2, traer pechera" value="${esc(m?.note || '')}"></label>
-      <label class="checkline"><input type="checkbox" name="playerVisible" id="match-player-visible"${!m || m.playerVisible !== false ? ' checked' : ''}><span>Visible para los jugadores</span></label>
+      <label class="field"><span>Nota (opcional)</span><input type="text" name="note" maxlength="300" value="${esc(m?.note || '')}"></label>
+      <label class="checkline"><input type="checkbox" name="playerVisible" id="match-player-visible"${!m || m.playerVisible !== false ? ' checked' : ''}><span>Visible para los jugadores en Autoservicio</span></label>
       ${editingAccess ? accessEditor(m) : ''}
       <div class="field"><div class="err" id="mf-err"></div></div>
       <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">${m ? 'Guardar' : 'Crear'}</button></div>
@@ -4919,14 +4918,15 @@ function statsPlayerBody(id) {
           const payCls = item.paidKind === 'paid' ? 'is-paid'
             : item.paidKind === 'pending' ? 'is-pending'
               : item.paidKind === 'free' ? 'is-free' : 'is-unpaid';
-          return `<li class="played-item" data-match="${esc(item.matchId)}">
-            <div class="played-main">
+          const body = `<div class="played-main">
               <div class="played-when">${esc(item.when)}</div>
               <div class="played-meta">${esc(item.venue)} · ${esc(item.amountText)}</div>
               <div class="played-anoto">${esc(item.addedLabel)}</div>
             </div>
-            <span class="pay-tag ${payCls}">${esc(item.paidText)}</span>
-          </li>`;
+            <span class="pay-tag ${payCls}">${esc(item.paidText)}</span>`;
+          const id = String(item.matchId || '');
+          if (!id) return `<li class="played-item">${body}</li>`;
+          return `<li><a class="played-item" href="#/partido/${encodeURIComponent(id)}" data-match="${esc(id)}">${body}</a></li>`;
         }).join('');
         detail = `<ul class="played-list stats-month-detail" id="${esc(detailId)}">${list || '<li class="empty-wait">No hay partidos de ese mes.</li>'}</ul>`;
       }
