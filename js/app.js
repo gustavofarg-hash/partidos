@@ -27,7 +27,7 @@ import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping,
 import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
 import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
-import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
+import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v289';
+const APP_VERSION = 'f7c-v290';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4670,6 +4670,7 @@ function renderStats(r) {
   if (!replaceView(`<div id="stats-view"><h2 class="section" id="stats-title">${esc(current.title)}</h2>${seg}${body}</div>`)) return;
   bindStatsMore();
   bindStatsMonthPick();
+  bindStatsMonthDetails();
   if (r.id) {
     if (mode === 'dia') bindStatsExpenses('day', r.id);
     else if (mode === 'mes') bindStatsExpenses('month', r.id);
@@ -4813,7 +4814,21 @@ function bindStatsMonthPick() {
   const row = document.querySelector(`#stats-periods [data-period="${CSS.escape(ym)}"]`) || document.querySelector(`[data-period="${CSS.escape(ym)}"]`);
   if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
+function bindStatsMonthDetails() {
+  for (const btn of document.querySelectorAll('#stats-months .stats-month-toggle')) {
+    btn.onclick = () => {
+      const key = btn.closest('[data-month]')?.getAttribute('data-month') || '';
+      if (!key) return;
+      const open = { ...(app.statsOpenMonths || {}) };
+      if (open[key]) delete open[key];
+      else open[key] = true;
+      app.statsOpenMonths = open;
+      render();
+    };
+  }
+}
 function openStatsMonthPick() {
+
   const today = todayISO();
   const current = today.slice(0, 7);
   openSheet(`<form id="stats-month-form">
@@ -4873,19 +4888,53 @@ function statsPlayerBody(id) {
   let months = '';
   if (person) {
     const me = actor();
+    const who = { uid: me.uid, name: me.name };
+    const staff = staffUsers(app.users);
+    const openMonths = app.statsOpenMonths || {};
     const built = playerOrganizerMonths({
       person,
       players: statsPlayerList(),
       matches: statsMatchList(),
-      who: { uid: me.uid, name: me.name },
+      prices: livePrices(),
+      staff,
+      who,
     });
     const monthRows = built.map((row) => {
       const count = `${row.matches} ${row.matches === 1 ? 'partido' : 'partidos'}`;
-      return `<li class="slot" data-month="${esc(row.key)}"><div class="who"><div class="name">${esc(row.label)}</div><div class="sub"><span>${count}</span><span>${esc(formatARS(row.paid))}</span></div></div></li>`;
+      const open = openMonths[row.key] === true;
+      const detailId = `stats-month-detail-${row.key}`;
+      let detail = '';
+      if (open) {
+        const items = playerOrganizerMonthDetails({
+          person,
+          players: statsPlayerList(),
+          matches: statsMatchList(),
+          prices: livePrices(),
+          venues: app.venues,
+          staff,
+          who,
+          month: row.key,
+        });
+        const list = items.map((item) => {
+          const payCls = item.paidKind === 'paid' ? 'is-paid'
+            : item.paidKind === 'pending' ? 'is-pending'
+              : item.paidKind === 'free' ? 'is-free' : 'is-unpaid';
+          return `<li class="played-item" data-match="${esc(item.matchId)}">
+            <div class="played-main">
+              <div class="played-when">${esc(item.when)}</div>
+              <div class="played-meta">${esc(item.venue)} · ${esc(item.amountText)}</div>
+              <div class="played-anoto">${esc(item.addedLabel)}</div>
+            </div>
+            <span class="pay-tag ${payCls}">${esc(item.paidText)}</span>
+          </li>`;
+        }).join('');
+        detail = `<ul class="played-list stats-month-detail" id="${esc(detailId)}">${list || '<li class="empty-wait">No hay partidos de ese mes.</li>'}</ul>`;
+      }
+      return `<li class="slot stats-month-slot${open ? ' is-open' : ''}" data-month="${esc(row.key)}"><button type="button" class="who stats-month-toggle" aria-expanded="${open ? 'true' : 'false'}"${open ? ` aria-controls="${esc(detailId)}"` : ''} aria-label="${open ? 'Ocultar' : 'Ver'} partidos de ${esc(row.label)}"><div class="name">${esc(row.label)}</div><div class="sub"><span>${count}</span><span>${esc(formatARS(row.paid))}</span></div></button>${detail}</li>`;
     }).join('');
     months = `
       <h2 class="section${fichaSuspended(person)}" id="stats-player">${fichaName(person, person.name)}</h2>
-      <ul class="slots" id="stats-months">${monthRows || '<li class="empty-wait">No jugó ni pagó con vos.</li>'}</ul>`;
+      <ul class="slots" id="stats-months">${monthRows || '<li class="empty-wait">No jugó partidos que organizaste.</li>'}</ul>`;
   }
   let list = '';
   if (!person) {
