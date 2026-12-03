@@ -1659,10 +1659,11 @@ service cloud.firestore {
     }
 
     function validPrivateNotes(d) {
-      return d.keys().hasOnly(['ownerUid', 'rosterId', 'notes'])
+      return d.keys().hasOnly(['ownerUid', 'rosterId', 'notes', 'playerNote'])
           && d.ownerUid == request.auth.uid
           && d.rosterId is string && d.rosterId.size() > 0 && d.rosterId.size() <= 200
-          && notesOk(d.notes);
+          && notesOk(d.notes)
+          && (!('playerNote' in d) || (d.playerNote is string && d.playerNote.size() <= 400));
     }
     match /rosterNotes/{noteId} {
       // Backup, carga y reset. Va primero: si es admin, no se evalúa notesOk.

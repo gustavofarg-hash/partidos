@@ -1037,6 +1037,12 @@ html.dark .stats-leftover.is-negative { background: #3a1515; color: #ff8a8a; bor
 .stats-seg { gap: 4px; margin: 0 0 12px; }
 .stats-seg .btn { min-width: 0; padding: 8px 2px; font-size: 0.8rem; }
 .panel-notes { margin-top: 12px; }
+.panel-player-notes { margin-top: 12px; }
+.panel-player-notes h2 { color: #146963; }
+.panel-player-notes .hint { margin: -2px 0 10px; font-size: 0.8125rem; }
+.pnote.player-note { background: #e7f6f4; border-color: #3db8ae; }
+html.dark .panel-player-notes h2 { color: #7ee0d6; }
+html.dark .pnote.player-note { background: #143a42; border-color: #3db8ae; }
 .wa-btn {
   width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center; flex: none;
   background: var(--wa); color: #fff; text-decoration: none;
