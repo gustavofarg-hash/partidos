@@ -177,6 +177,16 @@ service cloud.firestore {
       return request.resource.data.get('viewers', null) == resource.data.get('viewers', null)
           && request.resource.data.get('adders', null) == resource.data.get('adders', null);
     }
+    // v293: la anotación pendiente del Autoservicio es del organizador del enlace
+    // (addedByUid). Solo él la confirma o la rechaza: ni el creador del partido ni el
+    // admin, si el enlace es de otro. Los lugares reservados a mano no entran acá.
+    function foreignPendingSignup() {
+      return resource.data.get('selfSignup', false) == true
+          && resource.data.get('tentative', false) == true
+          && resource.data.get('waiting', false) != true
+          && resource.data.get('addedByUid', '') != ''
+          && resource.data.get('addedByUid', '') != request.auth.uid;
+    }
     function playerFollowsMatch() {
       let m = matchData(resource.data.matchId);
       return isAdder(m)
@@ -785,6 +795,15 @@ service cloud.firestore {
           && (m.get('createdByUid', '') == d.addedByUid
               || (m.get('adders', null) is list && m.adders.hasAny([d.addedByUid, '*'])));
     }
+    // v293: el enlace es de un organizador (addedByUid = dueño del token). Sus jugadores
+    // se anotan en cualquier partido donde ÉL puede anotar (guestLinkOwnerOk: lo creó,
+    // está en adders o adders tiene *), sin importar quién lo creó. La ficha tiene que ser
+    // suya (titular). Sin organizador (alta vieja), como antes: el creador tiene la ficha.
+    function guestLinkHoldsRoster(d) {
+      return d.addedByUid == ''
+          ? selfMatchForHolder(d.matchId, d.rosterId)
+          : rosterHolders(d.rosterId).hasAny([d.addedByUid]);
+    }
     function guestSignupShape(d) {
       // v237: la fila lleva la clave vigente (linkKey); sin la prueba aparte,
       // que no entraba en el tope de 1000 expresiones del alta a la espera.
@@ -792,7 +811,7 @@ service cloud.firestore {
           && guestRosterBase(d.rosterId) && linkListed(d)
           && d.name == rosterDoc(d.rosterId).get('name', '')
           && guestAddedBy(d)
-          && selfMatchForHolder(d.matchId, d.rosterId)
+          && guestLinkHoldsRoster(d)
           && matchData(d.matchId).get('playerVisible', true) != false
           && d.get('paid', false) != true
           && d.get('amount', null) == null
@@ -1059,7 +1078,9 @@ service cloud.firestore {
           && canReadListed(resource.data)
           && request.resource.data.reminderSentAt is number
           && request.resource.data.updatedAt is number;
-      allow update: if isActiveStaff() && validPlayerUpdate() && invitedByOk() && confirmationWriteOk()
+      allow update: if isActiveStaff()
+          && (!foreignPendingSignup() || request.resource.data.get('tentative', false) == true)
+          && validPlayerUpdate() && invitedByOk() && confirmationWriteOk()
           && phoneGuardMoved(playerId)
           && playerStampSame()
           && (playerNameSame() || isPlayerCreator())
@@ -1083,8 +1104,9 @@ service cloud.firestore {
             (resource.data.selfSignup == true && (resource.data.tentative == true || resource.data.waiting == true || resource.data.selfPending == true))
             || (resource.data.get('waiting', false) != true && resource.data.get('noPlay', false) != true && resource.data.get('tentative', false) != true)
           );
-      allow delete: if isAdmin()
-          || (isActiveStaff() && (!('adders' in resource.data) || (resource.data.adders is list && resource.data.adders.hasAny([request.auth.uid, '*']))));
+      allow delete: if !foreignPendingSignup()
+          && (isAdmin()
+          || (isActiveStaff() && (!('adders' in resource.data) || (resource.data.adders is list && resource.data.adders.hasAny([request.auth.uid, '*'])))));
     }
 
     // v233: guardia de teléfono por partido. Sin cuenta no se lee ni se lista.
@@ -2069,7 +2091,7 @@ service cloud.firestore {
           && d.detail is string && d.detail.size() <= 200
           && d.editors is list && d.editors.size() > 0 && d.editors.size() <= 31
           && (d.editors.hasAny(['*']) || d.editors.hasAny(rosterHolders(d.rosterId)))
-          && selfMatchForHolder(d.matchId, d.rosterId)
+          && (d.shareToken == '' ? selfMatchForHolder(d.matchId, d.rosterId) : rosterHolders(d.rosterId).hasAny([d.actorUid]))
           && matchData(d.matchId).get('playerVisible', true) != false;
     }
     match /log/{entryId} {
