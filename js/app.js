@@ -41,9 +41,9 @@ import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
-import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerMatchesTitle, playerLink } from './share.js';
+import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, guestLinkSignupState, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine } from './self-signup.js';
+import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v292';
+const APP_VERSION = 'f7c-v293';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6052,6 +6052,12 @@ function bindConfirmNotices(person) {
   };
 }
 
+// v293: la anotación pendiente del enlace de otro organizador la decide el dueño del enlace.
+function foreignPendingText(player) {
+  const first = organizerFirstName(player?.signedUpWithName || player?.addedBy || '');
+  return `Se anotó con el enlace de ${first || 'otro organizador'}: lo confirma o rechaza esa persona.`;
+}
+
 function playerPushHtml() {
   if (!playerPushAvailable()) return '';
   const hint = iosPushHint();
@@ -6149,9 +6155,11 @@ function organizerDropPhone(match) {
 
 function selfSignupFailureText(kind, error) {
   const code = String(error?.code || '');
-  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer') {
+  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer') {
     return String(error?.message || 'No se pudo guardar');
   }
+  // v293: las reglas negaron el alta (no se sabía de antemano). Texto claro, no el genérico.
+  if (code === 'permission-denied' && kind !== 'cancel') return SIGNUP_DENIED_TEXT;
   const verb = kind === 'wait'
     ? 'No se pudo anotar en la lista de espera'
     : (kind === 'cancel' ? 'No se pudo anular' : 'No se pudo anotar');
@@ -6178,7 +6186,7 @@ function bindSelfSignup(person) {
       app.selfSignupError = null;
     } catch (e) {
       const code = String(e?.code || '');
-      if (!['rate-limit', 'too-late', 'no-roster', 'already-in-match', 'suspended', 'match-full', 'guest-cannot-invite', 'no-organizer'].includes(code)) {
+      if (!['rate-limit', 'too-late', 'no-roster', 'already-in-match', 'suspended', 'match-full', 'guest-cannot-invite', 'no-organizer', 'match-not-open', 'roster-not-of-organizer'].includes(code)) {
         console.error(code || 'sin-codigo', e);
       }
       app.selfSignupError = { matchId: match.id, text: selfSignupFailureText(kind, e) };
@@ -9343,11 +9351,13 @@ function openPlayerMenu(m, p) {
       <button class="btn" id="pm-edit"${own || canAnnotate || canWritePlayer(p, actorWithRole()) ? '' : ' disabled'}>${ICON.edit}Editar</button>
       ${own ? '' : `<p class="hint edit-lock" id="edit-lock">${esc(EDIT_LOCK_TEXT)}</p>`}
       ${isGuest(p) ? '' : '<button class="btn" id="pm-friend">Agregar invitado</button>'}
-      ${!isWaiting(p) && !isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-wait">Bajar a lista de espera</button>' : ''}
+      ${!isWaiting(p) && !isNoPlay(p) && canAnnotate && !isForeignPendingSignup(p, actor().uid) ? '<button class="btn" id="pm-wait">Bajar a lista de espera</button>' : ''}
       ${!isWaiting(p) && !isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-no-play">No jugó pero pagó</button>' : ''}
       ${isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-back">Volver al partido</button>' : ''}
       ${canAnnotate && !isWaiting(p) && !isNoPlay(p) ? `<button class="btn" id="pm-falta">${ICON.cards}Sancionar</button>` : ''}
-      <button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>
+      ${isForeignPendingSignup(p, actor().uid)
+        ? `<p class="hint" id="foreign-pending-hint">${esc(foreignPendingText(p))}</p>`
+        : `<button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>`}
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
@@ -9393,7 +9403,8 @@ function openPlayerMenu(m, p) {
   if (noPlayBtn && match) noPlayBtn.onclick = () => markPaidNoPlay(match, p);
   const backBtn = $('#pm-back');
   if (backBtn && match) backBtn.onclick = () => restoreNoPlay(match, p);
-  if (match) $('#pm-del').onclick = () => (isNoPlay(p) ? removeNoPlayPlayer(match, p) : removeMatchPlayer(match, p));
+  const del = $('#pm-del');
+  if (match && del) del.onclick = () => (isNoPlay(p) ? removeNoPlayPlayer(match, p) : removeMatchPlayer(match, p));
 }
 
 const ask = $('#ask');

@@ -102,7 +102,7 @@ import { creditDocId, nextCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, selfDropEntry, selfDropPenalty, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
+import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
@@ -1149,9 +1149,11 @@ class LocalStore {
     const rosterId = String(person?.id || '').trim();
     const db = this._load();
     refuseSelfDuplicate(Object.entries(db.players || {}).filter(([, row]) => row.matchId === match.id).map(([pid, row]) => ({ id: pid, ...row })), { ...person, id: rosterId });
+    const org = linkStamp(organizer, person);
+    const denied = selfJoinDenial({ match, person, organizerUid: org?.uid });
+    if (denied) throw denied;
     this._chargeSignupRate(db, rosterId);
     this._save(db);
-    const org = linkStamp(organizer, person);
     const id = await this.addPlayer(match, {
       name: person?.name || '',
       rosterId,
@@ -5167,6 +5169,10 @@ export class FirebaseStore {
     const id = selfSignupPlayerId(match.id, rosterId);
     if (!id) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
     const org = await this._linkOrganizer(organizer);
+    // v293: si las reglas van a negar el alta (el organizador del enlace no anota en ese
+    // partido, o la ficha no es suya), se avisa antes y no se gasta un movimiento.
+    const denied = selfJoinDenial({ match, person, organizerUid: org.uid });
+    if (denied) throw denied;
     await this._chargeSignupRate(rosterId, id);
     const now = Date.now();
     const access = playerAccess(match);

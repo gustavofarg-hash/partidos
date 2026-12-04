@@ -134,21 +134,58 @@ export function visibleToPlayers(match) {
 }
 
 /**
- * Partido de este organizador en su enlace. Manda el uid, no el nombre:
- * en producción se muestra Gus y en la prueba Gustavo, y es la misma cuenta.
+ * v293: el organizador puede anotar jugadores en ese partido: lo creó él, está en
+ * quienes anotan (adders) o el partido anota a todos (adders con *). Es la misma
+ * condición de las reglas (guestLinkOwnerOk): quien no puede anotar no tiene el
+ * partido en su enlace, ni confirma nada ahí.
+ */
+export function organizerCanAddToMatch(match, uid) {
+  const owner = String(uid || '').trim();
+  if (!owner || !match) return false;
+  if (String(match.createdByUid || '').trim() === owner) return true;
+  const adders = Array.isArray(match.adders) ? match.adders.map((id) => String(id || '')) : [];
+  return adders.includes(owner) || adders.includes('*');
+}
+
+/**
+ * Partido que ve un jugador en el enlace de Autoservicio de este organizador.
+ * Manda el uid, no el nombre: en producción se muestra un apodo y en la prueba el nombre completo,
+ * y es la misma cuenta. v293: lo ve si el organizador puede anotar en el partido
+ * (lo creó, está en adders, o adders tiene *); quién lo creó no importa. Un partido
+ * compartido para ver (viewers *) pero que no deja anotar al organizador no entra.
  * «Solo yo» no lo esconde: eso solo saca a los otros organizadores.
  */
 export function guestMatchForOrganizer(match, { uid = '' } = {}) {
   if (!match || match.cancelled === true || !visibleToPlayers(match)) return false;
+  return organizerCanAddToMatch(match, uid);
+}
+
+/** v293: la ficha es de este organizador (titular). Sin titulares en el dato, no se descarta. */
+export function rosterBelongsToOrganizer(person, uid) {
   const owner = String(uid || '').trim();
-  if (!owner) return false;
-  const created = String(match.createdByUid || '').trim();
-  if (created === owner) return true;
-  // Los compartidos con todos (viewers *) entran en el enlace de cualquier organizador.
-  const viewers = Array.isArray(match.viewers) ? match.viewers.map((id) => String(id || '')) : [];
-  if (viewers.includes('*')) return true;
-  const adders = Array.isArray(match.adders) ? match.adders.map((id) => String(id || '')) : [];
-  return adders.includes(owner);
+  const holders = rosterHolderIds(person);
+  if (!owner || !holders.length) return true;
+  return holders.includes(owner);
+}
+
+export const MATCH_NOT_OPEN_TEXT = 'Este partido no está abierto para anotarte con este enlace. Avisale al organizador.';
+export const SIGNUP_DENIED_TEXT = 'No pudiste anotarte en este partido. Avisale al organizador.';
+export const ROSTER_NOT_OF_ORGANIZER_TEXT = 'Este enlace es de otro organizador. Pedile el tuyo a quien te agregó.';
+
+/**
+ * v293: antes de gastar un movimiento del contador, se ve si las reglas van a negar el alta.
+ * null si puede seguir; si no, el error con su texto y código.
+ */
+export function selfJoinDenial({ match, person, organizerUid = '' } = {}) {
+  const owner = String(organizerUid || '').trim();
+  if (!owner) return null;
+  if (!organizerCanAddToMatch(match, owner)) {
+    return Object.assign(new Error(MATCH_NOT_OPEN_TEXT), { code: 'match-not-open' });
+  }
+  if (!rosterBelongsToOrganizer(person, owner)) {
+    return Object.assign(new Error(ROSTER_NOT_OF_ORGANIZER_TEXT), { code: 'roster-not-of-organizer' });
+  }
+  return null;
 }
 
 /** Partido de este organizador: lo creó él, o está en quienes anotan (no el comodín *). */
@@ -405,7 +442,7 @@ export function selfSignupRows({ person, matches, players, now = Date.now(), org
   return (matches || [])
     .filter((match) => {
       if (!match || match.cancelled === true || !visibleToPlayers(match)) return false;
-      if (scoped) return guestMatchForOrganizer(match, { uid: owner, name: label });
+      if (scoped) return guestMatchForOrganizer(match, { uid: owner, name: label }) && rosterBelongsToOrganizer(person, owner);
       return matchOpenToRoster(match, person);
     })
     .filter((match) => {
@@ -443,6 +480,14 @@ export function canConfirmSpot(player, uid) {
   if (!isSelfPending(player)) return true;
   const link = linkOrganizerUid(player);
   return !link || link === String(uid || '');
+}
+
+/**
+ * v293: una anotación pendiente del enlace de OTRO organizador. Este organizador no la
+ * confirma, ni la rechaza, ni la baja a la espera: es del dueño del enlace.
+ */
+export function isForeignPendingSignup(player, uid) {
+  return isSelfPending(player) && !canConfirmSpot(player, uid);
 }
 
 /**
