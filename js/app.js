@@ -32,7 +32,7 @@ import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
-import { addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
+import { accessChangeBlock, addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
@@ -3811,10 +3811,18 @@ async function openBackup() {
   };
 }
 
+/** v293b: organizadores con jugadores en este partido (a mano o por su enlace; confirmados, pendientes o en espera). */
+function accessLockedOrganizers(m) {
+  if (!m?.id) return [];
+  return organizersWithPlayers({ match: m, players: app.players, staff: staffUsers(app.users) })
+    .filter((item) => canAdd(m, item.uid));
+}
+
 function accessEditor(m) {
   const me = actor();
   if (m && !canEditAccess(m, me.uid)) return '';
   const staff = staffUsers(app.users);
+  const locked = new Map(accessLockedOrganizers(m).map((item) => [item.uid, item]));
   const people = staff.some((user) => user.uid === me.uid) ? staff : [...staff, { uid: me.uid, name: me.name, role: app.role, active: true }];
   const viewers = new Set(Array.isArray(m?.viewers) && m.viewers.length && !m.viewers.includes('*') ? m.viewers : people.map((user) => user.uid));
   const adders = new Set(Array.isArray(m?.adders) && m.adders.length && !m.adders.includes('*') ? m.adders : people.map((user) => user.uid));
@@ -3827,11 +3835,13 @@ function accessEditor(m) {
       <label><input type="checkbox" data-view="${esc(user.uid)}" ${viewers.has(user.uid) || mine ? 'checked' : ''} ${mine ? 'disabled' : ''}> Ve</label>
       <label><input type="checkbox" data-add="${esc(user.uid)}" ${adders.has(user.uid) || mine ? 'checked' : ''} ${mine ? 'disabled' : ''}> Anota</label>
       <label class="limit">Límite <input data-limit="${esc(user.uid)}" inputmode="numeric" value="${limits.has(user.uid) ? esc(String(limits.get(user.uid))) : ''}" placeholder="—"></label>
+      ${locked.has(user.uid) ? `<p class="hint access-lock-note" data-lock-note="${esc(user.uid)}">Ya tiene ${locked.get(user.uid).count === 1 ? '1 jugador anotado' : `${locked.get(user.uid).count} jugadores anotados`} en este partido: no se le puede sacar el permiso.</p>` : ''}
     </div>`;
   }).join('');
   return `<fieldset class="access-box" id="match-access">
     <legend>Quién entra</legend>
     <label class="checkline"><input type="checkbox" id="match-solo" ${solo ? 'checked' : ''}> Solo yo: nadie más lo ve, tampoco el admin</label>
+    <p class="err" id="access-lock-msg" role="alert" hidden></p>
     <div id="match-access-fields" ${solo ? 'hidden' : ''}>
       <p class="hint">Marcar qué organizadores pueden ver el partido y anotar jugadores. 'Límite' es el máximo de jugadores (titulares + espera) que puede anotar ese organizador. Si se deja vacío no hay límite.</p>
       ${rows || '<p class="hint">Todavía no hay otras cuentas.</p>'}
@@ -3847,10 +3857,27 @@ function readAccessForm() {
   return buildAccess({ solo, viewerIds, adderIds, limits, staff: staffUsers(app.users), creator: actor() });
 }
 
-function bindAccessForm() {
+/** v293b: si lo que se armó en el formulario le saca el permiso a un organizador con jugadores. */
+function accessFormBlock(m) {
+  if (!m?.id || !$('#match-access')) return null;
+  return accessChangeBlock({ match: m, access: readAccessForm(), players: app.players, staff: staffUsers(app.users) });
+}
+
+function bindAccessForm(m) {
   const solo = $('#match-solo');
   const fields = $('#match-access-fields');
   if (!solo || !fields) return;
+  const notice = $('#access-lock-msg');
+  const guard = (e) => {
+    const target = e.target;
+    if (!target || target.type !== 'checkbox') return;
+    const block = accessFormBlock(m);
+    if (block) {
+      // Se deshace el cambio y se avisa por qué.
+      target.checked = !target.checked;
+      if (notice) { notice.textContent = block.text; notice.hidden = false; }
+    } else if (notice) { notice.hidden = true; }
+  };
   const sync = () => {
     fields.hidden = solo.checked;
     fields.querySelectorAll('input').forEach((el) => { el.disabled = solo.checked || el.dataset.view === actor().uid || el.dataset.add === actor().uid; });
@@ -3862,6 +3889,8 @@ function bindAccessForm() {
       if (limit) limit.disabled = solo.checked || !(add && add.checked);
     });
   };
+  solo.addEventListener('change', guard);
+  fields.addEventListener('change', guard);
   solo.addEventListener('change', sync);
   fields.addEventListener('change', sync);
   sync();
@@ -3972,7 +4001,7 @@ function openMatchForm(m) {
       <div class="field"><div class="err" id="mf-err"></div></div>
       <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">${m ? 'Guardar' : 'Crear'}</button></div>
     </form>`);
-  bindAccessForm();
+  bindAccessForm(m);
   const perSelect = $('#match-per-team');
   const paintSize = () => {
     const n = Number(perSelect.value);
@@ -4001,6 +4030,8 @@ function openMatchForm(m) {
     data.playerVisible = visibleBox ? visibleBox.checked === true : false;
     const dup = app.matches.find((x) => x.date === data.date && x.time === data.time && x.id !== m?.id);
     if (dup && !(await askConfirm('Ya hay un partido ese día a esa hora. ¿Agregarlo igual?'))) return;
+    const lockBlock = editingAccess ? accessFormBlock(m) : null;
+    if (lockBlock) { $('#mf-err').textContent = lockBlock.text; return; }
     if (editingAccess) data.access = readAccessForm();
     closeSheet();
     if (splitNear([{ date: data.date }]).later.length) rememberLater(true);

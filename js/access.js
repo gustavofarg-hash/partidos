@@ -167,6 +167,77 @@ export function accessPatch(access) {
   };
 }
 
+/**
+ * v293b: de qué organizador es un jugador. Manda el uid: quien lo anotó a mano
+ * (addedByUid) o el dueño del enlace por el que se anotó (addedByUid, y signedUpWith
+ * en el mismo valor). Un jugador viejo sin uid se atribuye por el nombre de quien lo anotó.
+ */
+export function playerOwnerUid(player, staff) {
+  const uid = String(player?.addedByUid || player?.signedUpWith || '').trim();
+  if (uid) return uid;
+  const name = String(player?.addedBy || '').trim();
+  if (!name) return '';
+  const hit = (staff || []).find((user) => user?.uid && sameOrganizer(user.name, name));
+  return hit ? String(hit.uid) : '';
+}
+
+/**
+ * v293b: organizadores (menos el creador) que tienen jugadores en el partido.
+ * Cuentan todos: confirmados, pendientes, en lista de espera y los que no jugaron.
+ * Devuelve [{ uid, name, count }].
+ */
+export function organizersWithPlayers({ match, players, staff } = {}) {
+  const creator = String(match?.createdByUid || '').trim();
+  const byUid = new Map();
+  for (const player of players || []) {
+    if (!player || player.matchId !== match?.id) continue;
+    const uid = playerOwnerUid(player, staff);
+    if (!uid || uid === creator) continue;
+    const row = byUid.get(uid) || { uid, name: '', count: 0 };
+    row.count += 1;
+    if (!row.name) {
+      const user = (staff || []).find((item) => item?.uid === uid);
+      row.name = String(user?.name || player.signedUpWithName || player.addedBy || '').trim();
+    }
+    byUid.set(uid, row);
+  }
+  return [...byUid.values()].map((row) => ({ ...row, name: row.name || 'otro organizador' }));
+}
+
+function joinNames(names) {
+  if (names.length <= 1) return names[0] || '';
+  return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+}
+
+export const ACCESS_LOCK_SOLO = 'No se puede marcar «Solo yo»';
+export const ACCESS_LOCK_UNCHECK = 'No se puede destildar';
+
+/** v293b: el aviso, con el nombre del organizador. */
+export function accessLockText(kind, organizers) {
+  const names = joinNames((organizers || []).map((item) => item.name));
+  const many = (organizers || []).length > 1;
+  const has = many ? 'ya tienen jugadores anotados' : 'ya tiene jugadores anotados';
+  if (kind === 'solo') return `${ACCESS_LOCK_SOLO}: ${names} ${has} en este partido.`;
+  return `${ACCESS_LOCK_UNCHECK} a ${names}: ${has} en este partido.`;
+}
+
+/**
+ * v293b: el creador le dio permiso de anotar a otro organizador (en adders, o con *).
+ * Si ese organizador ya tiene jugadores en el partido, el creador no puede sacárselo:
+ * ni destildarlo (Ve o Anota), ni sacar el * que se lo da, ni marcar «Solo yo».
+ * `access` es lo que arma buildAccess. Devuelve null si se puede, o
+ * { kind: 'solo' | 'uncheck', organizers, text }.
+ */
+export function accessChangeBlock({ match, access, players, staff } = {}) {
+  if (!match || !access) return null;
+  const next = { createdByUid: match.createdByUid, viewers: access.viewers, adders: access.adders };
+  const lost = organizersWithPlayers({ match, players, staff })
+    .filter((item) => canAdd(match, item.uid) && !canAdd(next, item.uid));
+  if (!lost.length) return null;
+  const kind = access.solo === true ? 'solo' : 'uncheck';
+  return { kind, organizers: lost, text: accessLockText(kind, lost) };
+}
+
 /** Lo que se copia al jugador y a la ficha para que la consulta de Firestore sea válida. */
 export function playerAccess(match) {
   const viewers = Array.isArray(match?.viewers) && match.viewers.length ? match.viewers : [EVERYONE];
