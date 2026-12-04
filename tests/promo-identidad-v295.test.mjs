@@ -98,20 +98,21 @@ test('Solo + Solo del MISMO organizador, o Solo + compartido: la promo sigue', (
   assert.equal(share(players[0], players, matches), 4500);
 });
 
-test('tres partidos (v295b): el compartido se junta con el Solo más temprano; el otro Solo queda suelto', () => {
-  const matches = [
+test('tres o más partidos (v295c): si hay un compartido, todos se juntan (también los dos Solo)', () => {
+  const three = [
     m('m17', '17:00', ANA, { viewers: [ANA], adders: [ANA] }),
     m('m18', '18:00', BRUNO, { viewers: [BRUNO], adders: [BRUNO] }),
     m('m19', '19:00', BRUNO),
-    m('m20', '20:00', ANA),
   ];
-  const players = ['m17', 'm18', 'm19', 'm20'].map((id) => hand(`p-${id}`, id));
-  // El Solo de Ana (17:00) es el más temprano: se junta con los dos compartidos (promo de 3: 12000 / 3).
-  assert.equal(share(players[0], players, matches), 4000);
-  assert.equal(share(players[2], players, matches), 4000);
-  assert.equal(share(players[3], players, matches), 4000);
-  // El Solo de Bruno queda a 5000, sin promo.
-  assert.equal(promoForPlayer({ player: players[1], players, matches, prices: PRICES }), null);
+  const p3 = ['m17', 'm18', 'm19'].map((id) => hand(`p-${id}`, id));
+  for (const row of p3) {
+    assert.equal(promoForPlayer({ player: row, players: p3, matches: three, prices: PRICES }).label, 'Promo 3 partidos por $12.000');
+    assert.equal(share(row, p3, three), 4000);
+  }
+  const four = three.concat([m('m20', '20:00', ANA)]);
+  const p4 = ['m17', 'm18', 'm19', 'm20'].map((id) => hand(`p-${id}`, id));
+  // Promo 3 + un partido: 12.000 + 5.000 = 17.000, 4.250 cada uno.
+  for (const row of p4) assert.equal(share(row, p4, four), 4250);
 });
 
 test('los casos sin promo de siempre siguen igual', () => {
@@ -187,8 +188,8 @@ test('código: confirmSelf copia la ficha solo si quien confirma anotó la fila;
   assert.match(rules, /\(playerPhoneMetaSame\(\) \|\| isPlayerCreator\(\) \|\| legacyPhoneMoveOk\(\)\)/);
 });
 
-test('versión f7c-v295b sin CACHE_REV', () => {
-  assert.match(sw, /const VERSION = 'f7c-v295b';/);
+test('versión f7c-v295c sin CACHE_REV', () => {
+  assert.match(sw, /const VERSION = 'f7c-v295c';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
-  assert.match(app, /const APP_VERSION = 'f7c-v295b';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v295c';/);
 });

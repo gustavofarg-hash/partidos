@@ -136,8 +136,9 @@ function soloOwner(match) {
  * Titulares (no espera) de la misma persona en partidos con la misma fecha, sin importar
  * qué organizador los creó ni cómo se anotó. Ordenados por hora. Un partido cancelado no
  * entra en la promo. Vacío si no hay con quién agrupar.
- * Única excepción: dos partidos «Solo yo» de organizadores distintos no se juntan. Un compartido
- * se junta con el «Solo» más temprano; el otro «Solo» queda a precio de partido.
+ * Única excepción: si ese día no hay ningún partido compartido, dos «Solo yo» de organizadores
+ * distintos no se juntan (cada organizador agrupa los suyos). Si hay al menos un compartido,
+ * todos los partidos del día forman un solo grupo, también los «Solo» de organizadores distintos.
  */
 export function sameDayTitulars({ player, players, matches, roster }) {
   const own = (matches || []).find((match) => match.id === player?.matchId);
@@ -145,14 +146,11 @@ export function sameDayTitulars({ player, players, matches, roster }) {
   const rows = personDayRows(player, players, matches, roster).filter((row) => row.match?.cancelled !== true);
   const owners = new Set(rows.map((row) => soloOwner(row.match)).filter(Boolean));
   if (owners.size < 2) return rows;
-  // Hay «Solo» de organizadores distintos. Los partidos compartidos se juntan con cualquiera
-  // de ellos, pero dos «Solo» de organizadores distintos nunca quedan en el mismo grupo: el
-  // grupo toma los «Solo» del organizador del «Solo» más temprano (rows ya viene por hora) y
-  // los «Solo» de los demás organizadores quedan sueltos, a precio de partido.
-  const anchor = soloOwner(rows.find((row) => soloOwner(row.match))?.match);
+  // Sin compartido: cada organizador agrupa solo sus «Solo»; el de otro organizador no entra.
+  if (rows.some((row) => !soloOwner(row.match))) return rows;
   const ownSolo = soloOwner(own);
-  if (ownSolo && ownSolo !== anchor) return rows.filter((row) => row.match.id === player.matchId);
-  return rows.filter((row) => !soloOwner(row.match) || soloOwner(row.match) === anchor);
+  if (!ownSolo) return rows;
+  return rows.filter((row) => soloOwner(row.match) === ownSolo);
 }
 
 /**
