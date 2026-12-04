@@ -129,7 +129,7 @@ export function autoCreditPassKey(uid) {
  * No entra la espera, un partido cancelado, uno ya jugado, ni el saldo de otro organizador.
  * organizerOf resuelve «Se anotó con» (uid, o el nombre de quien lo agregó si el dato viejo no tiene uid).
  */
-export function retroactiveCreditIds({ players, matches, prices, organizerUid, organizerOf, now } = {}) {
+export function retroactiveCreditIds({ players, matches, prices, roster, organizerUid, organizerOf, now } = {}) {
   const uid = String(organizerUid || '').trim();
   if (!uid) return [];
   const list = Array.isArray(matches) ? matches : [];
@@ -142,7 +142,7 @@ export function retroactiveCreditIds({ players, matches, prices, organizerUid, o
     if (!match || match.cancelled === true || matchAlreadyPlayed(match, now)) continue;
     const orgUid = String((organizerOf ? organizerOf(player) : player.signedUpWith) || '').trim();
     if (orgUid !== uid) continue;
-    const owed = amountOwed(player, { players, matches: list, prices });
+    const owed = amountOwed(player, { players, matches: list, prices, roster });
     if (!(owed > 0)) continue;
     rows.push({ id: String(player.id), date: String(match.date || ''), time: String(match.time || '') });
   }

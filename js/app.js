@@ -36,7 +36,7 @@ import { accessChangeBlock, addedCount, buildAccess, canAdd, canDelete, canEditA
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
-import { PRICES_DENIED_WRITE, allocateGuestPromo, normalizePrices, parsePriceInput, priceOfMatch, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, splitPaymentAcross } from './prices.js';
+import { PRICES_DENIED_WRITE, allocateGuestPromo, normalizePrices, parsePriceInput, priceOfMatch, playerPromoKey, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, splitPaymentAcross } from './prices.js';
 import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v294';
+const APP_VERSION = 'f7c-v295c';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -470,7 +470,7 @@ async function releaseAutoCreditExcess(playerId) {
   const matches = knownMatches();
   const match = matches.find((item) => item.id === player.matchId);
   if (!match || match.cancelled === true || matchAlreadyPlayed(match)) return 0;
-  const promo = promoForPlayer({ player, players: app.players, matches, prices: livePrices() });
+  const promo = promoForPlayer({ player, players: app.players, roster: app.roster, matches, prices: livePrices() });
   if (!promo) return 0;
   const prev = paymentParts(player);
   const excess = autoCreditExcess({ received: prev.received, fromCredit: prev.credit, auto: true, share: promo.share });
@@ -509,7 +509,7 @@ async function chargeAutoCredit(playerId, cap) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const match = knownMatches().find((item) => item.id === player.matchId);
   if (!match || match.cancelled === true || matchAlreadyPlayed(match)) return 0;
-  let owed = amountOwed(player, { players: app.players, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+  let owed = amountOwed(player, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
   if (cap != null) owed = Math.min(owed, roundMoney(cap));
   const org = creditOrganizerOf(player);
   const key = personKey(player, app.players);
@@ -551,7 +551,7 @@ async function applyAutoCredit(playerId) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const match = knownMatches().find((item) => item.id === player.matchId);
   if (!match || match.cancelled === true || matchAlreadyPlayed(match)) return 0;
-  const rows = sameDayTitulars({ player, players: app.players, matches: knownMatches() });
+  const rows = sameDayTitulars({ player, players: app.players, roster: app.roster, matches: knownMatches() });
   if (rows.length >= 2) {
     for (const row of rows) await releaseAutoCreditExcess(row.player.id);
   }
@@ -566,12 +566,12 @@ async function applyAutoCredit(playerId) {
  */
 async function retargetPromoAfterExit(person) {
   if (!person?.matchDate) return;
-  const key = personKey(person, app.players);
+  const key = playerPromoKey(person, app.players, app.roster);
   if (!key) return;
   const mates = [];
   for (const item of app.players) {
     if (item.waiting === true || isFreePlay(item)) continue;
-    if (personKey(item, app.players) !== key) continue;
+    if (playerPromoKey(item, app.players, app.roster) !== key) continue;
     const match = knownMatches().find((row) => row.id === item.matchId);
     if (!match || match.cancelled === true || match.date !== person.matchDate || matchAlreadyPlayed(match)) continue;
     mates.push({ item, match });
@@ -658,7 +658,7 @@ async function runRetroactiveAutoCredit() {
   let failed = false;
   try {
     const ids = retroactiveCreditIds({
-      players: app.players,
+      players: app.players, roster: app.roster,
       matches: knownMatches(),
       prices: livePrices(),
       organizerUid: uid,
@@ -986,7 +986,7 @@ function payMarkup(player, { hidePending = false } = {}) {
 }
 function promoOf(player) {
   if (!player || player.waiting === true) return null;
-  return promoForPlayer({ player, players: app.players, matches: app.matches, prices: app.prices });
+  return promoForPlayer({ player, players: app.players, roster: app.roster, matches: app.matches, prices: app.prices });
 }
 function myAwaiting() {
   const uid = actor().uid;
@@ -1124,7 +1124,7 @@ function olderDebts(player, skipIds) {
   const rows = [];
   for (const other of app.players) {
     if (!other || skip.has(other.id) || personKey(other, app.players) !== key) continue;
-    const owed = amountOwed(other, { players: app.players, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+    const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
     if (!(owed > 0)) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);
     if (!match) continue;
@@ -1677,7 +1677,7 @@ function pastRosterPending(match) {
 function oweBox(m) {
   const debt = organizerMatchDebt({
     match: m,
-    players: app.players,
+    players: app.players, roster: app.roster,
     matches: knownMatches(),
     prices: livePrices(),
     organizer: { uid: actor().uid, name: actor().name },
@@ -2265,7 +2265,7 @@ function renderHistory() {
     const matches = knownMatches();
     const organizer = { uid: actor().uid, name: actor().name };
     const prices = livePrices();
-    past = past.filter((match) => organizerMatchDebt({ match, players: app.players, matches, prices, organizer, ...rosterGate() }).total > 0);
+    past = past.filter((match) => organizerMatchDebt({ match, players: app.players, roster: app.roster, matches, prices, organizer, ...rosterGate() }).total > 0);
   }
   const venueNarrow = !venues.all;
   const filtering = active || venueNarrow || debtOn;
@@ -4240,7 +4240,7 @@ function openHistoryImportPreview(text, found) {
 function rosterPersonDebt(person) {
   return playerDebt({
     person,
-    players: app.players,
+    players: app.players, roster: app.roster,
     matches: knownMatches(),
     prices: livePrices(),
     organizer: actor(),
@@ -4729,6 +4729,7 @@ function profilePayLine(person) {
     money = playerMoneyAll({
       person,
       players: statsPlayerList(),
+      roster: app.roster,
       matches: statsMatchList(),
       prices: livePrices(),
       staff: staffUsers(app.users).map((user) => ({ uid: user.uid || user.id || '', name: user.name || '' })),
@@ -5462,7 +5463,7 @@ async function resolveAwaiting(playerId, ids, accept) {
   }
   const [plan] = planRows({
     rows: [{
-      due: amountOwed(player, { players: app.players, matches: knownMatches(), prices: livePrices(), ...rosterGate() }),
+      due: amountOwed(player, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }),
       signupName: player.signedUpWithName || player.addedBy || '',
       parts: mine.map((item) => ({ kind: item.kind, amount: item.amount, name: item.to, uid: item.toUid, confirmed: true })),
     }],
@@ -7707,7 +7708,7 @@ async function annulRecordedPayment(player, share) {
   const before = payBatchSnapshot(current);
   const input = paymentWithoutShare(current, share);
   const match = knownMatches().find((item) => item.id === current.matchId);
-  const promo = promoForPlayer({ player: current, players: app.players, matches: knownMatches(), prices: livePrices() });
+  const promo = promoForPlayer({ player: current, players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices() });
   const due = !match || match.cancelled === true || current.waiting === true || isFreePlay(current)
     ? 0
     : (promo ? Number(promo.share) : priceOfMatch(match, livePrices()));
@@ -7750,7 +7751,7 @@ function pendingTransferReminderRow(m, p, pending) {
   const phone = String(view?.phone || '').trim();
   const hidden = phoneHidden(view);
   const why = hidden ? PRIVATE_WA_TEXT : 'Sin número';
-  const owed = playerDebt({ person: p, players: app.players, matches: knownMatches(), prices: livePrices(), organizer: actor(), playedOnly: true, ...rosterGate() });
+  const owed = playerDebt({ person: p, players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), organizer: actor(), playedOnly: true, ...rosterGate() });
   const debtDates = (owed.rows || []).map((row) => row.date);
   const text = transferReminderText(
     givenName(p, app.roster),
@@ -8141,7 +8142,7 @@ function openPaymentForm(m, p, opts = {}) {
     const rows = [];
     for (const other of app.players) {
       if (!key || personKey(other, app.players) !== key || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
-      const owed = amountOwed(other, { players: app.players, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+      const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
       if (!(owed > 0)) continue;
       const match = knownMatches().find((item) => item.id === other.matchId);
       if (!match || match.cancelled === true) continue;
@@ -8195,6 +8196,7 @@ function openPaymentForm(m, p, opts = {}) {
     return allocateGuestPromo({
       people: guestPayees(),
       players: app.players,
+      roster: app.roster,
       matches: knownMatches(),
       prices: livePrices(),
       cash: cash.amount,
@@ -8724,7 +8726,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   try {
     debt = playerDebt({
       person: player ? debtSubject(player) : person,
-      players: app.players,
+      players: app.players, roster: app.roster,
       matches: knownMatches(),
       prices: livePrices(),
       key: debtKey || '',
@@ -8856,7 +8858,7 @@ function creditDebtsFor(player, person) {
   for (const other of app.players) {
     const key = personKey(other, app.players);
     if (!key || !keys.has(key) || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
-    const owed = amountOwed(other, { players: app.players, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+    const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
     if (!(owed > 0)) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);
     if (!match || match.cancelled === true) continue;
