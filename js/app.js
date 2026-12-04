@@ -8,7 +8,7 @@ import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingText, collectedLine, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -32,7 +32,7 @@ import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
-import { addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
+import { accessChangeBlock, addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
@@ -41,9 +41,9 @@ import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
-import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerMatchesTitle, playerLink } from './share.js';
+import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, guestLinkSignupState, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine } from './self-signup.js';
+import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v291';
+const APP_VERSION = 'f7c-v294';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1001,11 +1001,122 @@ function myAwaiting() {
   }
   return rows;
 }
-function confirmBanner() {
-  const rows = myAwaiting();
-  if (!rows.length) return '';
+// v292b: «Tenés N pagos para confirmar» vive en la zona de avisos de arriba (#confirm-top), en todas las pestañas.
+const confirmKey = (row) => `${row.player.id}|${row.id}`;
+function confirmKindLabel(item) {
+  return item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
+}
+function confirmRowHtml(row, picked) {
+  const text = `${suspendedName(row.player, row.player.name)} · ${esc(row.match ? fmtWhen(row.match) : '')} · ${confirmKindLabel(row)} ${esc(formatARS(row.amount))}`;
+  const attrs = `data-confirm-ok="${esc(row.id)}" data-player="${esc(row.player.id)}"`;
+  const attrsNo = `data-confirm-no="${esc(row.id)}" data-player="${esc(row.player.id)}"`;
+  return `<li class="slot confirm-row" data-open-pay="${esc(row.player.id)}">
+      <label class="checkline"><input type="checkbox" data-confirm-pick="${esc(row.id)}" data-player="${esc(row.player.id)}" aria-label="Elegir este pago"${picked ? ' checked' : ''}></label>
+      <span class="confirm-text ${suspendedClass(row.player).trim()}">${text}</span>
+      <div class="slot-actions"><button type="button" class="pay-mark" ${attrs} aria-label="Confirmar este pago">✅</button><button type="button" class="pay-mark" ${attrsNo} aria-label="Rechazar este pago">❌</button></div>
+    </li>`;
+}
+function confirmTopHtml(rows) {
   const n = rows.length;
-  return `<a class="remind-banner" id="confirm-banner" href="#/registro/pagos"><strong>Tenés ${n} ${n === 1 ? 'pago' : 'pagos'} para confirmar</strong></a>`;
+  const open = app.confirmOpen === true;
+  const picks = app.confirmPicks instanceof Set ? app.confirmPicks : new Set();
+  const all = rows.every((row) => picks.has(confirmKey(row)));
+  const head = `<button type="button" class="remind-banner pay-confirm-toggle" id="confirm-banner" aria-expanded="${open ? 'true' : 'false'}" aria-controls="confirm-queue"><strong>Tenés ${n} ${n === 1 ? 'pago' : 'pagos'} para confirmar</strong><span class="pay-confirm-arrow" aria-hidden="true">${open ? '▴' : '▾'}</span></button>`;
+  if (!open) return `<div class="pay-confirm-box">${head}</div>`;
+  return `<div class="pay-confirm-box">${head}
+    <div class="pay-confirm-body" id="confirm-queue">
+      <div class="pay-confirm-toolbar">
+        <label class="checkline"><input type="checkbox" id="confirm-all" aria-label="Seleccionar todos"${all ? ' checked' : ''}></label>
+        <button type="button" class="btn primary" id="confirm-many">Confirmar seleccionados</button>
+      </div>
+      <ul class="slots" id="confirm-list">${rows.map((row) => confirmRowHtml(row, picks.has(confirmKey(row)))).join('')}</ul>
+    </div>
+  </div>`;
+}
+function paintConfirmTop() {
+  const box = $('#confirm-top');
+  if (!box) return;
+  bindConfirmTop();
+  const rows = app.session?.user ? myAwaiting() : [];
+  if (!rows.length) {
+    app.confirmOpen = false;
+    app.confirmPicks = new Set();
+    if (!box.hidden) { box.hidden = true; box.innerHTML = ''; delete box.dataset.html; }
+    return;
+  }
+  const alive = new Set(rows.map(confirmKey));
+  app.confirmPicks = new Set([...(app.confirmPicks || [])].filter((key) => alive.has(key)));
+  const html = confirmTopHtml(rows);
+  box.hidden = false;
+  if (box.dataset.html !== html) {
+    box.dataset.html = html;
+    box.innerHTML = html;
+  }
+  const many = $('#confirm-many');
+  if (many) many.disabled = app.confirmPicks.size === 0;
+  const all = $('#confirm-all');
+  if (all) all.indeterminate = app.confirmPicks.size > 0 && app.confirmPicks.size < rows.length;
+}
+async function resolveConfirmRows(list, accept) {
+  try {
+    for (const [playerId, id] of list) await resolveAwaiting(playerId, [id], accept);
+  } catch (error) {
+    if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar. Probá de nuevo en un rato.');
+    else askNotice(error?.message || 'No se pudo guardar.');
+  }
+  for (const [playerId, id] of list) app.confirmPicks?.delete(`${playerId}|${id}`);
+  pendingRender = false;
+  render();
+  paintConfirmTop();
+}
+function openConfirmPay(playerId) {
+  const player = app.players.find((item) => item.id === playerId);
+  const match = player ? knownMatches().find((item) => item.id === player.matchId) : null;
+  if (!player || !match) { toast('No encontramos el partido de este pago.'); return; }
+  if (canAdd(match, actor().uid)) openPaymentForm(match, player);
+  else openAwaitingSheet(match, player);
+}
+function bindConfirmTop() {
+  const box = $('#confirm-top');
+  if (!box || box.dataset.bound === '1') return;
+  box.dataset.bound = '1';
+  box.addEventListener('click', (event) => {
+    const toggle = event.target.closest('.pay-confirm-toggle');
+    if (toggle) {
+      app.confirmOpen = app.confirmOpen !== true;
+      paintConfirmTop();
+      return;
+    }
+    const ok = event.target.closest('[data-confirm-ok]');
+    const no = event.target.closest('[data-confirm-no]');
+    if (ok) { void resolveConfirmRows([[ok.dataset.player, ok.dataset.confirmOk]], true); return; }
+    if (no) { void resolveConfirmRows([[no.dataset.player, no.dataset.confirmNo]], false); return; }
+    if (event.target.closest('#confirm-many')) {
+      const picks = [...box.querySelectorAll('[data-confirm-pick]:checked')].map((pick) => [pick.dataset.player, pick.dataset.confirmPick]);
+      if (!picks.length) { toast('Elegí al menos un pago.'); return; }
+      void resolveConfirmRows(picks, true);
+      return;
+    }
+    if (event.target.closest('input, label')) return;
+    const row = event.target.closest('[data-open-pay]');
+    if (row) openConfirmPay(row.dataset.openPay);
+  });
+  box.addEventListener('change', (event) => {
+    const all = event.target.closest('#confirm-all');
+    if (all) {
+      const rows = myAwaiting();
+      app.confirmPicks = new Set(all.checked ? rows.map(confirmKey) : []);
+      paintConfirmTop();
+      return;
+    }
+    const pick = event.target.closest('[data-confirm-pick]');
+    if (pick) {
+      const key = `${pick.dataset.player}|${pick.dataset.confirmPick}`;
+      if (!(app.confirmPicks instanceof Set)) app.confirmPicks = new Set();
+      if (pick.checked) app.confirmPicks.add(key); else app.confirmPicks.delete(key);
+      paintConfirmTop();
+    }
+  });
 }
 function olderDebts(player, skipIds) {
   const key = personKey(player, app.players);
@@ -1359,6 +1470,7 @@ function render() {
   else if (r.name === 'users') renderUsers();
   else renderHome(r.name === 'pending');
   paintActivity();
+  paintConfirmTop();
   armOrganizerPush();
   requestAnimationFrame(placeBars);
   if (app.revealPlayerId && !app.revealShown) settleRevealedPlayer();
@@ -1639,7 +1751,7 @@ function renderHome(focusPending = false) {
     ? 'Los que vienen después están en el botón de abajo.'
     : 'Agregá uno a mano o pegá un mensaje del grupo de WhatsApp.';
   if (!replaceView(`
-    ${confirmBanner()}${pendingSignupBlock()}${reminderBanners(next)}
+    ${pendingSignupBlock()}${reminderBanners(next)}
     <h2 class="section">Próximos 7 días</h2>
     ${next.length ? `<ul class="match-list" id="list-next">${next.map(matchCard).join('')}</ul>` : (!later.length && app.matchesReady === false ? loadingHtml('home-loading') : `
       <div class="empty" id="home-empty"><div class="big">⚽</div><p><b>No hay partidos en los próximos 7 días.</b></p>
@@ -2042,6 +2154,22 @@ function compensationBlock(date) {
   const mark = open ? '▾' : '▸';
   return `<li class="comp-slot"><button type="button" class="btn block" data-comp-toggle="${esc(date)}" aria-expanded="${open ? 'true' : 'false'}"><span class="comp-label">${mark} ${esc(compensationHeadLabel(date, saved.changed))}</span></button>${open ? `<div id="comp-detail">${compensationDetail(saved, calc)}</div>` : ''}</li>`;
 }
+/** v294: lo pendiente de confirmar no entra en el cálculo. Una nota por organizador que tiene que confirmar. */
+function compensationAwaitingHtml(calc) {
+  const groups = calc?.awaiting || [];
+  if (!groups.length) return '';
+  return groups.map((group) => {
+    const lines = group.items.map((item) => {
+      const match = knownMatches().find((row) => row.id === item.matchId);
+      const kind = item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
+      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')} · ${esc(kind)} ${esc(formatARS(item.amount))}</li>`;
+    }).join('');
+    return `<div class="comp-awaiting" data-comp-awaiting="${esc(group.uid)}"><p class="hint">Hay ${esc(formatARS(group.total))} pendientes de confirmar por ${esc(group.name)} (no incluidos)</p><ul class="pay-split-preview">${lines}</ul></div>`;
+  }).join('');
+}
+function missingHoldText(item) {
+  return item?.awaitingBy?.length ? ` · pendiente de confirmar por ${esc(item.awaitingBy.join(' y '))}` : '';
+}
 function compensationDetail(doc, calc) {
   const title = `<h3 class="comp-title" id="comp-title">${esc(compensationHeadLabel(doc.date, !!doc.changed))}</h3>`;
   const redo = doc.stale === true ? `<p><button type="button" class="btn" id="comp-redo" data-comp-make="${esc(doc.date)}">Recalcular</button></p>` : '';
@@ -2049,9 +2177,9 @@ function compensationDetail(doc, calc) {
   if (calc?.missing?.length) {
     const lines = calc.missing.map((item) => {
       const match = knownMatches().find((row) => row.id === item.matchId);
-      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')}</li>`;
+      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')}${missingHoldText(item)}</li>`;
     }).join('');
-    return `${title}${notice}<p class="hint">Falta indicar cómo pagan.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>`;
+    return `${title}${notice}<p class="hint">Falta indicar cómo pagan.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>${compensationAwaitingHtml(calc)}`;
   }
   const rows = (doc.rows || []).map((row) => `<li><b>${esc(row.name)}</b> cobró ${esc(formatARS(row.collected))} · le corresponden ${esc(formatARS(row.entitled))}</li>`).join('');
   const moves = (doc.transfers || []).map((transfer) => {
@@ -2062,16 +2190,16 @@ function compensationDetail(doc, calc) {
     return `<li class="comp-transfer"><span>${esc(label)}${done}${esc(note)}</span>${button}</li>`;
   }).join('');
   const empty = moves ? '' : '<p class="hint">Nadie le tiene que pasar plata a otro.</p>';
-  return `${title}${notice}<ul class="pay-split-preview" id="comp-rows">${rows}</ul>${moves ? `<ul class="comp-moves" id="comp-transfers">${moves}</ul>` : empty}`;
+  return `${title}${notice}<ul class="pay-split-preview" id="comp-rows">${rows}</ul>${moves ? `<ul class="comp-moves" id="comp-transfers">${moves}</ul>` : empty}${compensationAwaitingHtml(calc)}`;
 }
 async function runCompensation(date) {
   const { matches, players, staff, calc } = dayBundle(date);
   if (calc.missing.length) {
     const lines = calc.missing.map((item) => {
       const match = matches.find((row) => row.id === item.matchId);
-      return `<li>${playerNameHtml(players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : item.matchId)}</li>`;
+      return `<li>${playerNameHtml(players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : item.matchId)}${missingHoldText(item)}</li>`;
     }).join('');
-    openSheet(`<h3>Falta indicar cómo pagan</h3><p class="hint">Antes del cálculo, cada jugador tiene que tener efectivo, transferencia, crédito, transfiere después o juega gratis.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul><div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
+    openSheet(`<h3>Falta indicar cómo pagan</h3><p class="hint">Antes del cálculo, cada jugador tiene que tener efectivo, transferencia, crédito, transfiere después o juega gratis. Un pago pendiente de confirmar todavía no cuenta.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>${compensationAwaitingHtml(calc)}<div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
     return;
   }
   const saved = savedCompensation(date);
@@ -3699,10 +3827,18 @@ async function openBackup() {
   };
 }
 
+/** v293b: organizadores con jugadores en este partido (a mano o por su enlace; confirmados, pendientes o en espera). */
+function accessLockedOrganizers(m) {
+  if (!m?.id) return [];
+  return organizersWithPlayers({ match: m, players: app.players, staff: staffUsers(app.users) })
+    .filter((item) => canAdd(m, item.uid));
+}
+
 function accessEditor(m) {
   const me = actor();
   if (m && !canEditAccess(m, me.uid)) return '';
   const staff = staffUsers(app.users);
+  const locked = new Map(accessLockedOrganizers(m).map((item) => [item.uid, item]));
   const people = staff.some((user) => user.uid === me.uid) ? staff : [...staff, { uid: me.uid, name: me.name, role: app.role, active: true }];
   const viewers = new Set(Array.isArray(m?.viewers) && m.viewers.length && !m.viewers.includes('*') ? m.viewers : people.map((user) => user.uid));
   const adders = new Set(Array.isArray(m?.adders) && m.adders.length && !m.adders.includes('*') ? m.adders : people.map((user) => user.uid));
@@ -3715,11 +3851,13 @@ function accessEditor(m) {
       <label><input type="checkbox" data-view="${esc(user.uid)}" ${viewers.has(user.uid) || mine ? 'checked' : ''} ${mine ? 'disabled' : ''}> Ve</label>
       <label><input type="checkbox" data-add="${esc(user.uid)}" ${adders.has(user.uid) || mine ? 'checked' : ''} ${mine ? 'disabled' : ''}> Anota</label>
       <label class="limit">Límite <input data-limit="${esc(user.uid)}" inputmode="numeric" value="${limits.has(user.uid) ? esc(String(limits.get(user.uid))) : ''}" placeholder="—"></label>
+      ${locked.has(user.uid) ? `<p class="hint access-lock-note" data-lock-note="${esc(user.uid)}">Ya tiene ${locked.get(user.uid).count === 1 ? '1 jugador anotado' : `${locked.get(user.uid).count} jugadores anotados`} en este partido: no se le puede sacar el permiso.</p>` : ''}
     </div>`;
   }).join('');
   return `<fieldset class="access-box" id="match-access">
     <legend>Quién entra</legend>
     <label class="checkline"><input type="checkbox" id="match-solo" ${solo ? 'checked' : ''}> Solo yo: nadie más lo ve, tampoco el admin</label>
+    <p class="err" id="access-lock-msg" role="alert" hidden></p>
     <div id="match-access-fields" ${solo ? 'hidden' : ''}>
       <p class="hint">Marcar qué organizadores pueden ver el partido y anotar jugadores. 'Límite' es el máximo de jugadores (titulares + espera) que puede anotar ese organizador. Si se deja vacío no hay límite.</p>
       ${rows || '<p class="hint">Todavía no hay otras cuentas.</p>'}
@@ -3735,10 +3873,27 @@ function readAccessForm() {
   return buildAccess({ solo, viewerIds, adderIds, limits, staff: staffUsers(app.users), creator: actor() });
 }
 
-function bindAccessForm() {
+/** v293b: si lo que se armó en el formulario le saca el permiso a un organizador con jugadores. */
+function accessFormBlock(m) {
+  if (!m?.id || !$('#match-access')) return null;
+  return accessChangeBlock({ match: m, access: readAccessForm(), players: app.players, staff: staffUsers(app.users) });
+}
+
+function bindAccessForm(m) {
   const solo = $('#match-solo');
   const fields = $('#match-access-fields');
   if (!solo || !fields) return;
+  const notice = $('#access-lock-msg');
+  const guard = (e) => {
+    const target = e.target;
+    if (!target || target.type !== 'checkbox') return;
+    const block = accessFormBlock(m);
+    if (block) {
+      // Se deshace el cambio y se avisa por qué.
+      target.checked = !target.checked;
+      if (notice) { notice.textContent = block.text; notice.hidden = false; }
+    } else if (notice) { notice.hidden = true; }
+  };
   const sync = () => {
     fields.hidden = solo.checked;
     fields.querySelectorAll('input').forEach((el) => { el.disabled = solo.checked || el.dataset.view === actor().uid || el.dataset.add === actor().uid; });
@@ -3750,6 +3905,8 @@ function bindAccessForm() {
       if (limit) limit.disabled = solo.checked || !(add && add.checked);
     });
   };
+  solo.addEventListener('change', guard);
+  fields.addEventListener('change', guard);
   solo.addEventListener('change', sync);
   fields.addEventListener('change', sync);
   sync();
@@ -3860,7 +4017,7 @@ function openMatchForm(m) {
       <div class="field"><div class="err" id="mf-err"></div></div>
       <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">${m ? 'Guardar' : 'Crear'}</button></div>
     </form>`);
-  bindAccessForm();
+  bindAccessForm(m);
   const perSelect = $('#match-per-team');
   const paintSize = () => {
     const n = Number(perSelect.value);
@@ -3889,6 +4046,8 @@ function openMatchForm(m) {
     data.playerVisible = visibleBox ? visibleBox.checked === true : false;
     const dup = app.matches.find((x) => x.date === data.date && x.time === data.time && x.id !== m?.id);
     if (dup && !(await askConfirm('Ya hay un partido ese día a esa hora. ¿Agregarlo igual?'))) return;
+    const lockBlock = editingAccess ? accessFormBlock(m) : null;
+    if (lockBlock) { $('#mf-err').textContent = lockBlock.text; return; }
     if (editingAccess) data.access = readAccessForm();
     closeSheet();
     if (splitNear([{ date: data.date }]).later.length) rememberLater(true);
@@ -5358,22 +5517,6 @@ async function resolveAwaiting(playerId, ids, accept) {
   }
 }
 
-function confirmQueueHtml() {
-  const rows = myAwaiting();
-  if (!rows.length) return '';
-  const n = rows.length;
-  const kind = (item) => item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
-  return `<section id="confirm-queue">
-    <h2 class="section">Para confirmar</h2>
-    <p class="hint" id="confirm-count">Tenés ${n} ${n === 1 ? 'pago' : 'pagos'} para confirmar.</p>
-    <ul class="slots" id="confirm-list">${rows.map((row) => `<li class="slot confirm-row">
-      <label class="checkline"><input type="checkbox" data-confirm-pick="${esc(row.id)}" data-player="${esc(row.player.id)}"><span class="${suspendedClass(row.player).trim()}">${suspendedName(row.player, row.player.name)} · ${esc(row.match ? fmtWhen(row.match) : '')} · ${kind(row)} ${esc(formatARS(row.amount))}</span></label>
-      <div class="slot-actions"><button type="button" class="btn" data-confirm-ok="${esc(row.id)}" data-player="${esc(row.player.id)}">Confirmar</button><button type="button" class="btn" data-confirm-no="${esc(row.id)}" data-player="${esc(row.player.id)}">Rechazar</button></div>
-    </li>`).join('')}</ul>
-    <button type="button" class="btn primary" id="confirm-many">Confirmar seleccionados</button>
-  </section>`;
-}
-
 function renderRegistro(r) {
   const section = r.section === 'pagos' ? 'pagos' : 'partidos';
   if (!app.logRange) app.logRange = weekRange();
@@ -5404,7 +5547,6 @@ function renderRegistro(r) {
         <button type="submit" class="btn" id="log-apply">Ver</button>
       </form>
       <p class="hint" id="log-hint">Últimos 20 días, hasta hoy. Tocá Ver para usar otras fechas.</p>
-      ${confirmQueueHtml()}
       ${list}
     </div>`)) return;
   const form = $('#log-range');
@@ -5417,22 +5559,6 @@ function renderRegistro(r) {
     render();
   };
   form.onsubmit = (e) => { e.preventDefault(); apply(); };
-  const queue = $('#confirm-queue');
-  if (queue) queue.onclick = async (event) => {
-    const ok = event.target.closest('[data-confirm-ok]');
-    const no = event.target.closest('[data-confirm-no]');
-    const many = event.target.closest('#confirm-many');
-    const runOne = async (playerId, id, accept) => {
-      await resolveAwaiting(playerId, [id], accept);
-      render();
-    };
-    if (ok) return runOne(ok.dataset.player, ok.dataset.confirmOk, true);
-    if (no) return runOne(no.dataset.player, no.dataset.confirmNo, false);
-    if (!many) return;
-    const picks = [...queue.querySelectorAll('[data-confirm-pick]:checked')];
-    for (const pick of picks) await resolveAwaiting(pick.dataset.player, [pick.dataset.confirmPick], true);
-    render();
-  };
 }
 
 function renderUsers() {
@@ -5973,6 +6099,12 @@ function bindConfirmNotices(person) {
   };
 }
 
+// v293: la anotación pendiente del enlace de otro organizador la decide el dueño del enlace.
+function foreignPendingText(player) {
+  const first = organizerFirstName(player?.signedUpWithName || player?.addedBy || '');
+  return `Se anotó con el enlace de ${first || 'otro organizador'}: lo confirma o rechaza esa persona.`;
+}
+
 function playerPushHtml() {
   if (!playerPushAvailable()) return '';
   const hint = iosPushHint();
@@ -6070,9 +6202,11 @@ function organizerDropPhone(match) {
 
 function selfSignupFailureText(kind, error) {
   const code = String(error?.code || '');
-  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer') {
+  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer') {
     return String(error?.message || 'No se pudo guardar');
   }
+  // v293: las reglas negaron el alta (no se sabía de antemano). Texto claro, no el genérico.
+  if (code === 'permission-denied' && kind !== 'cancel') return SIGNUP_DENIED_TEXT;
   const verb = kind === 'wait'
     ? 'No se pudo anotar en la lista de espera'
     : (kind === 'cancel' ? 'No se pudo anular' : 'No se pudo anotar');
@@ -6099,7 +6233,7 @@ function bindSelfSignup(person) {
       app.selfSignupError = null;
     } catch (e) {
       const code = String(e?.code || '');
-      if (!['rate-limit', 'too-late', 'no-roster', 'already-in-match', 'suspended', 'match-full', 'guest-cannot-invite', 'no-organizer'].includes(code)) {
+      if (!['rate-limit', 'too-late', 'no-roster', 'already-in-match', 'suspended', 'match-full', 'guest-cannot-invite', 'no-organizer', 'match-not-open', 'roster-not-of-organizer'].includes(code)) {
         console.error(code || 'sin-codigo', e);
       }
       app.selfSignupError = { matchId: match.id, text: selfSignupFailureText(kind, e) };
@@ -7272,6 +7406,128 @@ function canAnnulPayment(player, share) {
 
 const PAY_X_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
+// v292: los pendientes de confirmar van arriba de la hoja de pago. La ❌ de cancelar es solo de quien los cargó.
+// v292b: quien tiene que confirmar el pago (toUid) ve ✅ y ❌ en esa misma fila, y no la ❌ de cancelar.
+/** v294: aviso (no frena nada) si otro organizador ya cargó un pendiente de confirmar para este jugador. */
+function awaitingWarningHtml(player) {
+  const text = awaitingWarningText(foreignAwaitingAuthors(player, actor().uid, staffUsers(app.users)));
+  return text ? `<p class="hint pay-warn" id="pay-awaiting-warn" role="status">⚠️ ${esc(text)}</p>` : '';
+}
+
+function awaitingSheetList(player) {
+  const items = awaitingItems(player);
+  if (!items.length) return '';
+  const uid = actor().uid;
+  return `<ul class="pay-recorded" id="pay-awaiting-list">${items.map((item) => {
+    const label = awaitingItemText(item);
+    let actions = '';
+    if (uid && item.toUid === uid) {
+      actions = `<button type="button" class="pay-mark" data-sheet-confirm="ok" data-item="${esc(item.id)}" aria-label="Confirmar este pago">✅</button><button type="button" class="pay-mark" data-sheet-confirm="no" data-item="${esc(item.id)}" aria-label="Rechazar este pago">❌</button>`;
+    } else if (canCancelAwaiting(item, uid)) {
+      actions = `<button type="button" class="pay-x" data-cancel-awaiting="${esc(item.id)}" aria-label="Cancelar ${esc(label)}">${PAY_X_SVG}</button>`;
+    }
+    return `<li class="pay-pending-row"><span>${esc(label)}</span>${actions}</li>`;
+  }).join('')}</ul>`;
+}
+
+function bindAwaitingCancel(root, player, m, opts) {
+  if (!root) return;
+  root.querySelectorAll('[data-cancel-awaiting]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelAwaiting(player.id, btn.dataset.cancelAwaiting);
+    };
+  });
+  root.querySelectorAll('[data-sheet-confirm]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void resolveAwaitingInSheet(m, player.id, btn.dataset.item, btn.dataset.sheetConfirm === 'ok', opts);
+    };
+  });
+}
+
+/** ✅ o ❌ del receptor desde la hoja de pago: la misma lógica que en el aviso de arriba. */
+async function resolveAwaitingInSheet(m, playerId, itemId, accept, opts = {}) {
+  try {
+    await resolveAwaiting(playerId, [itemId], accept);
+  } catch (error) {
+    if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar. Probá de nuevo en un rato.');
+    else askNotice(error?.message || 'No se pudo guardar.');
+    return;
+  }
+  toast(accept ? 'Pago confirmado' : 'Pago rechazado');
+  app.confirmPicks?.delete(`${playerId}|${itemId}`);
+  pendingRender = false;
+  render();
+  paintConfirmTop();
+  const fresh = app.players.find((row) => row.id === playerId);
+  const matchNow = knownMatches().find((row) => row.id === (fresh?.matchId || m?.id)) || m;
+  if (!fresh || !matchNow) { closeSheet(); return; }
+  if (canAdd(matchNow, actor().uid)) openPaymentForm(matchNow, fresh, opts);
+  else if (awaitingItems(fresh).some((row) => row.toUid === actor().uid)) openAwaitingSheet(matchNow, fresh);
+  else closeSheet();
+}
+
+/** Para quien confirma un pago pero no puede anotar en ese partido: solo ve y resuelve los pendientes. */
+function openAwaitingSheet(m, p) {
+  if (!p || !m) return;
+  app.refreshPaySheet = null;
+  openSheet(`
+    <div id="await-sheet">
+      <h3>Pago</h3>
+      <div class="pay-who">
+        <p class="pay-when">${esc(fmtWhen(m))}</p>
+        <p class="pay-name${suspendedClass(p)}">${suspendedName(p, p.name)}</p>
+      </div>
+      <div id="pay-status">${awaitingSheetList(p)}</div>
+      <p class="hint">No podés anotar pagos en este partido: acá solo confirmás o rechazás lo pendiente.</p>
+      <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>
+    </div>`);
+  bindAwaitingCancel($('#pay-awaiting-list'), p, m, {});
+}
+
+/** Saca solo el pendiente. No toca ningún pago que el otro organizador haya cargado. */
+async function cancelAwaiting(playerId, itemId) {
+  const fresh = app.players.find((item) => item.id === playerId);
+  const item = awaitingItems(fresh).find((row) => row.id === itemId);
+  if (!item) {
+    askNotice('Este pago ya no está pendiente.');
+    if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+    return;
+  }
+  if (!canCancelAwaiting(item, actor().uid)) return;
+  const ok = await askConfirm(`¿Cancelar este pago pendiente de confirmar? ${awaitingItemText(item).replace('Pendiente de confirmar: ', '')}. No se toca ningún pago que ya haya cargado ${item.to}.`, { danger: true, okText: 'Cancelar pendiente' });
+  if (!ok) return;
+  const current = app.players.find((row) => row.id === playerId) || fresh;
+  if (!awaitingItems(current).some((row) => row.id === itemId)) {
+    askNotice('Este pago ya no está pendiente.');
+    if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+    return;
+  }
+  try {
+    await app.store.updatePlayer(playerId, { awaiting: awaitingWithout(current, itemId) });
+  } catch (error) {
+    if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo cancelar el pendiente. Probá de nuevo en un rato.');
+    else askNotice(error?.message || 'No se pudo cancelar el pendiente.');
+    return;
+  }
+  try {
+    await app.store.logPlayerPago(playerId, {
+      type: 'Anulado',
+      method: item.kind === 'transfer' ? 'transferencia' : item.kind === 'credit' ? 'credito' : 'efectivo',
+      amount: item.amount,
+      paidTo: item.to,
+      detail: 'Pendiente de confirmar',
+    });
+  } catch (error) { console.error(error); }
+  toast('Pendiente cancelado');
+  if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+  pendingRender = false;
+  render();
+}
+
 function recordedPaymentList(player, listId) {
   const rows = paymentShares(player);
   if (!rows.length) return '';
@@ -7615,9 +7871,12 @@ function openPaymentForm(m, p, opts = {}) {
     const slot = $('#pay-status');
     if (!slot || !player) return;
     const stored = app.players.find((item) => item.id === player.id);
-    const fresh = stored && (Number(stored.paidUpdatedAt) || 0) > (Number(player.paidUpdatedAt) || 0) ? stored : player;
+    const base = stored && (Number(stored.paidUpdatedAt) || 0) > (Number(player.paidUpdatedAt) || 0) ? stored : player;
+    // Los pendientes de confirmar se leen siempre de lo guardado: cancelar uno no cambia paidUpdatedAt.
+    const fresh = stored ? { ...base, awaiting: stored.awaiting ?? null } : base;
     const pending = paymentParts(fresh).pending;
-    slot.innerHTML = `${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
+    slot.innerHTML = `${awaitingWarningHtml(fresh)}${awaitingSheetList(fresh)}${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
+    bindAwaitingCancel($('#pay-awaiting-list'), fresh, m, opts);
     bindAnnulList($('#pay-recorded'), fresh);
     slot.querySelectorAll('[data-annul-pending]').forEach((btn) => {
       btn.onclick = (event) => {
@@ -8249,6 +8508,7 @@ function openPaymentForm(m, p, opts = {}) {
       const awaiting = (row.pending || []).map((item) => ({
         id: Math.random().toString(36).slice(2, 10),
         kind: item.kind, amount: item.amount, to: item.name, toUid: item.uid, at: Date.now(),
+        ...(actor().uid ? { byUid: actor().uid } : {}),
       }));
       const money = cashSum + transferSum + creditSum + (row.pendingTransfer || 0);
       if (money > 0) {
@@ -9144,11 +9404,13 @@ function openPlayerMenu(m, p) {
       <button class="btn" id="pm-edit"${own || canAnnotate || canWritePlayer(p, actorWithRole()) ? '' : ' disabled'}>${ICON.edit}Editar</button>
       ${own ? '' : `<p class="hint edit-lock" id="edit-lock">${esc(EDIT_LOCK_TEXT)}</p>`}
       ${isGuest(p) ? '' : '<button class="btn" id="pm-friend">Agregar invitado</button>'}
-      ${!isWaiting(p) && !isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-wait">Bajar a lista de espera</button>' : ''}
+      ${!isWaiting(p) && !isNoPlay(p) && canAnnotate && !isForeignPendingSignup(p, actor().uid) ? '<button class="btn" id="pm-wait">Bajar a lista de espera</button>' : ''}
       ${!isWaiting(p) && !isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-no-play">No jugó pero pagó</button>' : ''}
       ${isNoPlay(p) && canAnnotate ? '<button class="btn" id="pm-back">Volver al partido</button>' : ''}
       ${canAnnotate && !isWaiting(p) && !isNoPlay(p) ? `<button class="btn" id="pm-falta">${ICON.cards}Sancionar</button>` : ''}
-      <button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>
+      ${isForeignPendingSignup(p, actor().uid)
+        ? `<p class="hint" id="foreign-pending-hint">${esc(foreignPendingText(p))}</p>`
+        : `<button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>`}
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
@@ -9194,7 +9456,8 @@ function openPlayerMenu(m, p) {
   if (noPlayBtn && match) noPlayBtn.onclick = () => markPaidNoPlay(match, p);
   const backBtn = $('#pm-back');
   if (backBtn && match) backBtn.onclick = () => restoreNoPlay(match, p);
-  if (match) $('#pm-del').onclick = () => (isNoPlay(p) ? removeNoPlayPlayer(match, p) : removeMatchPlayer(match, p));
+  const del = $('#pm-del');
+  if (match && del) del.onclick = () => (isNoPlay(p) ? removeNoPlayPlayer(match, p) : removeMatchPlayer(match, p));
 }
 
 const ask = $('#ask');

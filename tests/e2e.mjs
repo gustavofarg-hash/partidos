@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v291');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v294');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -4888,8 +4888,10 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.evaluate(() => { location.hash = '#/'; });
   await page.waitForSelector('#confirm-banner');
   check('Martín ve el aviso al entrar', (await page.locator('#confirm-banner').innerText()).includes('para confirmar'));
+  check('El aviso es un botón con la flechita ▾ y no un link a Registro', (await page.locator('#confirm-banner').innerText()).includes('▾') && (await page.locator('a#confirm-banner').count()) === 0);
   await page.click('#confirm-banner');
   await page.waitForSelector('#confirm-list');
+  check('Desplegado la flechita apunta ▴', (await page.locator('#confirm-banner').innerText()).includes('▴'));
   check('La lista deja confirmar varios pagos', await page.locator('#confirm-list li').count() === 2 && await page.locator('#confirm-many').count() === 1);
   await page.locator('#confirm-list li', { hasText: 'Confirma Ok' }).locator('[data-confirm-ok]').click();
   await page.waitForFunction(() => {
@@ -4902,6 +4904,8 @@ async function assertGuestPromo(fix, visibleName, count) {
     const row = Object.values(JSON.parse(localStorage.getItem('f7c-demo-db')).players).find((item) => item.name === 'Confirma Martin');
     return row && !row.awaiting;
   });
+  await page.evaluate(() => { location.hash = '#/registro/pagos'; });
+  await page.waitForSelector('#log-list');
   check('Rechazar borra el pago y lo anota en Pagos', (await page.locator('#log-list').innerText()).includes('pago rechazado'));
   await page.click('#btn-settings');
   await page.click('#set-logout');
@@ -4980,7 +4984,7 @@ async function assertGuestPromo(fix, visibleName, count) {
     const me = app.session.user;
     await app.store.setPayment(ana, {
       paid: true, split: true, freePlay: false,
-      cash: 5000, transfer: 0, pendingTransfer: 0, fromCredit: 0, cashTo: 'Gustavo',
+      cash: 5000, transfer: 0, pendingTransfer: 0, fromCredit: 0, cashTo: 'Martín',
       awaiting: [{ id: 'await81', kind: 'transfer', amount: 5000, to: 'Martín', toUid: martinUid, at: Date.now() }],
     }, me.name);
     await app.store.setPayment(beto, {
@@ -5005,7 +5009,7 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.click('#btn-comp');
   await page.waitForSelector('#comp-transfers');
   const detail = await page.locator('#comp-detail').innerText();
-  check('Lo pendiente de confirmar cuenta como cobrado por ese organizador', detail.includes('Martín le pasa $5.000 a Gustavo') && detail.includes('$10.000'));
+  check('v294: lo pendiente de confirmar NO cuenta (Martín cobró $10.000, no $15.000) y se lista aparte', detail.includes('Martín le pasa $5.000 a Gustavo') && detail.includes('Martín cobró $10.000') && !detail.includes('$15.000') && detail.includes('Hay $5.000 pendientes de confirmar por Martín (no incluidos)') && detail.includes('Ana Compensa'));
   check('El detalle se titula con el día', (await page.locator('#comp-title').innerText()) === 'Compensación del día LUNES 23/11/2026');
   await shot('v81-calculo-partido', '#comp-detail', 'bottom');
   await page.click('[data-comp-done]');
@@ -5048,6 +5052,8 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.click('#login-form button[type=submit]');
   await page.waitForFunction(() => window.__app?.who === 'Martín');
   await page.evaluate(() => { location.hash = '#/registro/pagos'; });
+  await page.waitForSelector('#confirm-banner');
+  if (await page.locator('#confirm-list').count() === 0) await page.click('#confirm-banner');
   await page.waitForSelector('#confirm-list');
   await page.locator('#confirm-list li', { hasText: 'Ana Compensa' }).locator('[data-confirm-no]').click();
   await page.waitForFunction(() => {

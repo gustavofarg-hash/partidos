@@ -868,8 +868,10 @@ export function cleanAwaiting(list) {
     const to = String(item?.to || '').trim().slice(0, 40);
     const toUid = String(item?.toUid || '').trim().slice(0, 128);
     const id = String(item?.id || '').trim().slice(0, 40);
+    // v292: quién lo cargó (solo él puede cancelarlo). Los pendientes viejos no lo traen.
+    const byUid = String(item?.byUid || '').trim().slice(0, 128);
     if (!kind || !(amount > 0) || !to || !toUid || !id) continue;
-    out.push({ id, kind, amount, to, toUid, at: Number(item.at) || Date.now() });
+    out.push({ id, kind, amount, to, toUid, at: Number(item.at) || Date.now(), ...(byUid ? { byUid } : {}) });
     if (out.length >= 8) break;
   }
   return out.length ? out : null;
@@ -879,13 +881,60 @@ export function awaitingItems(player) {
   return Array.isArray(player?.awaiting) ? player.awaiting.filter((item) => item && item.amount > 0 && item.to) : [];
 }
 
+export function awaitingItemText(item) {
+  const kind = item?.kind === 'transfer' ? 'Transferencia' : item?.kind === 'credit' ? 'Crédito' : 'Efectivo';
+  return `Pendiente de confirmar: ${kind} ${formatARS(item?.amount)} · ${item?.to}`;
+}
+
 export function awaitingText(player) {
   const items = awaitingItems(player);
   if (!items.length) return '';
-  return items.map((item) => {
-    const kind = item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
-    return `Pendiente de confirmar: ${kind} ${formatARS(item.amount)} · ${item.to}`;
-  }).join(' · ');
+  return items.map(awaitingItemText).join(' · ');
+}
+
+/**
+ * v292: ¿puede este organizador cancelar el pendiente? Solo quien lo cargó.
+ * Quien tiene que confirmarlo (toUid) no. Un pendiente viejo, sin byUid, no
+ * dice quién lo cargó: lo puede cancelar cualquier organizador que no sea el
+ * destinatario (las reglas ya exigen que pueda anotar en ese partido).
+ */
+export function canCancelAwaiting(item, uid) {
+  const me = String(uid || '').trim();
+  if (!item || !me) return false;
+  if (String(item.toUid || '') === me) return false;
+  if (item.byUid) return String(item.byUid) === me;
+  return true;
+}
+
+/**
+ * v294: nombres de los OTROS organizadores que ya cargaron un pendiente de confirmar para este jugador.
+ * Al cargar un pago hay que avisarlo (solo aviso: no frena el guardado). Manda `byUid`; un pendiente
+ * viejo sin `byUid` solo se atribuye a otro si el que mira es el destinatario (no pudo cargarlo él).
+ */
+export function foreignAwaitingAuthors(player, uid, staff) {
+  const me = String(uid || '').trim();
+  const names = [];
+  for (const item of awaitingItems(player)) {
+    const by = String(item.byUid || '').trim();
+    if (by ? by === me : String(item.toUid || '') !== me) continue;
+    const user = by ? (staff || []).find((row) => row?.uid === by) : null;
+    const name = String(user?.name || '').trim() || 'Otro organizador';
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+export function awaitingWarningText(names) {
+  const list = (names || []).filter(Boolean);
+  if (!list.length) return '';
+  const who = list.length > 1 ? `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}` : list[0];
+  return `${who} ya ${list.length > 1 ? 'cargaron' : 'cargó'} un pago pendiente de confirmar para este jugador.`;
+}
+
+/** El pendiente sin ese id; null si no queda ninguno. No toca ningún otro campo del pago. */
+export function awaitingWithout(player, itemId) {
+  const rest = awaitingItems(player).filter((item) => item.id !== itemId);
+  return rest.length ? rest : null;
 }
 
 function legacyPaymentRecord(input, who, now) {

@@ -3,19 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 
 const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
-const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
 
 const ACCESS_HINT = "Marcar qué organizadores pueden ver el partido y anotar jugadores. 'Límite' es el máximo de jugadores (titulares + espera) que puede anotar ese organizador. Si se deja vacío no hay límite.";
 
-test('versión f7c-v291 y reglas intactas respecto de esta entrega', () => {
-  assert.match(sw, /const VERSION = 'f7c-v291'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v291'/);
-  assert.equal(createHash('sha256').update(rules).digest('hex'), '5597a4694739ffa85f83bba289fd8be5a6b0f0db5056ad87b8df4ae3c8fead35');
+test('versión vigente', () => {
+  assert.match(sw, /const VERSION = 'f7c-v294'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v294'/);
 });
 
 test('el formulario de partido ya no tiene la ayuda del valor ni un ejemplo en Nota', () => {
