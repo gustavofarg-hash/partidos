@@ -4055,7 +4055,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v293');
+  assert.equal(version, 'f7c-v294');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
@@ -4682,7 +4682,7 @@ test('lo que sobra del partido queda en quien lo cobró y primero se cubre al de
   assert.equal(other.projected.credits[0].amount, 3000);
 });
 
-test('la compensación reparte el día y cuenta lo pendiente de confirmar', () => {
+test('la compensación reparte el día y NO cuenta lo pendiente de confirmar (v294; antes sí, v81)', () => {
   const staff = [{ uid: 'gus', name: 'Gustavo', active: true }, { uid: 'mar', name: 'Martín', active: true }];
   const match = { id: 'm', date: '2026-10-18', adders: ['*'], splitMode: 'signed', price: 5000 };
   const players = [
@@ -4719,10 +4719,14 @@ test('la compensación reparte el día y cuenta lo pendiente de confirmar', () =
     id: 'w', matchId: 'm', name: 'W', waiting: false, signedUpWithName: 'Gustavo',
     awaiting: [{ id: '1', kind: 'transfer', amount: 8000, to: 'Martín', toUid: 'mar' }],
   }], staff);
-  assert.equal(waitingPay.missing.length, 0);
-  assert.equal(waitingPay.rows.find((row) => row.uid === 'mar').collected, 8000);
-  assert.equal(waitingPay.rows.find((row) => row.uid === 'gus').entitled, 8000);
-  assert.equal(waitingPay.transfers[0].amount, 8000);
+  // v294: quien tiene solo un pendiente de confirmar «falta cargar el pago» y frena el cálculo.
+  assert.equal(waitingPay.missing.length, 1);
+  assert.deepEqual(waitingPay.missing[0].awaitingBy, ['Martín']);
+  assert.equal(waitingPay.transfers.length, 0);
+  assert.equal(waitingPay.rows.length, 0, 'el pendiente no suma como cobrado ni como a favor');
+  assert.equal(waitingPay.awaiting.length, 1);
+  assert.equal(waitingPay.awaiting[0].name, 'Martín');
+  assert.equal(waitingPay.awaiting[0].total, 8000);
   const freeDay = dayCompensation([match], [{ id: 'f', matchId: 'm', name: 'F', waiting: false, freePlay: true, signedUpWithName: 'Gustavo' }], staff);
   assert.equal(freeDay.missing.length, 0);
   assert.equal(freeDay.rows.length, 0);

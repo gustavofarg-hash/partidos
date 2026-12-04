@@ -8,7 +8,7 @@ import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v293';
+const APP_VERSION = 'f7c-v294';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2154,6 +2154,22 @@ function compensationBlock(date) {
   const mark = open ? '▾' : '▸';
   return `<li class="comp-slot"><button type="button" class="btn block" data-comp-toggle="${esc(date)}" aria-expanded="${open ? 'true' : 'false'}"><span class="comp-label">${mark} ${esc(compensationHeadLabel(date, saved.changed))}</span></button>${open ? `<div id="comp-detail">${compensationDetail(saved, calc)}</div>` : ''}</li>`;
 }
+/** v294: lo pendiente de confirmar no entra en el cálculo. Una nota por organizador que tiene que confirmar. */
+function compensationAwaitingHtml(calc) {
+  const groups = calc?.awaiting || [];
+  if (!groups.length) return '';
+  return groups.map((group) => {
+    const lines = group.items.map((item) => {
+      const match = knownMatches().find((row) => row.id === item.matchId);
+      const kind = item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
+      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')} · ${esc(kind)} ${esc(formatARS(item.amount))}</li>`;
+    }).join('');
+    return `<div class="comp-awaiting" data-comp-awaiting="${esc(group.uid)}"><p class="hint">Hay ${esc(formatARS(group.total))} pendientes de confirmar por ${esc(group.name)} (no incluidos)</p><ul class="pay-split-preview">${lines}</ul></div>`;
+  }).join('');
+}
+function missingHoldText(item) {
+  return item?.awaitingBy?.length ? ` · pendiente de confirmar por ${esc(item.awaitingBy.join(' y '))}` : '';
+}
 function compensationDetail(doc, calc) {
   const title = `<h3 class="comp-title" id="comp-title">${esc(compensationHeadLabel(doc.date, !!doc.changed))}</h3>`;
   const redo = doc.stale === true ? `<p><button type="button" class="btn" id="comp-redo" data-comp-make="${esc(doc.date)}">Recalcular</button></p>` : '';
@@ -2161,9 +2177,9 @@ function compensationDetail(doc, calc) {
   if (calc?.missing?.length) {
     const lines = calc.missing.map((item) => {
       const match = knownMatches().find((row) => row.id === item.matchId);
-      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')}</li>`;
+      return `<li>${playerNameHtml(app.players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : '')}${missingHoldText(item)}</li>`;
     }).join('');
-    return `${title}${notice}<p class="hint">Falta indicar cómo pagan.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>`;
+    return `${title}${notice}<p class="hint">Falta indicar cómo pagan.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>${compensationAwaitingHtml(calc)}`;
   }
   const rows = (doc.rows || []).map((row) => `<li><b>${esc(row.name)}</b> cobró ${esc(formatARS(row.collected))} · le corresponden ${esc(formatARS(row.entitled))}</li>`).join('');
   const moves = (doc.transfers || []).map((transfer) => {
@@ -2174,16 +2190,16 @@ function compensationDetail(doc, calc) {
     return `<li class="comp-transfer"><span>${esc(label)}${done}${esc(note)}</span>${button}</li>`;
   }).join('');
   const empty = moves ? '' : '<p class="hint">Nadie le tiene que pasar plata a otro.</p>';
-  return `${title}${notice}<ul class="pay-split-preview" id="comp-rows">${rows}</ul>${moves ? `<ul class="comp-moves" id="comp-transfers">${moves}</ul>` : empty}`;
+  return `${title}${notice}<ul class="pay-split-preview" id="comp-rows">${rows}</ul>${moves ? `<ul class="comp-moves" id="comp-transfers">${moves}</ul>` : empty}${compensationAwaitingHtml(calc)}`;
 }
 async function runCompensation(date) {
   const { matches, players, staff, calc } = dayBundle(date);
   if (calc.missing.length) {
     const lines = calc.missing.map((item) => {
       const match = matches.find((row) => row.id === item.matchId);
-      return `<li>${playerNameHtml(players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : item.matchId)}</li>`;
+      return `<li>${playerNameHtml(players.find((row) => row.id === item.playerId), item.name)} · ${esc(match ? fmtWhen(match) : item.matchId)}${missingHoldText(item)}</li>`;
     }).join('');
-    openSheet(`<h3>Falta indicar cómo pagan</h3><p class="hint">Antes del cálculo, cada jugador tiene que tener efectivo, transferencia, crédito, transfiere después o juega gratis.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul><div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
+    openSheet(`<h3>Falta indicar cómo pagan</h3><p class="hint">Antes del cálculo, cada jugador tiene que tener efectivo, transferencia, crédito, transfiere después o juega gratis. Un pago pendiente de confirmar todavía no cuenta.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>${compensationAwaitingHtml(calc)}<div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
     return;
   }
   const saved = savedCompensation(date);
@@ -7392,6 +7408,12 @@ const PAY_X_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 
 
 // v292: los pendientes de confirmar van arriba de la hoja de pago. La ❌ de cancelar es solo de quien los cargó.
 // v292b: quien tiene que confirmar el pago (toUid) ve ✅ y ❌ en esa misma fila, y no la ❌ de cancelar.
+/** v294: aviso (no frena nada) si otro organizador ya cargó un pendiente de confirmar para este jugador. */
+function awaitingWarningHtml(player) {
+  const text = awaitingWarningText(foreignAwaitingAuthors(player, actor().uid, staffUsers(app.users)));
+  return text ? `<p class="hint pay-warn" id="pay-awaiting-warn" role="status">⚠️ ${esc(text)}</p>` : '';
+}
+
 function awaitingSheetList(player) {
   const items = awaitingItems(player);
   if (!items.length) return '';
@@ -7853,7 +7875,7 @@ function openPaymentForm(m, p, opts = {}) {
     // Los pendientes de confirmar se leen siempre de lo guardado: cancelar uno no cambia paidUpdatedAt.
     const fresh = stored ? { ...base, awaiting: stored.awaiting ?? null } : base;
     const pending = paymentParts(fresh).pending;
-    slot.innerHTML = `${awaitingSheetList(fresh)}${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
+    slot.innerHTML = `${awaitingWarningHtml(fresh)}${awaitingSheetList(fresh)}${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
     bindAwaitingCancel($('#pay-awaiting-list'), fresh, m, opts);
     bindAnnulList($('#pay-recorded'), fresh);
     slot.querySelectorAll('[data-annul-pending]').forEach((btn) => {

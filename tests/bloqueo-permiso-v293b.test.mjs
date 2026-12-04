@@ -144,8 +144,8 @@ test('la app: formulario con aviso, nota por organizador, validación al guardar
   assert.match(css, /#access-lock-msg\[hidden\]/);
 });
 
-test('versión: VERSION queda en f7c-v293 y CACHE_REV pasa a c; las reglas no se tocaron para esto', () => {
-  assert.match(sw, /const VERSION = 'f7c-v293';/);
-  assert.match(sw, /const CACHE_REV = 'c';/);
+test('versión: v294 deja el worker sin CACHE_REV; las reglas no se tocaron para v293b', () => {
+  assert.match(sw, /const VERSION = 'f7c-v294';/);
+  assert.doesNotMatch(sw, /CACHE_REV/);
   assert.doesNotMatch(rules, /v293b/);
 });
