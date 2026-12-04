@@ -378,7 +378,7 @@ export function owesOrganizer(player, organizer, match = null) {
  * (promoForPlayer), no el precio suelto. Transfiere después no está cobrado.
  * Juega gratis, la lista de espera y un partido cancelado no deben.
  */
-export function amountOwed(player, { players, matches, prices, watch, covered, settledDates } = {}) {
+export function amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates } = {}) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const list = Array.isArray(matches) ? matches : [];
   const match = list.find((item) => item.id === player.matchId);
@@ -386,19 +386,19 @@ export function amountOwed(player, { players, matches, prices, watch, covered, s
   if (watch instanceof Set && watch.has(match.date)) {
     if (!dayMoneyReady(match.date, list, covered instanceof Set ? covered : new Set(), settledDates instanceof Set ? settledDates : new Set())) return 0;
   }
-  const promo = promoForPlayer({ player, players, matches: list, prices });
+  const promo = promoForPlayer({ player, players, matches: list, prices, roster });
   const due = promo ? Number(promo.share) : priceOfMatch(match, prices);
   const owed = roundARS(due - paymentParts(player).received);
   return owed > 0 ? owed : 0;
 }
 
 /** Lo que falta cobrar en un partido, solo de quien anotó el organizador. */
-export function organizerMatchDebt({ match, players, matches, prices, organizer, watch, covered, settledDates }) {
+export function organizerMatchDebt({ match, players, matches, prices, roster, organizer, watch, covered, settledDates }) {
   if (!match || match.cancelled === true) return { total: 0, rows: [] };
   const rows = [];
   for (const player of players || []) {
     if (player.matchId !== match.id || !owesOrganizer(player, organizer, match)) continue;
-    const owed = amountOwed(player, { players, matches, prices, watch, covered, settledDates });
+    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
     if (!(owed > 0)) continue;
     rows.push({ id: player.id || '', name: String(player.name || 'Sin nombre'), owed });
   }
@@ -427,7 +427,7 @@ export function matchDebtCounts(match, now = Date.now()) {
  * Juega gratis, la lista de espera y un partido cancelado no suman.
  * playedOnly: solo partidos ya jugados (para recordar el cobro).
  */
-export function playerDebt({ person, players, matches, prices, organizer = null, key = '', playedOnly = false, now = Date.now(), watch, covered, settledDates }) {
+export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', playedOnly = false, now = Date.now(), watch, covered, settledDates }) {
   const wanted = String(key || '').trim();
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   const rows = [];
@@ -435,7 +435,7 @@ export function playerDebt({ person, players, matches, prices, organizer = null,
     const same = wanted ? personKey(player, players) === wanted : playerMatchesPerson(player, person);
     if (!same) continue;
     if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
-    const owed = amountOwed(player, { players, matches, prices, watch, covered, settledDates });
+    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
     if (!(owed > 0)) continue;
     const match = byId.get(player.matchId);
     if (!match) continue;
@@ -469,7 +469,7 @@ export function hasUnspecified({ players, phone = null, phoneKey = null, rosterI
  * (a con quien se anotó, la misma regla de la deuda). Sale de lo ya cargado.
  * staff: [{ uid, name }] para juntar «Gus» y «Gustavo» en la misma cuenta.
  */
-export function playerMoneyAll({ person, players, matches, prices, staff = [], watch, covered, settledDates } = {}) {
+export function playerMoneyAll({ person, players, matches, prices, roster, staff = [], watch, covered, settledDates } = {}) {
   const people = (staff || []).filter((row) => row && (row.uid || row.name));
   const staffFor = (who) => {
     const id = organizerOf(who);
@@ -504,7 +504,7 @@ export function playerMoneyAll({ person, players, matches, prices, staff = [], w
       }
       if (shares.length) paidCount += 1;
     }
-    const amount = amountOwed(player, { players, matches, prices, watch, covered, settledDates });
+    const amount = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
     if (!(amount > 0)) continue;
     const match = byMatch.get(player.matchId) || null;
     let who;

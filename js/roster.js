@@ -432,6 +432,19 @@ export function phoneIdentity(entity) {
   return phone ? phoneKey(phone) : '';
 }
 
+/**
+ * Al confirmar una anotación del Autoservicio (la fila nace sin teléfono): copia a la
+ * fila la identidad de teléfono de su ficha, para que el mismo jugador cuente como la
+ * misma persona en la promo del día. Solo el hash y a quién pertenece: nunca el número.
+ * Vacío si la fila ya tiene teléfono o la ficha no tiene.
+ */
+export function fichaPhonePatch(player, ficha) {
+  if (!player || !ficha || phoneIdentity(player)) return {};
+  const key = String(ficha.phoneKey || '').trim();
+  if (!/^[0-9a-f]{64}$/.test(key)) return {};
+  return { phoneKey: key, hasPhone: true, phoneOwnerUid: String(ficha.phoneOwnerUid || ficha.createdByUid || '') };
+}
+
 export function suspensionDocId(rosterId, uid) {
   const id = String(rosterId || '').trim();
   const owner = String(uid || '').trim();

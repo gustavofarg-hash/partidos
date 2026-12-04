@@ -73,11 +73,11 @@ function organizerName(name) {
   return text || UNSPECIFIED;
 }
 
-function priceDue(player, { players, matches, prices }) {
+function priceDue(player, { players, matches, prices, roster }) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const match = (matches || []).find((item) => item.id === player.matchId);
   if (!match || match.cancelled === true) return 0;
-  const promo = promoForPlayer({ player, players, matches, prices });
+  const promo = promoForPlayer({ player, players, matches, prices, roster });
   const due = promo ? Number(promo.share) : priceOfMatch(match, prices);
   return Number.isFinite(due) ? due : 0;
 }
@@ -230,7 +230,7 @@ function signedSpot(player, ctx) {
   const parts = paymentParts(player);
   const recorded = roundARS((parts.received || 0) + (parts.pending || 0));
   if (!(due > 0) && !(recorded > 0)) return null;
-  const promo = promoForPlayer({ player, players: ctx.players, matches: ctx.matches, prices: ctx.prices });
+  const promo = promoForPlayer({ player, players: ctx.players, matches: ctx.matches, prices: ctx.prices, roster: ctx.roster });
   const grouped = !!(promo && promo.count >= 2);
   const match = (ctx.matches || []).find((item) => item.id === player.matchId);
   const person = personKey(player, ctx.players) || player.id || '';

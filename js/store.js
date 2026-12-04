@@ -112,7 +112,7 @@ import { isShortCode } from './short.js';
 import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, guestMatchConflict, phoneTakenText, selfAlreadyInMatch, selfSignupPlayerId, inviteBlock, isAutoGuestName, sameDayPromoGuestEditPatches, sameDayPromoGuestNickPatches } from './guests.js';
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
-import { ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
+import { fichaPhonePatch, ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
 import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
 import { PRIVATE_WA_TEXT, attachPhone, canonicalWa, contactForRoster, phoneKey } from './privacy.js';
@@ -1329,7 +1329,7 @@ class LocalStore {
     const player = this._load().players[playerId];
     if (!player?.tentative) return null;
     const pending = isSelfPending(player);
-    await this.clearTentative(playerId, { accepted: true });
+    await this.clearTentative(playerId, { accepted: true, ficha: this._load().roster?.[player.rosterId] || null });
     if (!pending) return null;
     const db = this._load();
     const match = { id: player.matchId, ...(db.matches[player.matchId] || {}) };
@@ -1649,7 +1649,7 @@ class LocalStore {
   }
   async clearTentative(id, opts = {}) {
     const player = this._load().players[id];
-    await this.updatePlayer(id, { tentative: null, tentativeAt: null, ...acceptedByPatch(player, this._actor(), opts) });
+    await this.updatePlayer(id, { tentative: null, tentativeAt: null, ...acceptedByPatch(player, this._actor(), opts), ...(opts?.accepted === true && isSelfPending(player) ? fichaPhonePatch(player, opts.ficha) : {}) });
     if (!isSelfPending(player)) return;
     const db = this._load();
     const match = db.matches[player.matchId] || {};
@@ -5315,7 +5315,12 @@ export class FirebaseStore {
     if (!player?.tentative) return null;
     const pending = isSelfPending(player);
     const match = this.state.matches.find((row) => row.id === player.matchId) || { id: player.matchId };
-    await this.clearTentative(playerId, { accepted: true });
+    // v295: la fila del Autoservicio nace sin teléfono. Al confirmar se le copia la identidad de
+    // la ficha. Las reglas dejan tocarla solo a quien anotó la fila (quien confirma es el
+    // organizador del enlace); si es otro, se confirma igual y la fila queda como estaba.
+    const mine = !!this.actor?.uid && this.actor.uid === player.addedByUid;
+    const ficha = mine ? (this.state.roster || []).find((row) => row?.id === player.rosterId) || null : null;
+    await this.clearTentative(playerId, { accepted: true, ficha });
     if (!pending) return null;
     try { await this._writeSignupPing('confirmado', { ...player, id: playerId }, match, null); }
     catch { /* sin la función el teléfono no suena, y la confirmación queda */ }
@@ -5726,7 +5731,7 @@ export class FirebaseStore {
   }
   async clearTentative(id, opts = {}) {
     const player = this.state.players.find((row) => row.id === id);
-    await this.updatePlayer(id, { tentative: null, tentativeAt: null, ...acceptedByPatch(player, this._actor(), opts) });
+    await this.updatePlayer(id, { tentative: null, tentativeAt: null, ...acceptedByPatch(player, this._actor(), opts), ...(opts?.accepted === true && isSelfPending(player) ? fichaPhonePatch(player, opts.ficha) : {}) });
     if (!isSelfPending(player)) return;
     const match = this.state.matches.find((row) => row.id === player.matchId) || { id: player.matchId };
     await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
