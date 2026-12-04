@@ -96,10 +96,10 @@ test('el aviso se esconde sin sesión, con el candado del enlace y en la pantall
 });
 
 test('versión nueva (v294): el worker vuelve a usar solo VERSION como nombre de caché (sin CACHE_REV)', () => {
-  assert.match(sw, /const VERSION = 'f7c-v295';/);
+  assert.match(sw, /const VERSION = 'f7c-v295b';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
   assert.match(sw, /const CACHE = \(TRIAL \? 'prueba-' : ''\) \+ VERSION;/);
-  assert.match(app, /const APP_VERSION = 'f7c-v295';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v295b';/);
 });
 
 

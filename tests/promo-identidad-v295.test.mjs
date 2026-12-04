@@ -98,7 +98,7 @@ test('Solo + Solo del MISMO organizador, o Solo + compartido: la promo sigue', (
   assert.equal(share(players[0], players, matches), 4500);
 });
 
-test('tres partidos: dos Solo de organizadores distintos no se juntan, los demás sí', () => {
+test('tres partidos (v295b): el compartido se junta con el Solo más temprano; el otro Solo queda suelto', () => {
   const matches = [
     m('m17', '17:00', ANA, { viewers: [ANA], adders: [ANA] }),
     m('m18', '18:00', BRUNO, { viewers: [BRUNO], adders: [BRUNO] }),
@@ -106,10 +106,12 @@ test('tres partidos: dos Solo de organizadores distintos no se juntan, los demá
     m('m20', '20:00', ANA),
   ];
   const players = ['m17', 'm18', 'm19', 'm20'].map((id) => hand(`p-${id}`, id));
-  assert.equal(promoForPlayer({ player: players[0], players, matches, prices: PRICES }), null);
+  // El Solo de Ana (17:00) es el más temprano: se junta con los dos compartidos (promo de 3: 12000 / 3).
+  assert.equal(share(players[0], players, matches), 4000);
+  assert.equal(share(players[2], players, matches), 4000);
+  assert.equal(share(players[3], players, matches), 4000);
+  // El Solo de Bruno queda a 5000, sin promo.
   assert.equal(promoForPlayer({ player: players[1], players, matches, prices: PRICES }), null);
-  assert.equal(share(players[2], players, matches), 4500);
-  assert.equal(share(players[3], players, matches), 4500);
 });
 
 test('los casos sin promo de siempre siguen igual', () => {
@@ -185,8 +187,8 @@ test('código: confirmSelf copia la ficha solo si quien confirma anotó la fila;
   assert.match(rules, /\(playerPhoneMetaSame\(\) \|\| isPlayerCreator\(\) \|\| legacyPhoneMoveOk\(\)\)/);
 });
 
-test('versión f7c-v295 sin CACHE_REV', () => {
-  assert.match(sw, /const VERSION = 'f7c-v295';/);
+test('versión f7c-v295b sin CACHE_REV', () => {
+  assert.match(sw, /const VERSION = 'f7c-v295b';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
-  assert.match(app, /const APP_VERSION = 'f7c-v295';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v295b';/);
 });
