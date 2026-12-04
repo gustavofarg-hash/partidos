@@ -4888,8 +4888,10 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.evaluate(() => { location.hash = '#/'; });
   await page.waitForSelector('#confirm-banner');
   check('Martín ve el aviso al entrar', (await page.locator('#confirm-banner').innerText()).includes('para confirmar'));
+  check('El aviso es un botón con la flechita ▾ y no un link a Registro', (await page.locator('#confirm-banner').innerText()).includes('▾') && (await page.locator('a#confirm-banner').count()) === 0);
   await page.click('#confirm-banner');
   await page.waitForSelector('#confirm-list');
+  check('Desplegado la flechita apunta ▴', (await page.locator('#confirm-banner').innerText()).includes('▴'));
   check('La lista deja confirmar varios pagos', await page.locator('#confirm-list li').count() === 2 && await page.locator('#confirm-many').count() === 1);
   await page.locator('#confirm-list li', { hasText: 'Confirma Ok' }).locator('[data-confirm-ok]').click();
   await page.waitForFunction(() => {
@@ -4902,6 +4904,8 @@ async function assertGuestPromo(fix, visibleName, count) {
     const row = Object.values(JSON.parse(localStorage.getItem('f7c-demo-db')).players).find((item) => item.name === 'Confirma Martin');
     return row && !row.awaiting;
   });
+  await page.evaluate(() => { location.hash = '#/registro/pagos'; });
+  await page.waitForSelector('#log-list');
   check('Rechazar borra el pago y lo anota en Pagos', (await page.locator('#log-list').innerText()).includes('pago rechazado'));
   await page.click('#btn-settings');
   await page.click('#set-logout');
@@ -5048,6 +5052,8 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.click('#login-form button[type=submit]');
   await page.waitForFunction(() => window.__app?.who === 'Martín');
   await page.evaluate(() => { location.hash = '#/registro/pagos'; });
+  await page.waitForSelector('#confirm-banner');
+  if (await page.locator('#confirm-list').count() === 0) await page.click('#confirm-banner');
   await page.waitForSelector('#confirm-list');
   await page.locator('#confirm-list li', { hasText: 'Ana Compensa' }).locator('[data-confirm-no]').click();
   await page.waitForFunction(() => {
