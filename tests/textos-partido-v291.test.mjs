@@ -11,8 +11,8 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const ACCESS_HINT = "Marcar qué organizadores pueden ver el partido y anotar jugadores. 'Límite' es el máximo de jugadores (titulares + espera) que puede anotar ese organizador. Si se deja vacío no hay límite.";
 
 test('versión vigente', () => {
-  assert.match(sw, /const VERSION = 'f7c-v293'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v293'/);
+  assert.match(sw, /const VERSION = 'f7c-v294'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v294'/);
 });
 
 test('el formulario de partido ya no tiene la ayuda del valor ni un ejemplo en Nota', () => {

@@ -5,12 +5,15 @@ export function splitModeOf(match) {
   return match?.splitMode === 'signed' ? 'signed' : 'equal';
 }
 
+/**
+ * ¿Falta cargar el pago? v294: un pago pendiente de confirmar (`awaiting`) todavía no es un pago:
+ * quien tiene solo eso también cuenta como «falta cargar el pago» y frena la compensación.
+ */
 export function playerNeedsPayState(player) {
   if (!player || player.waiting === true) return false;
   if (isFreePlay(player)) return false;
   const parts = paymentParts(player);
-  const waiting = awaitingItems(player).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-  return !(parts.received > 0 || parts.pending > 0 || waiting > 0);
+  return !(parts.received > 0 || parts.pending > 0);
 }
 
 function addMoney(map, uid, name, amount) {
@@ -80,14 +83,18 @@ export function signedOwner(player, match, staff) {
   return pick(byName(added)) || { uid: `name:${added.toLowerCase()}`, name: added };
 }
 
+/**
+ * Lo que el jugador pagó para el cálculo: lo cobrado (efectivo, transferencia, crédito) y lo que
+ * «transfiere después». v294: lo pendiente de confirmar (`awaiting`) NO suma hasta que el otro
+ * organizador lo confirma; ahí pasa a ser efectivo/transferencia/crédito y suma solo.
+ */
 function playerAmount(player) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const parts = paymentParts(player);
-  const waiting = awaitingItems(player).reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
-  return roundARS(parts.received + parts.pending + waiting);
+  return roundARS(parts.received + parts.pending);
 }
 
-/** Lo cobrado, incluido lo pendiente de transferir y lo pendiente de confirmar. */
+/** Lo cobrado, incluido lo que transfiere después. No incluye lo pendiente de confirmar. */
 export function collectedSlices(player, staff) {
   if (!player || player.waiting === true || isFreePlay(player)) return [];
   const find = staffByName(staff);
@@ -96,10 +103,6 @@ export function collectedSlices(player, staff) {
     if (!(share.amount > 0)) continue;
     const user = find(share.name);
     slices.push({ uid: user?.uid || '', name: user?.name || share.name || '', amount: roundARS(share.amount) });
-  }
-  for (const item of awaitingItems(player)) {
-    const user = find(item.to) || (staff || []).find((row) => row.uid === item.toUid);
-    slices.push({ uid: user?.uid || item.toUid || '', name: user?.name || item.to || '', amount: roundARS(item.amount) });
   }
   return slices.filter((slice) => slice.amount > 0);
 }
@@ -117,13 +120,39 @@ export function splitEqual(total, people) {
   });
 }
 
+/**
+ * v294: lo pendiente de confirmar, que no entra en el cálculo. Una fila por organizador que tiene que
+ * confirmar: { uid, name, total, items: [{ playerId, name, matchId, kind, amount }] }.
+ */
+export function awaitingByOrganizer(match, players, staff) {
+  const people = (players || []).filter((player) => player && player.matchId === match.id && player.waiting !== true && !isFreePlay(player));
+  const find = staffByName(staff);
+  const byKey = new Map();
+  for (const player of people) {
+    for (const item of awaitingItems(player)) {
+      const user = (staff || []).find((row) => row.uid === item.toUid) || find(item.to);
+      const uid = user?.uid || item.toUid || `name:${String(item.to || '').toLowerCase()}`;
+      const row = byKey.get(uid) || { uid, name: user?.name || item.to || '', total: 0, items: [] };
+      row.total = roundARS(row.total + roundARS(item.amount));
+      row.items.push({ playerId: player.id, name: player.name || 'Jugador', matchId: match.id, kind: item.kind, amount: roundARS(item.amount) });
+      byKey.set(uid, row);
+    }
+  }
+  return [...byKey.values()];
+}
+
 export function matchCompensation(match, players, staff) {
   const people = (players || []).filter((player) => player.matchId === match.id && player.waiting !== true);
-  const missing = people.filter(playerNeedsPayState).map((player) => ({
-    playerId: player.id,
-    name: player.name || 'Jugador',
-    matchId: match.id,
-  }));
+  const awaiting = awaitingByOrganizer(match, players, staff);
+  const missing = people.filter(playerNeedsPayState).map((player) => {
+    const hold = awaitingItems(player);
+    return {
+      playerId: player.id,
+      name: player.name || 'Jugador',
+      matchId: match.id,
+      ...(hold.length ? { awaitingBy: [...new Set(hold.map((item) => item.to).filter(Boolean))] } : {}),
+    };
+  });
   const rows = new Map();
   const adders = matchAdders(match, staff);
   for (const person of adders) addEntitled(rows, person.uid, person.name, 0);
@@ -147,16 +176,23 @@ export function matchCompensation(match, players, staff) {
   } else {
     for (const share of splitEqual(total, ordered)) addEntitled(rows, share.uid, share.name, share.amount);
   }
-  return { missing, total, rows: [...rows.values()] };
+  return { missing, total, rows: [...rows.values()], awaiting };
 }
 
 export function dayCompensation(matches, players, staff) {
   const active = (matches || []).filter((match) => match?.cancelled !== true);
   const missing = [];
+  const awaiting = new Map();
   const rows = new Map();
   for (const match of active) {
     const one = matchCompensation(match, players, staff);
     missing.push(...one.missing.map((item) => ({ ...item, date: match.date, time: match.time })));
+    for (const row of one.awaiting) {
+      const prev = awaiting.get(row.uid) || { uid: row.uid, name: row.name, total: 0, items: [] };
+      prev.total = roundARS(prev.total + row.total);
+      prev.items.push(...row.items.map((item) => ({ ...item, date: match.date, time: match.time })));
+      awaiting.set(row.uid, prev);
+    }
     for (const row of one.rows) {
       const prev = rows.get(row.uid) || { uid: row.uid, name: row.name, collected: 0, entitled: 0 };
       if (row.name) prev.name = row.name;
@@ -166,7 +202,7 @@ export function dayCompensation(matches, players, staff) {
     }
   }
   const list = [...rows.values()].filter((row) => row.collected > 0 || row.entitled > 0).sort((a, b) => a.name.localeCompare(b.name));
-  return { missing, rows: list, transfers: missing.length ? [] : minimalTransfers(list) };
+  return { missing, rows: list, transfers: missing.length ? [] : minimalTransfers(list), awaiting: [...awaiting.values()] };
 }
 
 /** Quién cobró de más le pasa la diferencia a quien cobró de menos. Lista mínima. */
@@ -198,6 +234,7 @@ export function minimalTransfers(rows) {
   return transfers;
 }
 
+// v294: `awaiting` ya no entra: el cálculo no lo cuenta. Al confirmarlo pasa a cash/transfer/credit y ahí sí cambia.
 export function compensationFingerprint(matches, players, staff) {
   const body = {
     matches: (matches || []).map((match) => ({
@@ -210,7 +247,7 @@ export function compensationFingerprint(matches, players, staff) {
       cash: player.cash ?? null, transfer: player.transfer ?? null, pending: player.pendingTransfer ?? null,
       credit: player.fromCredit ?? null, cashTo: player.cashTo || '', transferTo: player.transferTo || '',
       pendingTo: player.pendingTo || '', creditTo: player.creditTo || '', receivedBy: player.receivedBy || '',
-      parts: player.transferParts || null, awaiting: player.awaiting || null,
+      parts: player.transferParts || null,
     })),
     staff: (staff || []).map((user) => user.uid).sort(),
   };

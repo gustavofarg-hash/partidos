@@ -121,7 +121,7 @@ test('el demo anota por el enlace de otro organizador y no gasta un movimiento s
     removeItem: (k) => mem.delete(k),
   };
   const demo = createDemoStore();
-  demo.key = 'f7c-v293-otro-organizador';
+  demo.key = 'f7c-v294-otro-organizador';
   demo.setActor({ uid: BRUNO, name: 'Bruno', role: 'organizer' });
   const openId = await demo.addMatch({ date: '2099-03-02', time: '19:00', capacity: 14, price: 5000 }, 'Bruno');
   const raw = JSON.parse(globalThis.localStorage.getItem(demo.key));
@@ -174,8 +174,8 @@ test('reglas: el enlace usa guestLinkHoldsRoster y solo el dueño del enlace dec
 });
 
 test('v293: versión, la caché y el aviso de pagos de arriba (v292b) no se mezclan con los pendientes de anotación', () => {
-  assert.match(sw, /const VERSION = 'f7c-v293'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v293'/);
+  assert.match(sw, /const VERSION = 'f7c-v294'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v294'/);
   const from = app.indexOf('function paintConfirmTop');
   const paint = app.slice(from, app.indexOf('\n}\n', from));
   assert.equal(/pendingSelfSignups|isSelfPending/.test(paint), false, 'el aviso de arriba es de pagos por confirmar');

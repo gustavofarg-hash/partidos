@@ -1802,3 +1802,8 @@ html.dark .merge-set { border-color: var(--line); }
   width: 44px; height: 44px; flex: 0 0 44px; border: 0; border-radius: 8px; padding: 0;
   background: transparent; font-size: 1.35rem; line-height: 1; display: grid; place-items: center;
 }
+
+/* v294: aviso de pendiente de otro organizador y nota de la compensación */
+.pay-warn { margin: 6px 0; padding: 8px 10px; border-radius: 10px; font-weight: 700; background: var(--warn-bg); color: var(--warn-text); }
+.comp-awaiting { margin-top: 10px; }
+.comp-awaiting > .hint { font-weight: 700; margin-bottom: 4px; }

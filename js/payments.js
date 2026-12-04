@@ -906,6 +906,31 @@ export function canCancelAwaiting(item, uid) {
   return true;
 }
 
+/**
+ * v294: nombres de los OTROS organizadores que ya cargaron un pendiente de confirmar para este jugador.
+ * Al cargar un pago hay que avisarlo (solo aviso: no frena el guardado). Manda `byUid`; un pendiente
+ * viejo sin `byUid` solo se atribuye a otro si el que mira es el destinatario (no pudo cargarlo él).
+ */
+export function foreignAwaitingAuthors(player, uid, staff) {
+  const me = String(uid || '').trim();
+  const names = [];
+  for (const item of awaitingItems(player)) {
+    const by = String(item.byUid || '').trim();
+    if (by ? by === me : String(item.toUid || '') !== me) continue;
+    const user = by ? (staff || []).find((row) => row?.uid === by) : null;
+    const name = String(user?.name || '').trim() || 'Otro organizador';
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+export function awaitingWarningText(names) {
+  const list = (names || []).filter(Boolean);
+  if (!list.length) return '';
+  const who = list.length > 1 ? `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}` : list[0];
+  return `${who} ya ${list.length > 1 ? 'cargaron' : 'cargó'} un pago pendiente de confirmar para este jugador.`;
+}
+
 /** El pendiente sin ese id; null si no queda ninguno. No toca ningún otro campo del pago. */
 export function awaitingWithout(player, itemId) {
   const rest = awaitingItems(player).filter((item) => item.id !== itemId);

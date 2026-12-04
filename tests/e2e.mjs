@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v293');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v294');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -4984,7 +4984,7 @@ async function assertGuestPromo(fix, visibleName, count) {
     const me = app.session.user;
     await app.store.setPayment(ana, {
       paid: true, split: true, freePlay: false,
-      cash: 5000, transfer: 0, pendingTransfer: 0, fromCredit: 0, cashTo: 'Gustavo',
+      cash: 5000, transfer: 0, pendingTransfer: 0, fromCredit: 0, cashTo: 'Martín',
       awaiting: [{ id: 'await81', kind: 'transfer', amount: 5000, to: 'Martín', toUid: martinUid, at: Date.now() }],
     }, me.name);
     await app.store.setPayment(beto, {
@@ -5009,7 +5009,7 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.click('#btn-comp');
   await page.waitForSelector('#comp-transfers');
   const detail = await page.locator('#comp-detail').innerText();
-  check('Lo pendiente de confirmar cuenta como cobrado por ese organizador', detail.includes('Martín le pasa $5.000 a Gustavo') && detail.includes('$10.000'));
+  check('v294: lo pendiente de confirmar NO cuenta (Martín cobró $10.000, no $15.000) y se lista aparte', detail.includes('Martín le pasa $5.000 a Gustavo') && detail.includes('Martín cobró $10.000') && !detail.includes('$15.000') && detail.includes('Hay $5.000 pendientes de confirmar por Martín (no incluidos)') && detail.includes('Ana Compensa'));
   check('El detalle se titula con el día', (await page.locator('#comp-title').innerText()) === 'Compensación del día LUNES 23/11/2026');
   await shot('v81-calculo-partido', '#comp-detail', 'bottom');
   await page.click('[data-comp-done]');

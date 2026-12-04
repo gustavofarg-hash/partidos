@@ -95,12 +95,13 @@ test('el aviso se esconde sin sesión, con el candado del enlace y en la pantall
   assert.match(css, /html:has\(#player-signup\) #confirm-top,/);
 });
 
-test('el worker conserva CACHE_REV (v293b: c, antes b en v292b), así los teléfonos con la versión anterior bajan lo nuevo', () => {
-  assert.match(sw, /const VERSION = 'f7c-v293';/);
-  assert.match(sw, /const CACHE_REV = 'c';/);
-  assert.match(sw, /const CACHE = \(TRIAL \? 'prueba-' : ''\) \+ VERSION \+ '-' \+ CACHE_REV;/);
-  assert.match(app, /const APP_VERSION = 'f7c-v293';/);
+test('versión nueva (v294): el worker vuelve a usar solo VERSION como nombre de caché (sin CACHE_REV)', () => {
+  assert.match(sw, /const VERSION = 'f7c-v294';/);
+  assert.doesNotMatch(sw, /CACHE_REV/);
+  assert.match(sw, /const CACHE = \(TRIAL \? 'prueba-' : ''\) \+ VERSION;/);
+  assert.match(app, /const APP_VERSION = 'f7c-v294';/);
 });
+
 
 test('las reglas no cambian en v292b', () => {
   assert.match(rules, /hasOnly\(\['id', 'kind', 'amount', 'to', 'toUid', 'at', 'byUid'\]\)/);
