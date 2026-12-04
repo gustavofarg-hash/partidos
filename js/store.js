@@ -111,7 +111,7 @@ import { confirmationIdentity, confirmationRecord, newConfirmToken, overlayConfi
 import { isShortCode } from './short.js';
 import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, guestMatchConflict, phoneTakenText, selfAlreadyInMatch, selfSignupPlayerId, inviteBlock, isAutoGuestName, sameDayPromoGuestEditPatches, sameDayPromoGuestNickPatches } from './guests.js';
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
-import { EVERYONE, accessPatch, canAdd, canView, playerAccess } from './access.js';
+import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
 import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
@@ -519,6 +519,20 @@ function matchDoc(data, who) {
     playerCount: 0,
     ...(access || {}),
   };
+}
+
+/**
+ * v293b: el creador no puede sacarle el permiso de anotar a un organizador que ya
+ * tiene jugadores en el partido (destildarlo, sacar el *, o «Solo yo»).
+ * Las reglas no pueden contar jugadores: lo frena la app antes de escribir.
+ */
+export function refuseAccessLock(match, data, players) {
+  if (!data?.access || !match?.id) return;
+  const block = accessChangeBlock({ match, access: data.access, players });
+  if (!block) return;
+  const error = new Error(block.text);
+  error.code = 'access-locked';
+  throw error;
 }
 
 function refusePlayedCancel(match, data) {
@@ -1027,6 +1041,7 @@ class LocalStore {
   async updateMatch(id, data, who) {
     const db = this._load(); const m = db.matches[id]; if (!m) return;
     refusePlayedCancel(m, data);
+    refuseAccessLock({ id, ...m }, data, Object.entries(db.players).map(([pid, p]) => ({ id: pid, ...p })));
     const before = { ...m };
     const { rest, access } = cleanMatchPatch(data);
     Object.assign(m, rest, access || {}, { startsAt: toEpoch(data.date ?? m.date, data.time ?? m.time), updatedBy: who, updatedAt: Date.now() });
@@ -4667,6 +4682,7 @@ export class FirebaseStore {
     const { doc, writeBatch } = this.fs;
     const cur = this.state.matches.find((m) => m.id === id) || {};
     refusePlayedCancel(cur, data);
+    refuseAccessLock(cur, data, this.state.players);
     const { rest, access } = cleanMatchPatch(data);
     const patch = { ...rest, ...(access || {}), startsAt: toEpoch(data.date ?? cur.date, data.time ?? cur.time), updatedBy: who, updatedAt: Date.now() };
     const stamped = await this._playerKeyPatch({ ...cur, ...patch });

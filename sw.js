@@ -6,7 +6,7 @@ const VERSION = 'f7c-v293';
 // Destildar «Visible para los jugadores» tiene que quedar guardado.
 const TRIAL = self.location.pathname.includes('/prueba/');
 // Se sube cuando cambian los archivos sin cambiar VERSION: así los teléfonos con esta versión ya instalada bajan lo nuevo.
-const CACHE_REV = 'b';
+const CACHE_REV = 'c';
 const CACHE = (TRIAL ? 'prueba-' : '') + VERSION + '-' + CACHE_REV;
 const SHELL = [
   './', 'index.html', 'confirmar.html', 'c/index.html', 'autoservicio/', 'autoservicio/index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
