@@ -2,7 +2,7 @@
 // settings/prices y, si todavía no existe, usa estos defaults.
 import { toEpoch } from './dates.js';
 import { allocateAcrossDebts, formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
-import { personKey } from './roster.js';
+import { personKey, phoneIdentity } from './roster.js';
 
 export const DEFAULT_PRICES = { matchPrice: 5000, promo2Price: 9000, promo3Price: 12000 };
 export const MAX_PRICE = 1_000_000_000;
@@ -56,12 +56,40 @@ export function priceRecord(input) {
 }
 
 /**
- * Misma persona: teléfono (hash), si no el id del plantel, si no el nombre.
- * Un invitado sin teléfono ni ficha es «quien lo invita + su nombre»
- * (personKey): la promo solo junta al Invitado 1 del mismo anfitrión.
+ * Teléfono (hash) de cada ficha, por id de ficha. Sale de la lista del plantel si se
+ * la pasan y, si no, de otra fila de players con la misma ficha que sí lo tenga.
  */
-export function playerPromoKey(player, players = []) {
+function fichaPhones(players, roster) {
+  const map = new Map();
+  for (const item of roster || []) {
+    const id = String(item?.id || '').trim();
+    const phone = id ? phoneIdentity(item) : '';
+    if (phone) map.set(id, phone);
+  }
+  for (const row of players || []) {
+    const id = String(row?.rosterId || '').trim();
+    if (!id || map.has(id)) continue;
+    const phone = phoneIdentity(row);
+    if (phone) map.set(id, phone);
+  }
+  return map;
+}
+
+function promoKeyWith(player, players, ficha) {
+  const phone = phoneIdentity(player) || ficha.get(String(player?.rosterId || '').trim()) || '';
+  if (phone) return `p:${phone}`;
   return personKey(player, players);
+}
+
+/**
+ * Misma persona para la promo del día: el teléfono de la fila; si no tiene (una
+ * anotación del Autoservicio no lo guarda), el de su ficha (rosterId); si no, el id
+ * de la ficha; si no, el nombre. Un invitado sin teléfono ni ficha es «quien lo invita
+ * + su nombre» (personKey): la promo solo junta al Invitado 1 del mismo anfitrión.
+ * personKey (créditos, deudas) no cambia: solo la promo mira el teléfono de la ficha.
+ */
+export function playerPromoKey(player, players = [], roster = []) {
+  return promoKeyWith(player, players, fichaPhones(players, roster));
 }
 
 function whenOf(match) {
@@ -71,8 +99,9 @@ function whenOf(match) {
   return 0;
 }
 
-function personDayRows(player, players, matches) {
-  const key = playerPromoKey(player, players);
+function personDayRows(player, players, matches, roster) {
+  const ficha = fichaPhones(players, roster);
+  const key = promoKeyWith(player, players, ficha);
   if (!key || player?.waiting === true || isFreePlay(player)) return [];
   const own = (matches || []).find((match) => match.id === player.matchId);
   const date = own?.date || player.matchDate;
@@ -80,7 +109,7 @@ function personDayRows(player, players, matches) {
   const byMatch = new Map();
   for (const other of players || []) {
     if (other?.waiting === true || isFreePlay(other)) continue;
-    if (playerPromoKey(other, players) !== key) continue;
+    if (promoKeyWith(other, players, ficha) !== key) continue;
     const match = (matches || []).find((item) => item.id === other.matchId);
     const day = match?.date || other.matchDate;
     if (day !== date) continue;
@@ -94,14 +123,30 @@ function personDayRows(player, players, matches) {
 }
 
 /**
- * Titulares (no espera) de la misma persona en partidos con la misma fecha.
- * Ordenados por hora. Un partido cancelado no entra en la promo.
- * Vacío si no hay con quién agrupar.
+ * Dueño de un partido «Solo yo» (lo ve y lo anota solo quien lo creó), o '' si es de más gente.
  */
-export function sameDayTitulars({ player, players, matches }) {
+function soloOwner(match) {
+  const creator = String(match?.createdByUid || '').trim();
+  const viewers = match?.viewers;
+  if (!creator || !Array.isArray(viewers) || !viewers.length || viewers.includes('*')) return '';
+  return viewers.every((uid) => uid === creator) ? creator : '';
+}
+
+/**
+ * Titulares (no espera) de la misma persona en partidos con la misma fecha, sin importar
+ * qué organizador los creó ni cómo se anotó. Ordenados por hora. Un partido cancelado no
+ * entra en la promo. Vacío si no hay con quién agrupar.
+ * Única excepción: dos partidos «Solo yo» de organizadores distintos no se juntan. Cada
+ * uno vale su precio y el resto de los partidos del día sí se juntan entre sí.
+ */
+export function sameDayTitulars({ player, players, matches, roster }) {
   const own = (matches || []).find((match) => match.id === player?.matchId);
   if (own?.cancelled === true) return [];
-  return personDayRows(player, players, matches).filter((row) => row.match?.cancelled !== true);
+  const rows = personDayRows(player, players, matches, roster).filter((row) => row.match?.cancelled !== true);
+  const owners = new Set(rows.map((row) => soloOwner(row.match)).filter(Boolean));
+  if (owners.size < 2) return rows;
+  if (soloOwner(own)) return rows.filter((row) => row.match.id === player.matchId);
+  return rows.filter((row) => !soloOwner(row.match));
 }
 
 /**
@@ -149,8 +194,8 @@ export function splitPaymentAcross({ cash = 0, transfer = 0, pending = 0, credit
  * Tope de cada persona al dividir un pago.
  * Con promo, el total del día. Con un solo partido, el precio de ese partido.
  */
-export function guestPromoCap({ person, players, matches, prices }) {
-  const rows = sameDayTitulars({ player: person, players, matches });
+export function guestPromoCap({ person, players, matches, prices, roster }) {
+  const rows = sameDayTitulars({ player: person, players, matches, roster });
   const norm = normalizePrices(prices);
   if (rows.length >= 2) return { rows, cap: promoOffer(rows.length, norm).total };
   if (rows.length === 1) return { rows, cap: priceOfMatch(rows[0].match, norm) };
@@ -163,8 +208,8 @@ export function guestPromoCap({ person, players, matches, prices }) {
  * Lo de cada persona se parte en partes iguales entre sus partidos; el peso que
  * sobra queda en el más temprano. Lo que no entra en esas deudas queda afuera.
  */
-export function allocateGuestPromo({ people, players, matches, prices, cash = 0, transfer = 0, pending = 0, credit = 0 } = {}) {
-  const bills = (people || []).map((person) => ({ person, ...guestPromoCap({ person, players, matches, prices }) }));
+export function allocateGuestPromo({ people, players, matches, prices, roster, cash = 0, transfer = 0, pending = 0, credit = 0 } = {}) {
+  const bills = (people || []).map((person) => ({ person, ...guestPromoCap({ person, players, matches, prices, roster }) }));
   const dues = bills.map((bill) => bill.cap);
   const cashSplit = allocateAcrossDebts(cash, dues);
   const transferSplit = allocateAcrossDebts(transfer, dues);
@@ -196,8 +241,8 @@ export function allocateGuestPromo({ people, players, matches, prices, cash = 0,
 }
 
 /** Promo del día para este jugador, con el monto que le toca a este partido. */
-export function promoForPlayer({ player, players, matches, prices }) {
-  const rows = sameDayTitulars({ player, players, matches });
+export function promoForPlayer({ player, players, matches, prices, roster }) {
+  const rows = sameDayTitulars({ player, players, matches, roster });
   const offer = promoOffer(rows.length, prices);
   if (!offer) return null;
   const index = Math.max(0, rows.findIndex((row) => row.player.id === player.id));
