@@ -275,12 +275,13 @@ service cloud.firestore {
 
     function awaitingItemOk(p) {
       return p is map
-          && p.keys().hasOnly(['id', 'kind', 'amount', 'to', 'toUid', 'at'])
+          && p.keys().hasOnly(['id', 'kind', 'amount', 'to', 'toUid', 'at', 'byUid'])
           && p.id is string && p.id.size() > 0 && p.id.size() <= 40
           && (p.kind == 'cash' || p.kind == 'transfer' || p.kind == 'credit')
           && p.amount is number && p.amount > 0 && p.amount <= 1000000000
           && p.to is string && p.to.size() > 0 && p.to.size() <= 40
           && p.toUid is string && p.toUid.size() > 0 && p.toUid.size() <= 128
+          && p.get('byUid', '').size() <= 128
           && p.at is number;
     }
     function awaitingListOk(list) {

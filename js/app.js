@@ -8,7 +8,7 @@ import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingText, collectedLine, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -57,7 +57,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v291';
+const APP_VERSION = 'f7c-v292';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -7272,6 +7272,71 @@ function canAnnulPayment(player, share) {
 
 const PAY_X_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
+// v292: los pendientes de confirmar van arriba de la hoja de pago. La ❌ es solo de quien los cargó.
+function awaitingSheetList(player) {
+  const items = awaitingItems(player);
+  if (!items.length) return '';
+  const uid = actor().uid;
+  return `<ul class="pay-recorded" id="pay-awaiting-list">${items.map((item) => {
+    const label = awaitingItemText(item);
+    const x = canCancelAwaiting(item, uid)
+      ? `<button type="button" class="pay-x" data-cancel-awaiting="${esc(item.id)}" aria-label="Cancelar ${esc(label)}">${PAY_X_SVG}</button>`
+      : '';
+    return `<li class="pay-pending-row"><span>${esc(label)}</span>${x}</li>`;
+  }).join('')}</ul>`;
+}
+
+function bindAwaitingCancel(root, player) {
+  if (!root) return;
+  root.querySelectorAll('[data-cancel-awaiting]').forEach((btn) => {
+    btn.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelAwaiting(player.id, btn.dataset.cancelAwaiting);
+    };
+  });
+}
+
+/** Saca solo el pendiente. No toca ningún pago que el otro organizador haya cargado. */
+async function cancelAwaiting(playerId, itemId) {
+  const fresh = app.players.find((item) => item.id === playerId);
+  const item = awaitingItems(fresh).find((row) => row.id === itemId);
+  if (!item) {
+    askNotice('Este pago ya no está pendiente.');
+    if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+    return;
+  }
+  if (!canCancelAwaiting(item, actor().uid)) return;
+  const ok = await askConfirm(`¿Cancelar este pago pendiente de confirmar? ${awaitingItemText(item).replace('Pendiente de confirmar: ', '')}. No se toca ningún pago que ya haya cargado ${item.to}.`, { danger: true, okText: 'Cancelar pendiente' });
+  if (!ok) return;
+  const current = app.players.find((row) => row.id === playerId) || fresh;
+  if (!awaitingItems(current).some((row) => row.id === itemId)) {
+    askNotice('Este pago ya no está pendiente.');
+    if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+    return;
+  }
+  try {
+    await app.store.updatePlayer(playerId, { awaiting: awaitingWithout(current, itemId) });
+  } catch (error) {
+    if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo cancelar el pendiente. Probá de nuevo en un rato.');
+    else askNotice(error?.message || 'No se pudo cancelar el pendiente.');
+    return;
+  }
+  try {
+    await app.store.logPlayerPago(playerId, {
+      type: 'Anulado',
+      method: item.kind === 'transfer' ? 'transferencia' : item.kind === 'credit' ? 'credito' : 'efectivo',
+      amount: item.amount,
+      paidTo: item.to,
+      detail: 'Pendiente de confirmar',
+    });
+  } catch (error) { console.error(error); }
+  toast('Pendiente cancelado');
+  if (typeof app.refreshPaySheet === 'function') app.refreshPaySheet();
+  pendingRender = false;
+  render();
+}
+
 function recordedPaymentList(player, listId) {
   const rows = paymentShares(player);
   if (!rows.length) return '';
@@ -7615,9 +7680,12 @@ function openPaymentForm(m, p, opts = {}) {
     const slot = $('#pay-status');
     if (!slot || !player) return;
     const stored = app.players.find((item) => item.id === player.id);
-    const fresh = stored && (Number(stored.paidUpdatedAt) || 0) > (Number(player.paidUpdatedAt) || 0) ? stored : player;
+    const base = stored && (Number(stored.paidUpdatedAt) || 0) > (Number(player.paidUpdatedAt) || 0) ? stored : player;
+    // Los pendientes de confirmar se leen siempre de lo guardado: cancelar uno no cambia paidUpdatedAt.
+    const fresh = stored ? { ...base, awaiting: stored.awaiting ?? null } : base;
     const pending = paymentParts(fresh).pending;
-    slot.innerHTML = `${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
+    slot.innerHTML = `${awaitingSheetList(fresh)}${recordedPaymentList(fresh, 'pay-recorded')}${pending > 0 ? pendingTransferReminderRow(m, fresh, pending) : ''}`;
+    bindAwaitingCancel($('#pay-awaiting-list'), fresh);
     bindAnnulList($('#pay-recorded'), fresh);
     slot.querySelectorAll('[data-annul-pending]').forEach((btn) => {
       btn.onclick = (event) => {
@@ -8249,6 +8317,7 @@ function openPaymentForm(m, p, opts = {}) {
       const awaiting = (row.pending || []).map((item) => ({
         id: Math.random().toString(36).slice(2, 10),
         kind: item.kind, amount: item.amount, to: item.name, toUid: item.uid, at: Date.now(),
+        ...(actor().uid ? { byUid: actor().uid } : {}),
       }));
       const money = cashSum + transferSum + creditSum + (row.pendingTransfer || 0);
       if (money > 0) {

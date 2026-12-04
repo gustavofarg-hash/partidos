@@ -868,8 +868,10 @@ export function cleanAwaiting(list) {
     const to = String(item?.to || '').trim().slice(0, 40);
     const toUid = String(item?.toUid || '').trim().slice(0, 128);
     const id = String(item?.id || '').trim().slice(0, 40);
+    // v292: quién lo cargó (solo él puede cancelarlo). Los pendientes viejos no lo traen.
+    const byUid = String(item?.byUid || '').trim().slice(0, 128);
     if (!kind || !(amount > 0) || !to || !toUid || !id) continue;
-    out.push({ id, kind, amount, to, toUid, at: Number(item.at) || Date.now() });
+    out.push({ id, kind, amount, to, toUid, at: Number(item.at) || Date.now(), ...(byUid ? { byUid } : {}) });
     if (out.length >= 8) break;
   }
   return out.length ? out : null;
@@ -879,13 +881,35 @@ export function awaitingItems(player) {
   return Array.isArray(player?.awaiting) ? player.awaiting.filter((item) => item && item.amount > 0 && item.to) : [];
 }
 
+export function awaitingItemText(item) {
+  const kind = item?.kind === 'transfer' ? 'Transferencia' : item?.kind === 'credit' ? 'Crédito' : 'Efectivo';
+  return `Pendiente de confirmar: ${kind} ${formatARS(item?.amount)} · ${item?.to}`;
+}
+
 export function awaitingText(player) {
   const items = awaitingItems(player);
   if (!items.length) return '';
-  return items.map((item) => {
-    const kind = item.kind === 'transfer' ? 'Transferencia' : item.kind === 'credit' ? 'Crédito' : 'Efectivo';
-    return `Pendiente de confirmar: ${kind} ${formatARS(item.amount)} · ${item.to}`;
-  }).join(' · ');
+  return items.map(awaitingItemText).join(' · ');
+}
+
+/**
+ * v292: ¿puede este organizador cancelar el pendiente? Solo quien lo cargó.
+ * Quien tiene que confirmarlo (toUid) no. Un pendiente viejo, sin byUid, no
+ * dice quién lo cargó: lo puede cancelar cualquier organizador que no sea el
+ * destinatario (las reglas ya exigen que pueda anotar en ese partido).
+ */
+export function canCancelAwaiting(item, uid) {
+  const me = String(uid || '').trim();
+  if (!item || !me) return false;
+  if (String(item.toUid || '') === me) return false;
+  if (item.byUid) return String(item.byUid) === me;
+  return true;
+}
+
+/** El pendiente sin ese id; null si no queda ninguno. No toca ningún otro campo del pago. */
+export function awaitingWithout(player, itemId) {
+  const rest = awaitingItems(player).filter((item) => item.id !== itemId);
+  return rest.length ? rest : null;
 }
 
 function legacyPaymentRecord(input, who, now) {
