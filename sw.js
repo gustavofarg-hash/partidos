@@ -5,7 +5,9 @@ const VERSION = 'f7c-v292';
 // Un partido con un solo viewer (el creador) también entra en la ficha.
 // Destildar «Visible para los jugadores» tiene que quedar guardado.
 const TRIAL = self.location.pathname.includes('/prueba/');
-const CACHE = (TRIAL ? 'prueba-' : '') + VERSION;
+// Se sube cuando cambian los archivos sin cambiar VERSION: así los teléfonos con esta versión ya instalada bajan lo nuevo.
+const CACHE_REV = 'b';
+const CACHE = (TRIAL ? 'prueba-' : '') + VERSION + '-' + CACHE_REV;
 const SHELL = [
   './', 'index.html', 'confirmar.html', 'c/index.html', 'autoservicio/', 'autoservicio/index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   'js/trial-boot.js', 'js/trial.js', 'js/theme.js', 'js/tap.js', 'js/shortcut.js', 'js/stats-range.js', 'js/db-notice.js', 'js/save-step.js', 'js/guest-block.js', 'js/app.js', 'js/player-more.js', 'js/link-reset.js', 'js/store.js', 'js/backup.js', 'js/drive.js', 'js/parser.js', 'js/phone.js', 'js/dates.js', 'js/payments.js', 'js/waiting.js', 'js/reminders.js', 'js/confirm.js', 'js/roster.js', 'js/behavior.js', 'js/guests.js', 'js/similar-names.js', 'js/merge-roster.js', 'js/profile.js', 'js/organizers.js', 'js/venues.js', 'js/ledger.js', 'js/auth.js', 'js/text-size.js', 'js/prices.js', 'js/access.js', 'js/teams.js', 'js/privacy.js', 'js/short.js', 'js/short-go.js', 'js/edit-lock.js', 'js/credit.js', 'js/compensate.js', 'js/stats.js', 'js/log.js', 'js/notify.js', 'js/self-signup.js', 'js/push.js',
