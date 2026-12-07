@@ -201,9 +201,9 @@ test('la fila del mes se abre y se cierra, y el detalle muestra Anotó y si pag�
   assert.doesNotMatch(periodFn.slice(0, 8000), /playerOrganizerMonths|playerOrganizerMonthDetails/);
 });
 
-test('versión f7c-v295c y reglas intactas', () => {
-  assert.match(sw, /const VERSION = 'f7c-v295c'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v295c'/);
+test('versión f7c-v296 y reglas intactas', () => {
+  assert.match(sw, /const VERSION = 'f7c-v296'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v296'/);
   assert.doesNotMatch(app, /firebase deploy/);
   assert.equal(rules.includes('playerOrganizerMonthDetails'), false);
 });

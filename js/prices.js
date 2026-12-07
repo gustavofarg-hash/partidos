@@ -3,6 +3,7 @@
 import { toEpoch } from './dates.js';
 import { allocateAcrossDebts, formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
 import { personKey, phoneIdentity } from './roster.js';
+import { matchesOverlap } from './match-time.js';
 
 export const DEFAULT_PRICES = { matchPrice: 5000, promo2Price: 9000, promo3Price: 12000 };
 export const MAX_PRICE = 1_000_000_000;
@@ -139,11 +140,18 @@ function soloOwner(match) {
  * Única excepción: si ese día no hay ningún partido compartido, dos «Solo yo» de organizadores
  * distintos no se juntan (cada organizador agrupa los suyos). Si hay al menos un compartido,
  * todos los partidos del día forman un solo grupo, también los «Solo» de organizadores distintos.
+ * v296: dos partidos que se pisan en el horario no se juntan nunca.
  */
 export function sameDayTitulars({ player, players, matches, roster }) {
   const own = (matches || []).find((match) => match.id === player?.matchId);
   if (own?.cancelled === true) return [];
-  const rows = personDayRows(player, players, matches, roster).filter((row) => row.match?.cancelled !== true);
+  const all = personDayRows(player, players, matches, roster).filter((row) => row.match?.cancelled !== true);
+  // v296: dos partidos que se pisan (misma hora) nunca van juntos en la promo. Por hora, el
+  // primero queda; el que se pisa con uno ya tomado queda suelto, a precio de partido.
+  const kept = [];
+  for (const row of all) if (!kept.some((other) => matchesOverlap(other.match, row.match))) kept.push(row);
+  if (!kept.some((row) => row.match.id === player?.matchId)) return all.filter((row) => row.match.id === player?.matchId);
+  const rows = kept;
   const owners = new Set(rows.map((row) => soloOwner(row.match)).filter(Boolean));
   if (owners.size < 2) return rows;
   // Sin compartido: cada organizador agrupa solo sus «Solo»; el de otro organizador no entra.

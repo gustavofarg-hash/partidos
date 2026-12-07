@@ -3,6 +3,37 @@
 > **Antes de cada cambio, revisar esta lista y no quitar nada sin pedido explícito de Gustavo. Al terminar, actualizarla.**
 
 Auditoría de solo lectura sobre `main` en `/workspace/fc-audit`, con la versión **f7c-v61** (`js/app.js:37`, `sw.js:3`). Hecha el 30/10/2026.
+**Actualizada para f7c-v296** (7/12/2026), tanda 6:
+- **CDA-42.** En el Autoservicio, debajo de «Confirmado (por …)», el estado del pago en texto de color:
+  - rojo «Pendiente de pago $X» (incluye «transfiere después»);
+  - la promo («Promo 2x9000») aparte, en texto (ámbar oscuro en claro, amarillo en oscuro), sin pastilla;
+  - ámbar «Pago en proceso...»;
+  - celeste «Pagado»;
+  - pago parcial: verde «Pagó $X» y rojo «Faltan pagar $Y».
+
+  Lo que debe se guarda en la fila al confirmarlo (`dueAmount`, `duePromo`) y se recalcula en sus otras filas del día con cada confirmación nueva y al bajarse (`js/self-pay.js`, `refreshDue` / `refreshDueAfterExit`).
+- **CDA-43.** El botón «Avisarme cuando me confirmen» pasa a ser el casillero «Activar notificaciones», debajo de la lista. En /prueba/ se ve aunque no haya clave VAPID (ahí el aviso no llega). Tildado en el link de un organizador, avisa de los partidos nuevos (o que se hacen visibles) en los que participa ese organizador, y de «te confirmaron». Destildado no avisa nada. Un solo aviso por celular: un partido compartido cuenta una vez, y varios partidos creados juntos van en un solo aviso. Funciona así:
+  - colección `matchPings`;
+  - función `notifyNewMatches`;
+  - `playerTokens` con `enabled`, `orgs` y `links`.
+- **CDA-44.** En la tarjeta del jugador:
+  - «Pagó $X» va solo en su renglón, en celeste fijo;
+  - debajo, un renglón por organizador que cobró («Efectivo $4.000 · cobró …»), en el color de ese organizador.
+
+  El admin conserva el celeste; los demás reciben violeta, turquesa, etc. por orden de alta. Solo el admin los cambia, en Ajustes (`settings/colors`, `js/org-colors.js`).
+- **CDA-45.** No se puede anotar como titular a quien ya es titular en otro partido que se pisa en el horario, aunque sea de otro organizador. Se pisan los que empiezan a menos de una hora, el mismo día. Mensajes:
+  - Autoservicio: «Ya estás anotado en otro partido a esa hora»;
+  - organizador: «Ya está anotado en otro partido a esa hora».
+
+  La lista de espera no bloquea al anotarse. Al subir de la espera, si ya es titular en otro partido a esa hora se queda en la espera y pasa el siguiente que puede (`firstEligibleWaiting`). La promo nunca junta dos partidos que se pisan (`js/overlap.js`, `js/match-time.js`).
+- **CDA-46.** En la caja bordó de Próximos, «transf. después» va antes del monto, en el ámbar de «Transfiere después». Un nombre largo se corta con «…».
+
+Reglas nuevas:
+- `settings/colors`;
+- `matchPings`;
+- campos de `playerTokens`;
+- `dueAmount`/`duePromo` en filas que el organizador ve.
+
 **Actualizada para f7c-v295c** (4/12/2026): corrección de la regla de la promo con «Solo yo» de organizadores distintos. Si el jugador tiene ese día al menos un partido compartido (no «Solo»), todos sus partidos del día forman un solo grupo: Solo-A + Solo-B + un compartido es promo 3 por $12.000 ($4.000 cada uno). Dos compartidos más los dos Solo es la promo 3 más un partido ($17.000, $4.250 cada uno). Solo si ese día no hay ningún compartido, dos «Solo» de organizadores distintos no se juntan (cada organizador agrupa los suyos; un Solo suelto vale $5.000). Los «Solo» del mismo organizador se siguen juntando. Se saca la lógica del «Solo más temprano» de v295b. Solo cambia `sameDayTitulars` en `js/prices.js`. Sin cambios en `firestore.rules`.
 
 **Actualizada para f7c-v295b** (4/12/2026, corregida en v295c): en esta versión, si había «Solo yo» de organizadores distintos, un compartido se juntaba solo con el «Solo» más temprano y el otro «Solo» quedaba a precio de partido. Eso ya no vale: ver v295c. Sin cambios en `firestore.rules`.

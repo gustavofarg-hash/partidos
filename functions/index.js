@@ -7,7 +7,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const crypto = require('crypto');
-const { pushCopy, organizerUids, pushFields, actionDecision, ACTION_TTL_MS, recipientGroups, decisionWrites } = require('./logic');
+const { pushCopy, organizerUids, pushFields, actionDecision, ACTION_TTL_MS, recipientGroups, decisionWrites, newMatchTargets, newMatchesCopy } = require('./logic');
 
 initializeApp();
 
@@ -32,7 +32,8 @@ exports.notifySelfSignup = onDocumentCreated(
         const found = await db.collection('playerTokens').where('rosterId', '==', rosterId).get();
         found.forEach((doc) => {
           const token = String(doc.data()?.token || '');
-          if (token) tokens.push({ token, ref: doc.ref });
+          // v296: «Activar notificaciones» destildado apaga también este aviso.
+          if (token && doc.data()?.enabled !== false) tokens.push({ token, ref: doc.ref });
         });
       }
       const matchSnap = await db.doc(`matches/${ping.matchId}`).get();
@@ -229,3 +230,39 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
     res.status(500).json({ ok: false, error: 'no se pudo' });
   }
 });
+
+// v296 (CDA-43): partido nuevo visible (o uno oculto que se hizo visible). Un aviso por celular,
+// con todos los partidos del ping juntos, a los jugadores que activaron las notificaciones en
+// el Autoservicio de un organizador que participa en el partido.
+exports.notifyNewMatches = onDocumentCreated(
+  { document: 'matchPings/{pingId}', region: 'southamerica-east1' },
+  async (event) => {
+    const ping = event.data?.data() || null;
+    const ref = event.data?.ref;
+    const db = getFirestore();
+    const ids = Array.isArray(ping?.matchIds) ? [...new Set(ping.matchIds.map(String))].slice(0, 20) : [];
+    if (!ids.length) {
+      if (ref) await ref.delete().catch(() => {});
+      return;
+    }
+    const snaps = await Promise.all(ids.map((id) => db.doc(`matches/${id}`).get()));
+    const matches = snaps.filter((snap) => snap.exists).map((snap) => ({ id: snap.id, ...snap.data() }));
+    const found = await db.collection('playerTokens').where('enabled', '==', true).get();
+    const docs = [];
+    found.forEach((doc) => docs.push({ ref: doc.ref, data: doc.data() || {} }));
+    const project = cloudProject();
+    const targets = newMatchTargets(matches, docs.map((row) => row.data), Date.now());
+    for (const target of targets) {
+      const copy = newMatchesCopy(target.matches, target.path, project);
+      const res = await getMessaging().sendEachForMulticast({
+        tokens: [target.token],
+        data: pushFields('nuevo-partido', copy, { tag: `matches-${event.params.pingId}` }),
+      });
+      const code = res.responses[0]?.error?.code || '';
+      if (code === 'messaging/registration-token-not-registered' || code === 'messaging/invalid-registration-token') {
+        await Promise.all(target.refs.map((index) => docs[index].ref.delete().catch(() => {})));
+      }
+    }
+    if (ref) await ref.delete().catch(() => {});
+  },
+);

@@ -99,7 +99,7 @@ test('tres organizadores con Solo y un compartido: los cuatro forman un solo gru
 test('invariantes: con un compartido, todos juntos; sin compartido, dos Solo de organizadores distintos no se mezclan; el grupo es simétrico', () => {
   const pool = [
     solo('s1', '16:00', ANA), solo('s2', '17:00', BRUNO), solo('s3', '18:00', ANA), solo('s4', '19:00', CARLA),
-    shared('h1', '16:30'), shared('h2', '18:30', BRUNO), shared('h3', '20:00', CARLA),
+    shared('h1', '20:00'), shared('h2', '21:00', BRUNO), shared('h3', '22:00', CARLA),
   ];
   const ownerOf = (id) => { const x = pool.find((p) => p.id === id); return x.viewers[0] === '*' ? '' : x.createdByUid; };
   for (let mask = 1; mask < 1 << pool.length; mask += 1) {
@@ -132,10 +132,10 @@ test('v295 sin cambios: Solo+compartido sigue con promo; Solo+Solo del mismo org
   assert.equal(share(players[0], players, matches), 4500);
 });
 
-test('versión f7c-v295c; las reglas no cambian', () => {
-  assert.match(sw, /const VERSION = 'f7c-v295c';/);
+test('versión f7c-v296; las reglas no cambian', () => {
+  assert.match(sw, /const VERSION = 'f7c-v296';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
-  assert.match(app, /const APP_VERSION = 'f7c-v295c';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v296';/);
   assert.match(rules, /\(playerPhoneMetaSame\(\) \|\| isPlayerCreator\(\) \|\| legacyPhoneMoveOk\(\)\)/);
   const prices = readFileSync(new URL('../js/prices.js', import.meta.url), 'utf8');
   assert.doesNotMatch(prices, /const anchor = soloOwner/);
