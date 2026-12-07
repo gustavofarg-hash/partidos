@@ -54,7 +54,7 @@ export async function registerOrganizerPush(store) {
   return { ok: true, token };
 }
 
-export async function registerPlayerPush(store, rosterId) {
+export async function registerPlayerPush(store, rosterId, state) {
   const vapidKey = String(FCM_VAPID_KEY || '').trim();
   if (!vapidKey) return { ok: false, reason: 'no-vapid' };
   const owner = String(rosterId || '').trim();
@@ -72,6 +72,6 @@ export async function registerPlayerPush(store, rosterId) {
   const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
   const token = await getToken(getMessaging(app), { vapidKey, serviceWorkerRegistration: reg });
   if (!token) return { ok: false, reason: 'no-token' };
-  await store.savePlayerPushToken(owner, token);
+  await store.savePlayerPushToken(owner, token, state);
   return { ok: true, token };
 }

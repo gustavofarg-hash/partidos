@@ -2,13 +2,17 @@ import { ACCESS_CODE, VENUE } from '../config.js';
 import * as appConfig from '../config.js';
 import { createStore } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
+import { ORG_COLORS, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
+import { selfPayLines } from './self-pay.js';
+import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
+import { nextNotifyState, notifyChecked, readNotifyState, writeNotifyState } from './player-notify.js';
 import { normalizePhone, displayFromWa, WA_CHOICE_KEY, waSendUrl } from './phone.js';
 import { usualPlayers } from './regulars.js';
 import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentCollectorLines, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -57,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v295c';
+const APP_VERSION = 'f7c-v296';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -355,6 +359,7 @@ function run(p, okMsg, deniedMsg) {
     // v256: qué paso falló y en qué documento. En la consola para todos; en el aviso, solo el admin.
     if (saveStepText(e)) console.error('Guardado: falló ' + saveStepText(e));
     if (e?.code === 'already-in-match') toast(e.message || ALREADY_IN_MATCH);
+    else if (e?.code === 'overlap') toast(e.message);
     else if (e?.code === 'suspended') askNotice(e.message || SUSPENDED_TEXT);
     else if (e?.paymentWrite) toast(paymentFailureText(e, e.playerId), 4500);
     else if (deniedMsg && isPermissionDenied(e)) toast(deniedMsg);
@@ -974,12 +979,24 @@ function inviteClass(player) {
   for (let i = 0; i < hostId.length; i++) hash = (hash * 33 + hostId.charCodeAt(i)) >>> 0;
   return ` invite-${hash % 6}${isGuest(player) ? ' guest-row' : ' host-row'}`;
 }
+/** v296: color de cada organizador (uid → clave). El admin, celeste; los demás, por orden de alta. */
+function orgColors() {
+  return orgColorMap(app.users, app.orgColorsSaved);
+}
 function payMarkup(player, { hidePending = false } = {}) {
   const pending = hidePending ? '' : pendingStatusText(player);
   const waiting = awaitingText(player);
   const headline = paymentHeadline(player);
   const cls = player.paid === true ? 'ok' : 'no';
-  const line = headline ? `<div class="pay-line ${cls}">${esc(headline)}</div>` : '';
+  // v296: «Pagó $X» solo en su renglón (celeste fijo) y abajo un renglón por organizador que cobró, en su color.
+  const collected = paymentCollectorLines(player);
+  const colors = collected ? orgColors() : null;
+  const line = collected
+    ? `<div class="pay-line ok">${esc(collected.head)}</div>${collected.lines.map((item) => {
+      const key = orgColorFor(item.name, app.users, colors);
+      return `<div class="pay-line pay-by${key ? ` org-c-${key}` : ''}">${esc(item.text)}</div>`;
+    }).join('')}`
+    : (headline ? `<div class="pay-line ${cls}">${esc(headline)}</div>` : '');
   const badge = pending ? `<div class="pay-pending">${esc(pending)}</div>` : '';
   const hold = waiting ? `<div class="pay-pending" id="pay-awaiting">${esc(waiting)}</div>` : '';
   return line + badge + hold;
@@ -1688,7 +1705,9 @@ function oweBox(m) {
   const rows = debt.rows.map((row) => {
     const player = app.players.find((item) => item.id === row.id);
     const name = player ? shownName(player) : row.name;
-    return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span>${player ? suspendedName(player, name) : esc(name)}</span><b>${esc(formatARS(row.owed))}</b></button></li>`;
+    // v296: «transf. después» antes del monto, en el ámbar de «Transfiere después»; el nombre largo se corta con «…».
+    const later = player && paymentParts(player).pending > 0 ? '<i class="owe-mark">transf. después</i>' : '';
+    return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b></button></li>`;
   }).join('');
   return `<div class="owe-box${open ? ' open' : ''}" data-owe="${esc(m.id)}">
     <button type="button" class="owe-toggle" data-owe-toggle="${esc(m.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Ocultar quién falta pagar' : 'Ver quién falta pagar'}">
@@ -3405,6 +3424,45 @@ function usageMeterHtml(doc) {
   }).join('');
   return `<section id="usage-meter"><p class="hint">Estimación. Cada teléfono suma lo que contó hoy; puede ir unos minutos atrás.</p><p id="usage-line">${esc(usageSummary(doc))}</p>${bars}</section>`;
 }
+/** v296: el admin elige el color de cada organizador (lo que se ve en «cobró X»). */
+function orgColorFormHtml() {
+  const staff = staffUsers(app.users);
+  if (!staff.length) return '';
+  const colors = orgColors();
+  return `<form id="org-color-form" novalidate>
+      <p class="hint">Colores de los organizadores. Se ven en «cobró …» en la tarjeta del jugador.</p>
+      ${staff.map((user) => `<label class="org-color-row"><span class="org-color-name org-c-${esc(colors[user.uid] || 'celeste')}">${esc(user.name || user.email || 'Organizador')}</span>
+        <select data-org-color="${esc(user.uid)}" aria-label="Color de ${esc(user.name || 'organizador')}">
+          ${ORG_COLORS.map((item) => `<option value="${item.key}"${colors[user.uid] === item.key ? ' selected' : ''}>${esc(item.label)}</option>`).join('')}
+        </select></label>`).join('')}
+      <div class="err" id="org-color-err"></div>
+      <button class="btn" type="submit">Guardar colores</button>
+    </form>`;
+}
+function bindOrgColorForm() {
+  const form = $('#org-color-form');
+  if (!form) return;
+  form.querySelectorAll('[data-org-color]').forEach((select) => {
+    select.onchange = () => {
+      const label = select.closest('.org-color-row')?.querySelector('.org-color-name');
+      if (label) label.className = `org-color-name org-c-${select.value}`;
+    };
+  });
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const picks = {};
+    form.querySelectorAll('[data-org-color]').forEach((select) => { picks[select.dataset.orgColor] = select.value; });
+    const record = orgColorRecord(picks, app.users);
+    $('#org-color-err').textContent = '';
+    Promise.resolve(app.store.setOrgColors?.(record)).then((saved) => {
+      app.orgColorsSaved = saved || record;
+      toast('Colores guardados');
+      render();
+    }).catch((error) => {
+      $('#org-color-err').textContent = isPermissionDenied(error) ? 'Solo el administrador puede cambiar los colores.' : (error?.message || 'No se pudieron guardar los colores.');
+    });
+  };
+}
 function openSettings() {
   if (!app.session?.user) return;
   const demo = app.session?.mode !== 'firebase';
@@ -3429,6 +3487,7 @@ function openSettings() {
       <div class="err" id="signup-limit-err"></div>
       <button class="btn" type="submit">Guardar límite</button>
     </form>` : ''}
+    ${app.role === 'admin' ? orgColorFormHtml() : ''}
     <label class="field" id="text-size-field"><span>Tamaño del texto</span>
       <select id="set-text-size" aria-label="Tamaño del texto">
         ${TEXT_SIZES.map((step, i) => `<option value="${i}"${i === readTextSize() ? ' selected' : ''}>${esc(step.label)}</option>`).join('')}
@@ -3499,6 +3558,7 @@ function openSettings() {
       });
     };
   }
+  bindOrgColorForm();
   const sizePick = $('#set-text-size');
   if (sizePick) sizePick.onchange = () => { saveTextSize(Number(sizePick.value)); syncTextSize(); };
   const themePick = $('#set-theme');
@@ -4226,7 +4286,11 @@ function openHistoryImportPreview(text, found) {
         }, app.who);
         const match = matchById(id) || { id, date: item.date, time: item.time, capacity: 14, venueId: DEFAULT_VENUE_ID };
         for (const raw of item.players) {
-          const pid = await app.store.addPlayer(match, importedPlayerFields(raw), app.who, { forceMain: true });
+          let pid = '';
+          try { pid = await app.store.addPlayer(match, importedPlayerFields(raw), app.who, { forceMain: true }); } catch (error) {
+            if (error?.code === 'overlap') { toast(`${raw?.name || 'Jugador'}: ${error.message}`); continue; }
+            throw error;
+          }
           await applyAutoCredit(pid);
         }
         n += 1;
@@ -6059,8 +6123,8 @@ function renderPlayerSignup(person) {
       ${app.guestMatchError ? `<p class="self-error" role="alert">${esc(app.guestMatchError)}</p>` : ''}
       ${!app.guestMatchError && app.guestHiddenError ? '<p class="self-error" role="alert" id="self-hidden-error">No se pudieron cargar algunos partidos. Probá de nuevo en un rato.</p>' : ''}
       ${confirmNoticesHtml(person)}
-      ${playerPushHtml()}
       ${list || '<p class="empty-wait" id="self-empty">No hay partidos próximos.</p>'}
+      ${playerPushHtml(person)}
     </article>`);
   if (painted !== false) {
     bindSelfSignup(person);
@@ -6106,35 +6170,62 @@ function foreignPendingText(player) {
   return `Se anotó con el enlace de ${first || 'otro organizador'}: lo confirma o rechaza esa persona.`;
 }
 
-function playerPushHtml() {
-  if (!playerPushAvailable()) return '';
+// v296 (CDA-43): «Activar notificaciones», debajo de la lista. Tildado: avisos de partidos nuevos del
+// organizador de este link y de «te confirmaron». Destildado: ningún aviso.
+function playerNotifyState(person) {
+  return readNotifyState(localStorage, person?.id);
+}
+function playerPushHtml(person) {
+  // v296: en /prueba/ se ve el casillero aunque no haya clave VAPID (ahí el aviso no llega).
+  if (!playerPushAvailable() && !isTrialPage()) return '';
   const hint = iosPushHint();
   const denied = playerPushDeniedNotice();
-  return `<div class="player-push"><button type="button" class="btn" id="player-push">Avisarme cuando me confirmen</button>${hint ? `<p class="player-push-hint" id="player-push-ios">${esc(hint)}</p>` : ''}<p class="player-push-hint" id="player-push-msg"${denied ? '' : ' hidden'}>${denied ? esc(denied) : ''}</p></div>`;
+  const trial = isTrialPage() && !playerPushAvailable();
+  const trialHint = trial ? 'En esta copia de prueba el aviso no llega al celular.' : '';
+  const on = notifyChecked(playerNotifyState(person), linkOrganizer()?.uid || '') && !denied;
+  return `<div class="player-push"><label class="checkline" id="player-notify-line"><input type="checkbox" id="player-notify"${on ? ' checked' : ''}><span>Activar notificaciones</span></label>${hint ? `<p class="player-push-hint" id="player-push-ios">${esc(hint)}</p>` : ''}${trialHint ? `<p class="player-push-hint" id="player-push-trial">${esc(trialHint)}</p>` : ''}<p class="player-push-hint" id="player-push-msg"${denied ? '' : ' hidden'}>${denied ? esc(denied) : ''}</p></div>`;
 }
 
 function bindPlayerPush(person) {
-  const btn = $('#player-push');
-  if (!btn) return;
-  btn.onclick = async () => {
-    btn.disabled = true;
+  const box = $('#player-notify');
+  if (!box) return;
+  box.onchange = async () => {
+    const want = box.checked === true;
     const msg = $('#player-push-msg');
+    const before = playerNotifyState(person);
+    const orgUid = linkOrganizer()?.uid || '';
+    box.disabled = true;
     try {
-      const result = await registerPlayerPush(app.store, person.id);
-      if (result.ok) {
-        btn.textContent = 'Te vamos a avisar';
+      if (!want) {
+        const next = nextNotifyState(before, { on: false });
+        writeNotifyState(localStorage, person.id, next);
+        if (next.token) await app.store.savePlayerPushToken(person.id, next.token, next);
         if (msg) msg.hidden = true;
         return;
       }
-      btn.disabled = false;
+      const next = nextNotifyState(before, { on: true, orgUid, path: location.hash });
+      if (!playerPushAvailable()) {
+        writeNotifyState(localStorage, person.id, next);
+        if (msg) { msg.hidden = false; msg.textContent = 'En esta copia de prueba el aviso no llega al celular.'; }
+        return;
+      }
+      const result = await registerPlayerPush(app.store, person.id, next);
+      if (result.ok) {
+        writeNotifyState(localStorage, person.id, { ...next, token: result.token || next.token });
+        if (msg) msg.hidden = true;
+        return;
+      }
+      box.checked = false;
       if (!msg) return;
       msg.hidden = false;
-      msg.textContent = result.reason === 'denied' ? (playerPushDeniedNotice('denied') || 'El navegador no deja mostrar avisos.') : 'No se pudo activar el aviso.';
+      msg.textContent = result.reason === 'denied' ? (playerPushDeniedNotice('denied') || 'El navegador no deja mostrar avisos.') : 'No se pudieron activar las notificaciones.';
     } catch (error) {
-      btn.disabled = false;
+      box.checked = !want;
       if (!msg) return;
       msg.hidden = false;
       msg.textContent = writeFailureText(error);
+    } finally {
+      box.disabled = false;
     }
   };
 }
@@ -6159,6 +6250,10 @@ function selfSignupSection(person) {
   if (!rows.length) return '<ul class="slots" id="self-list"></ul>';
   const items = rows.map(({ match, player, action, note, status, lock }) => {
     const statusHtml = note ? `<p class="self-status ${esc(status || '')}">${esc(note)}</p>` : '';
+    // v296 (CDA-42): debajo de «Confirmado», el estado del pago. Solo texto de color.
+    const payHtml = status === 'confirmed' && player
+      ? selfPayLines(player, match).map((line) => `<p class="self-pay ${esc(line.cls)}">${esc(line.text)}</p>`).join('')
+      : '';
     const fail = app.selfSignupError?.matchId === match.id ? app.selfSignupError.text : '';
     const failHtml = fail ? `<p class="self-error" role="alert">${esc(fail)}</p>` : '';
     const lockHtml = lock ? `<p class="self-note">${esc(lock)}</p>` : '';
@@ -6177,6 +6272,7 @@ function selfSignupSection(person) {
         <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span></p>
         <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
         ${statusHtml}
+        ${payHtml}
         ${failHtml}
         ${lockHtml}
       </div>
@@ -6203,7 +6299,7 @@ function organizerDropPhone(match) {
 
 function selfSignupFailureText(kind, error) {
   const code = String(error?.code || '');
-  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer') {
+  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer' || code === 'overlap') {
     return String(error?.message || 'No se pudo guardar');
   }
   // v293: las reglas negaron el alta (no se sabía de antemano). Texto claro, no el genérico.
@@ -6460,6 +6556,7 @@ function bindPartidos(person) {
           if (!again.willWait) await applyAutoCredit(pid);
         } catch (error) {
           if (error?.code === 'already-in-match') { toast(error.message || ALREADY_IN_MATCH); continue; }
+          if (error?.code === 'overlap') { toast(error.message); continue; }
           throw error;
         }
       }
@@ -6853,7 +6950,8 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     let offset = 0;
     for (const friend of todo) {
       const thereSignup = match.id === source?.id ? signup : signupForMatch(match, signup, actor());
-      const friendId = await app.store.addPlayer(match, {
+      let friendId = '';
+      try { friendId = await app.store.addPlayer(match, {
         ...thereSignup,
         name: friend.name,
         shortName: friend.shortName || '',
@@ -6865,7 +6963,10 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
         invitedBy: host.id,
         invitedByName: host.name,
         guestAuto: friend.guestAuto === true,
-      }, app.who, { waiting: offset >= place.main });
+      }, app.who, { waiting: offset >= place.main }); } catch (error) {
+        if (error?.code === 'overlap') { notes.push(`${label}: ${friend.name}: ${error.message}`); continue; }
+        throw error;
+      }
       if (offset < place.main) await applyAutoCredit(friendId);
       offset += 1;
     }
@@ -9720,7 +9821,14 @@ async function unwindPromoPayment(player) {
 
 async function markPaidNoPlay(m, p) {
   if (!m || !p || isNoPlay(p) || isWaiting(p) || !canAdd(m, actor().uid)) return;
-  const top = waitingOf(m.id)[0];
+  const top = firstEligibleWaiting({
+    match: m,
+    waiting: waitingOf(m.id),
+    players: app.players,
+    matches: knownMatches(),
+    roster: app.roster,
+    skipIds: [p.id],
+  });
   const mainLeft = playersOf(m.id).filter((item) => item.id !== p.id).length;
   const needsPromote = !!top && mainLeft < capOf(m);
   const go = (promote) => {
@@ -10021,7 +10129,14 @@ async function removeMatchPlayer(m, p) {
   }
   const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${friends.map((item) => item.name).join(', ')})?`);
   const dropping = new Set([p.id, ...(dropFriends ? friends.map((item) => item.id) : [])]);
-  const top = waitingOf(m.id).find((item) => !dropping.has(item.id));
+  const top = firstEligibleWaiting({
+    match: m,
+    waiting: waitingOf(m.id).filter((item) => !dropping.has(item.id)),
+    players: app.players,
+    matches: knownMatches(),
+    roster: app.roster,
+    skipIds: [...dropping],
+  });
   const mainLeft = playersOf(m.id).filter((item) => !dropping.has(item.id)).length;
   const needsPromote = fromMain && !!top && mainLeft < capOf(m);
   const go = (promote) => {
@@ -10356,6 +10471,11 @@ async function boot() {
     $('#demo-banner').hidden = app.store.mode === 'firebase';
     app.store.setActor(app.session.user);
     app.store.setLogStaff(app.users);
+    // v296: colores de los organizadores («cobró X»).
+    Promise.resolve(app.store.loadOrgColors?.()).then((saved) => {
+      app.orgColorsSaved = saved || { byUid: {} };
+      if (app.loaded) render();
+    }).catch(() => {});
     if (app.store.mode === 'firebase') {
       const offline = () => { if (app.session?.user) showConnectionNotice({ code: 'offline' }); };
       window.addEventListener('offline', offline);

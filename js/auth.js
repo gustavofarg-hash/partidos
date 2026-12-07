@@ -36,6 +36,9 @@ export function publicUser(uid, user) {
     name: user.name || '',
     role: user.role === 'admin' ? 'admin' : 'organizer',
     active: user.active !== false,
+    // v296: el orden de alta fija el color de cada organizador.
+    createdAt: typeof user.createdAt === 'number' ? user.createdAt
+      : (typeof user.createdAt?.toMillis === 'function' ? user.createdAt.toMillis() : null),
   };
 }
 
