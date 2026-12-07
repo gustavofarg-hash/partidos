@@ -112,6 +112,9 @@ import { isShortCode } from './short.js';
 import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, guestMatchConflict, phoneTakenText, selfAlreadyInMatch, selfSignupPlayerId, inviteBlock, isAutoGuestName, sameDayPromoGuestEditPatches, sameDayPromoGuestNickPatches } from './guests.js';
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
+import { overlapConflict, overlapError } from './overlap.js';
+import { duePatches } from './self-pay.js';
+import { playerTokenRecord } from './player-notify.js';
 import { fichaPhonePatch, ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
 import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
@@ -261,6 +264,17 @@ function refuseSuspended(suspensions, roster, match, data) {
   if (blockingSuspensions(suspensions, match, rosterId).length) {
     throw Object.assign(new Error(SUSPENDED_TEXT), { code: 'suspended' });
   }
+}
+/** v296 (CDA-43): ids de los partidos que avisan «Nuevo partido» (visibles, no cancelados, desde hoy). */
+export function newMatchPingIds(rows, today) {
+  return (rows || [])
+    .filter((row) => row?.id && row.playerVisible !== false && row.cancelled !== true && String(row.date || '') >= String(today || ''))
+    .map((row) => String(row.id))
+    .slice(0, 20);
+}
+/** v296: titular en otro partido que se pisa en el horario (cualquier organizador). La espera no bloquea. */
+function refuseOverlap({ person, match, players, matches, roster }, self) {
+  if (overlapConflict({ person, match, players, matches, roster })) throw overlapError(self);
 }
 function refuseSelfDuplicate(mates, person) {
   if (selfAlreadyInMatch(mates, person)) throw Object.assign(new Error(ALREADY_SIGNED_UP), { code: 'already-in-match' });
@@ -1103,6 +1117,15 @@ class LocalStore {
     const selfHold = opts.selfPending === true;
     if (selfHold && mainCount >= cap) throw Object.assign(new Error('El partido se completó.'), { code: 'match-full' });
     const waiting = selfHold || opts.forceMain === true || opts.noPlay === true ? false : (opts.waiting === true || mainCount >= cap);
+    if (!waiting && opts.noPlay !== true) {
+      refuseOverlap({
+        person: data,
+        match: { id: match.id, ...(db.matches[match.id] || {}), ...match },
+        players: Object.entries(db.players).map(([pid, row]) => ({ id: pid, ...row })),
+        matches: Object.entries(db.matches || {}).map(([mid, row]) => ({ id: mid, ...row })),
+        roster: Object.entries(db.roster || {}).map(([rid2, row]) => ({ id: rid2, ...row })),
+      }, selfHold || opts.selfSignup === true);
+    }
     const rosterId = String(data.rosterId || '').trim();
     const hold = (opts.tentative === true || selfHold) && !waiting && opts.noPlay !== true;
     const player = {
@@ -1137,7 +1160,32 @@ class LocalStore {
       player.phoneOwnerUid = '';
       player.phoneShared = false;
     }
-    this._save(db); return id;
+    this._save(db);
+    if (!waiting && opts.noPlay !== true && !selfHold) await this.refreshDue(id);
+    return id;
+  }
+  /** v296 (CDA-42): lo que debe guardado en la fila confirmada, y la promo del día en sus otras filas. */
+  async refreshDue(id, fallback = null, excludeIds = []) {
+    try {
+      const db = this._load();
+      const list = (name) => Object.entries(db[name] || {}).map(([key, row]) => ({ id: key, ...row }));
+      const players = list('players');
+      const player = players.find((row) => row.id === id) || fallback;
+      if (!player) return;
+      const patches = duePatches({ player, players, matches: list('matches'), roster: list('roster'), prices: db.settings?.prices, excludeIds });
+      if (!patches.length) return;
+      const now = Date.now();
+      for (const { id: rowId, patch } of patches) {
+        if (db.players[rowId]) Object.assign(db.players[rowId], patch, { updatedAt: now });
+      }
+      this._save(db);
+    } catch { /* el monto es una ayuda para el Autoservicio: no frena el alta */ }
+  }
+  /** v296: al bajarse, se recalcula lo que debe en sus otros partidos del día (la promo). */
+  async refreshDueAfterExit(player) {
+    if (!player) return;
+    const id = String(player.id || '');
+    await this.refreshDue(id, player, id ? [id] : []);
   }
   _chargeSignupRate(db, rosterId, now = Date.now()) {
     const id = String(rosterId || '').trim();
@@ -1150,6 +1198,16 @@ class LocalStore {
   }
   async loadSignupLimit() {
     return signupLimitFrom(this._load().settings?.signup);
+  }
+  async loadOrgColors() {
+    return this._load().settings?.colors || { byUid: {} };
+  }
+  async setOrgColors(record) {
+    const db = this._load();
+    db.settings ||= {};
+    db.settings.colors = { byUid: { ...(record?.byUid || {}) } };
+    this._save(db);
+    return db.settings.colors;
   }
   async setSignupLimit(input) {
     const rec = signupLimitRecord(input);
@@ -1167,6 +1225,15 @@ class LocalStore {
     const org = linkStamp(organizer, person);
     const denied = selfJoinDenial({ match, person, organizerUid: org?.uid });
     if (denied) throw denied;
+    if (waiting !== true) {
+      refuseOverlap({
+        person: { ...person, rosterId, id: undefined },
+        match: { id: match.id, ...(db.matches[match.id] || {}), ...match },
+        players: Object.entries(db.players || {}).map(([pid, row]) => ({ id: pid, ...row })),
+        matches: Object.entries(db.matches || {}).map(([mid, row]) => ({ id: mid, ...row })),
+        roster: Object.entries(db.roster || {}).map(([rid2, row]) => ({ id: rid2, ...row })),
+      }, true);
+    }
     this._chargeSignupRate(db, rosterId);
     this._save(db);
     const id = await this.addPlayer(match, {
@@ -1223,13 +1290,13 @@ class LocalStore {
     this._save(db);
     return id;
   }
-  async savePlayerPushToken(rosterId, token) {
+  async savePlayerPushToken(rosterId, token, state = { on: true, orgs: [], links: {} }) {
     const owner = String(rosterId || '').trim();
     const id = tokenDocId(owner, token);
     if (!id) return '';
     const db = this._load();
     db.playerTokens ||= {};
-    db.playerTokens[id] = { rosterId: owner, token: String(token), updatedAt: Date.now() };
+    db.playerTokens[id] = playerTokenRecord(owner, token, state);
     this._save(db);
     return id;
   }
@@ -1600,20 +1667,32 @@ class LocalStore {
     this._save(db);
   }
   async promoteFromWaiting(id) {
-    const before = this._load().players[id];
+    const db = this._load();
+    const before = db.players[id];
     const wasWaiting = before?.waiting === true;
+    if (wasWaiting) {
+      const list = (name) => Object.entries(db[name] || {}).map(([key, row]) => ({ id: key, ...row }));
+      refuseOverlap({
+        person: { id, ...before },
+        match: { id: before.matchId, ...(db.matches[before.matchId] || {}) },
+        players: list('players'),
+        matches: list('matches'),
+        roster: list('roster'),
+      }, false);
+    }
     await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), ...promotedByPatch(before, this._actor()) });
     if (!wasWaiting) return;
-    const db = this._load();
-    const row = db.players[id];
+    await this.refreshDue(id);
+    const snap = this._load();
+    const row = snap.players[id];
     if (!row) return;
-    const match = db.matches[row.matchId];
-    this._pushLogs(db, [partidoEntry(this._actor(), match ? { id: row.matchId, ...match } : { id: row.matchId }, this._venuesOf(db), {
+    const match = snap.matches[row.matchId];
+    this._pushLogs(snap, [partidoEntry(this._actor(), match ? { id: row.matchId, ...match } : { id: row.matchId }, this._venuesOf(snap), {
       type: 'pasó de lista de espera al partido',
-      ...playerLogFields({ id, ...row }, this._matesOf(db, row.matchId), this._logRoster(db)),
+      ...playerLogFields({ id, ...row }, this._matesOf(snap, row.matchId), this._logRoster(snap)),
       detail: '',
     })]);
-    this._save(db);
+    this._save(snap);
   }
   async moveToWaiting(id, order) {
     const before = this._load().players[id];
@@ -1630,6 +1709,7 @@ class LocalStore {
       detail: '',
     })]);
     this._save(db);
+    await this.refreshDue(id, { id, ...row });
   }
   async setNoPlay(id, on) {
     const next = on === true;
@@ -1660,6 +1740,7 @@ class LocalStore {
       actorUid: this._actor().uid,
     }, { mates: this._matesOf(db, player.matchId), roster: this._logRoster(db) })]);
     this._save(db);
+    await this.refreshDue(id);
   }
   async ensureConfirmToken(id) {
     const p = this._load().players[id];
@@ -1707,6 +1788,7 @@ class LocalStore {
     ensureContacts(db);
     delete db.contacts.players[id];
     this._save(db);
+    if (player && player.waiting !== true) await this.refreshDueAfterExit({ id, ...player });
   }
   _rosterPhone(db, id) {
     return db.contacts?.roster?.[id]?.phone || db.roster?.[id]?.phone || '';
@@ -4655,7 +4737,20 @@ export class FirebaseStore {
     const body = await this._playerKeyPatch(matchDoc(data, who));
     await setDoc(doc(this.db, 'matches', id), body);
     await this._appendLogs([partidoEntry(this._actor(), { id, ...body }, this.state.venues, { type: 'nuevo partido' })]);
+    await this._pingNewMatches([{ id, ...body }]);
     return id;
+  }
+  /**
+   * v296 (CDA-43): avisa a los jugadores que activaron las notificaciones (la función manda el push).
+   * Un solo ping para varios partidos creados juntos. Solo partidos visibles, no cancelados y por venir.
+   */
+  async _pingNewMatches(rows) {
+    try {
+      const ids = newMatchPingIds(rows, todayISO());
+      if (!ids.length || !this.actor?.uid || this._guest) return;
+      const { doc, setDoc } = this.fs;
+      await setDoc(doc(this.db, 'matchPings', rid()), { matchIds: ids, byUid: this.actor.uid, createdAt: Date.now() });
+    } catch { /* sin el ping no suena el celular; el partido queda creado */ }
   }
   async saveCompensation(date, body) {
     const { doc, setDoc } = this.fs;
@@ -4676,6 +4771,7 @@ export class FirebaseStore {
     }
     await batch.commit();
     await this._appendLogs(rows.map((match) => partidoEntry(this._actor(), match, this.state.venues, { type: 'nuevo partido' })));
+    await this._pingNewMatches(rows);
     return out;
   }
   async updateMatch(id, data, who) {
@@ -4721,6 +4817,8 @@ export class FirebaseStore {
     const detail = matchEditDetail(cur, next);
     if (detail) logged.push(partidoEntry(this._actor(), next, this.state.venues, { type: 'partido editado', detail }));
     await this._appendLogs(logged);
+    // v296: un partido oculto que se hace visible avisa como uno nuevo.
+    if (cur.playerVisible === false && next.playerVisible !== false) await this._pingNewMatches([next]);
   }
   async deleteMatch(id) {
     const local = this.state.players.filter((p) => p.matchId === id).length;
@@ -4846,6 +4944,15 @@ export class FirebaseStore {
     const selfHold = opts.selfPending === true;
     if (selfHold && mainCount >= cap) throw Object.assign(new Error('El partido se completó.'), { code: 'match-full' });
     const waiting = selfHold || opts.forceMain === true || opts.noPlay === true ? false : (opts.waiting === true || mainCount >= cap);
+    if (!waiting && opts.noPlay !== true) {
+      refuseOverlap({
+        person: data,
+        match: this.state.matches.find((item) => item.id === match.id) || match,
+        players: this.state.players,
+        matches: this.state.matches,
+        roster: this.state.roster || [],
+      }, selfHold || opts.selfSignup === true);
+    }
     const token = newConfirmToken();
     const rosterId = String(data.rosterId || '').trim();
     const hold = (opts.tentative === true || selfHold) && !waiting && opts.noPlay !== true;
@@ -4909,7 +5016,32 @@ export class FirebaseStore {
       ...playerLogFields({ id: ref.id, ...player }, [...mates, { id: ref.id, ...player }], this._logRoster()),
       detail: opts.noPlay === true ? 'No jugó pero pagó' : selfSignupDetail(player, waiting),
     })]));
+    if (!waiting && opts.noPlay !== true && !selfHold) await this.refreshDue(ref.id, { id: ref.id, ...player });
     return ref.id;
+  }
+  /**
+   * v296 (CDA-42): guarda en la fila confirmada lo que debe (dueAmount, duePromo) y recalcula sus
+   * otras filas del día (la promo reparte). Una fila que este organizador no puede tocar queda como estaba.
+   */
+  async refreshDue(id, fallback = null, excludeIds = []) {
+    try {
+      const known = this.state.players.some((row) => row.id === id);
+      const players = known || !fallback ? this.state.players : [...this.state.players, fallback];
+      const player = players.find((row) => row.id === id) || fallback;
+      if (!player) return;
+      const patches = duePatches({ player, players, matches: this.state.matches, roster: this.state.roster || [], prices: this.state.prices, excludeIds });
+      const { doc, updateDoc } = this.fs;
+      for (const { id: rowId, patch } of patches) {
+        try { await updateDoc(doc(this.db, 'players', rowId), { ...patch, updatedAt: Date.now() }); }
+        catch { /* fila de otro organizador sin permiso: queda como estaba */ }
+      }
+    } catch { /* el monto es una ayuda para el Autoservicio: no frena el alta */ }
+  }
+  /** v296: al bajarse, se recalcula lo que debe en sus otros partidos del día (la promo). */
+  async refreshDueAfterExit(player) {
+    if (!player) return;
+    const id = String(player.id || '');
+    await this.refreshDue(id, player, id ? [id] : []);
   }
   /** Huella de la ficha (la ve el organizador y, en su enlace, el jugador). */
   _rosterPhoneKey(rosterId) {
@@ -5023,6 +5155,29 @@ export class FirebaseStore {
     this._signupLimit = await this._signupLimitPromise;
     return this._signupLimit;
   }
+  // v296: colores de los organizadores (settings/colors). Lo leen los organizadores; lo cambia el admin.
+  async loadOrgColors({ fresh = false } = {}) {
+    if (fresh) this._orgColorsPromise = null;
+    if (!this._orgColorsPromise) {
+      this._orgColorsPromise = (async () => {
+        try {
+          const { doc, getDoc } = this.fs;
+          const snap = await getDoc(doc(this.db, 'settings', 'colors'));
+          return snap.exists() ? { byUid: { ...(snap.data()?.byUid || {}) } } : { byUid: {} };
+        } catch {
+          return { byUid: {} };
+        }
+      })();
+    }
+    return this._orgColorsPromise;
+  }
+  async setOrgColors(record) {
+    const { doc, setDoc, serverTimestamp } = this.fs;
+    const byUid = { ...(record?.byUid || {}) };
+    await setDoc(doc(this.db, 'settings', 'colors'), { byUid, updatedAt: serverTimestamp(), updatedBy: this.actor?.uid || '' });
+    this._orgColorsPromise = Promise.resolve({ byUid });
+    return { byUid };
+  }
   async setSignupLimit(input) {
     const rec = signupLimitRecord(input);
     if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-signup-limit' });
@@ -5059,6 +5214,7 @@ export class FirebaseStore {
     refuseSelfDuplicate(this.state.players.filter((row) => row.matchId === match.id), { ...person, id: rosterId });
     const org = linkStamp(organizer, person);
     const id = selfSignupPlayerId(match.id, rosterId) || rid();
+    if (waiting !== true) refuseOverlap({ person: { ...person, rosterId, id: undefined }, match, players: this.state.players, matches: this.state.matches, roster: this.state.roster || [] }, true);
     await this._chargeSignupRate(rosterId, id);
     const playerId = await this.addPlayer(match, {
       name: person?.name || '',
@@ -5114,12 +5270,13 @@ export class FirebaseStore {
     await setDoc(doc(this.db, 'organizerTokens', id), { uid, token: String(token), updatedAt: Date.now() });
     return id;
   }
-  async savePlayerPushToken(rosterId, token) {
+  // v296: con enabled (Activar notificaciones), los organizadores suscriptos y el link de cada uno.
+  async savePlayerPushToken(rosterId, token, state = { on: true, orgs: [], links: {} }) {
     const owner = String(rosterId || '').trim();
     const id = tokenDocId(owner, token);
     if (!id) return '';
     const { doc } = this.fs;
-    await this._guestSet(doc(this.db, 'playerTokens', id), { rosterId: owner, token: String(token), updatedAt: Date.now() }, owner);
+    await this._guestSet(doc(this.db, 'playerTokens', id), playerTokenRecord(owner, token, state), owner);
     return id;
   }
   async markConfirmSeen(playerId, rosterId) {
@@ -5189,6 +5346,8 @@ export class FirebaseStore {
     // partido, o la ficha no es suya), se avisa antes y no se gasta un movimiento.
     const denied = selfJoinDenial({ match, person, organizerUid: org.uid });
     if (denied) throw denied;
+    // v296: titular en otro partido a esa hora: se avisa antes y no se gasta un movimiento.
+    if (waiting !== true) refuseOverlap({ person: { ...person, rosterId, id: undefined }, match, players: this.state.players, matches: this.state.matches, roster: this.state.roster || [] }, true);
     await this._chargeSignupRate(rosterId, id);
     const now = Date.now();
     const access = playerAccess(match);
@@ -5693,8 +5852,18 @@ export class FirebaseStore {
   async promoteFromWaiting(id) {
     const cur = this.state.players.find((player) => player.id === id);
     const wasWaiting = cur?.waiting === true;
+    if (wasWaiting && cur) {
+      refuseOverlap({
+        person: cur,
+        match: this.state.matches.find((item) => item.id === cur.matchId) || { id: cur.matchId },
+        players: this.state.players,
+        matches: this.state.matches,
+        roster: this.state.roster || [],
+      }, false);
+    }
     await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), ...promotedByPatch(cur, this._actor()) });
     if (!wasWaiting || !cur) return;
+    await this.refreshDue(id, { ...cur, waiting: false, waitOrder: null });
     const match = this.state.matches.find((item) => item.id === cur.matchId);
     const mates = this.state.players.filter((item) => item.matchId === cur.matchId);
     await this._appendLogs([partidoEntry(this._actor(), match, this.state.venues, {
@@ -5715,6 +5884,7 @@ export class FirebaseStore {
       ...playerLogFields({ ...cur, waiting: true }, mates, this._logRoster()),
       detail: '',
     })]);
+    await this.refreshDue(id, { ...cur, waiting: true });
   }
   async setNoPlay(id, on) {
     const next = on === true;
@@ -5740,6 +5910,7 @@ export class FirebaseStore {
       actorName: this._actor().name,
       actorUid: this._actor().uid,
     }, { mates: this.state.players.filter((row) => row.matchId === player.matchId), roster: this._logRoster() })]);
+    await this.refreshDue(id, { ...player, id, tentative: null, tentativeAt: null, selfPending: null });
   }
   async ensureConfirmToken(id) {
     const p = this.state.players.find((x) => x.id === id);
@@ -5804,6 +5975,7 @@ export class FirebaseStore {
     const patch = { ...countPatch(this.fs, match, -1, localCount), updatedAt: Date.now() };
     if (nextTeams.changed) patch.teams = nextTeams.teams;
     await updateDoc(doc(this.db, 'matches', match.id), patch);
+    if (player && player.waiting !== true) await this.refreshDueAfterExit(player);
   }
   _rosterDup(phone, id) {
     const key = phoneKey(canonicalWa(phone));

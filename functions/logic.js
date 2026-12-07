@@ -186,9 +186,104 @@ function actionDecision(doc, player, decision, now, spotsLeft) {
   return { ok: true, op: 'confirm' };
 }
 
+// ───────── v296 (CDA-43): «Nuevo partido» para los jugadores que activaron las notificaciones ─────────
+
+/** Partido que el jugador puede ver y que todavía no empezó. */
+function matchOpenForPlayers(match, now = Date.now()) {
+  if (!match || match.cancelled === true || match.playerVisible === false) return false;
+  const start = Number(match.startsAt);
+  if (Number.isFinite(start) && start > 0) return start > now;
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(match.date || ''));
+  if (!day) return false;
+  const today = new Date(now - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  return String(match.date) >= today;
+}
+
+/** Organizadores que participan en el partido: quien lo creó y quienes pueden anotar. '*' = todos. */
+function matchParticipants(match) {
+  const out = new Set();
+  const created = String(match?.createdByUid || '').trim();
+  if (created) out.add(created);
+  for (const id of match?.adders || []) {
+    const uid = String(id || '').trim();
+    if (uid) out.add(uid);
+  }
+  return out;
+}
+
+function sortMatches(list) {
+  return [...list].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))
+    || String(a.time || '').localeCompare(String(b.time || ''))
+    || String(a.id || '').localeCompare(String(b.id || '')));
+}
+
+/**
+ * «Nuevo partido: sábado 12/12 20:00. Anotate en Autoservicio» o, si son varios,
+ * «Nuevos partidos: 3 el sábado 12/12» (varios días: «… y 1 el domingo 13/12»).
+ */
+function newMatchesBody(matches) {
+  const list = sortMatches(matches || []);
+  if (!list.length) return '';
+  const day = (iso) => [weekdayName(iso).toLowerCase(), dayLabel(iso)].filter(Boolean).join(' ');
+  if (list.length === 1) {
+    const when = [day(list[0].date), String(list[0].time || '')].filter(Boolean).join(' ');
+    return `Nuevo partido: ${when}. Anotate en Autoservicio`;
+  }
+  const byDay = new Map();
+  for (const match of list) byDay.set(match.date, (byDay.get(match.date) || 0) + 1);
+  const bits = [...byDay.entries()].map(([iso, n]) => `${n} el ${day(iso)}`);
+  return `Nuevos partidos: ${bits.length > 1 ? `${bits.slice(0, -1).join(', ')} y ${bits[bits.length - 1]}` : bits[0]}`;
+}
+
+const LINK_PATH = /^#\/jugador\/[A-Za-z0-9_-]{1,80}(\/[A-Za-z0-9_-]{1,120}){0,2}$/;
+
+/**
+ * Un aviso por celular (token): junta los partidos nuevos de todos los organizadores a los que
+ * se suscribió (un partido compartido cuenta una vez). Sin notificaciones activadas, nada.
+ * tokenDocs: [{ rosterId, token, enabled, orgs: [uid], links: { uid: '#/jugador/…' } }]
+ * Devuelve [{ token, refs: [índices de tokenDocs], matches, url }].
+ */
+function newMatchTargets(matches, tokenDocs, now = Date.now()) {
+  const open = (matches || []).filter((match) => matchOpenForPlayers(match, now));
+  if (!open.length) return [];
+  const byToken = new Map();
+  (tokenDocs || []).forEach((row, index) => {
+    const token = String(row?.token || '');
+    if (!token || row?.enabled !== true) return;
+    const orgs = (Array.isArray(row.orgs) ? row.orgs : []).map((uid) => String(uid || '').trim()).filter(Boolean);
+    if (!orgs.length) return;
+    const hits = open.filter((match) => {
+      const who = matchParticipants(match);
+      return who.has('*') || orgs.some((uid) => who.has(uid));
+    });
+    if (!hits.length) return;
+    let entry = byToken.get(token);
+    if (!entry) { entry = { token, refs: [], matches: new Map(), links: [], rosterId: String(row.rosterId || '') }; byToken.set(token, entry); }
+    entry.refs.push(index);
+    for (const match of hits) entry.matches.set(match.id, match);
+    for (const uid of orgs) {
+      const path = String(row.links?.[uid] || '');
+      if (LINK_PATH.test(path)) entry.links.push({ uid, path });
+    }
+  });
+  return [...byToken.values()].map((entry) => {
+    const list = sortMatches([...entry.matches.values()]);
+    const first = matchParticipants(list[0]);
+    const link = entry.links.find((item) => first.has(item.uid) || first.has('*')) || entry.links[0];
+    const path = link ? link.path : `#/jugador/${encodeURIComponent(entry.rosterId)}`;
+    return { token: entry.token, refs: entry.refs, matches: list, path };
+  });
+}
+
+/** Texto y destino del aviso de partidos nuevos. */
+function newMatchesCopy(matches, path, project) {
+  return { title: 'Mis Partidos', body: newMatchesBody(matches), url: `${appBase(project)}${path || ''}` };
+}
+
 module.exports = {
   classifySelfSignup, pushCopy, organizerUids, dayLabel,
   pushFields, noticeActions, actionDecision, DECIDE_URL, ACTION_TTL_MS,
   recipientGroups, organizerLabel, decisionWrites,
   appBase, decideUrlFor, PRODUCTION_PROJECT, TRIAL_PROJECT,
+  matchOpenForPlayers, matchParticipants, newMatchesBody, newMatchTargets, newMatchesCopy,
 };

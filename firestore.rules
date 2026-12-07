@@ -1070,6 +1070,15 @@ service cloud.firestore {
           && awaitingForMe()
           && phoneGone(request.resource.data)
           && validMoney(request.resource.data);
+      // v296: lo que debe el jugador (lo ve en el Autoservicio). Al confirmar se recalcula la promo
+      // en sus otras filas del día, aunque sean de otro organizador. Solo esos dos campos.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dueAmount', 'duePromo', 'updatedAt'])
+          && isActiveStaff()
+          && canReadListed(resource.data)
+          && request.resource.data.dueAmount is number
+          && request.resource.data.dueAmount >= 0 && request.resource.data.dueAmount <= 1000000000
+          && request.resource.data.duePromo is string && request.resource.data.duePromo.size() <= 40
+          && request.resource.data.updatedAt is number;
       // v258: el recordatorio mandado desde un partido marca «Enviado» también en la fila
       // de la misma persona en otro partido del día, aunque ese partido sea de otro
       // organizador. Solo esa marca (y updatedAt), en una fila que el organizador ve.
@@ -1159,12 +1168,29 @@ service cloud.firestore {
       allow create, update: if tokenId.size() > request.resource.data.rosterId.size()
           && tokenId[0:request.resource.data.rosterId.size()] == request.resource.data.rosterId
           && tokenId[request.resource.data.rosterId.size():request.resource.data.rosterId.size() + 1] == '_'
-          && request.resource.data.keys().hasOnly(['rosterId', 'token', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['rosterId', 'token', 'updatedAt', 'enabled', 'orgs', 'links'])
           && guestRoster(request.resource.data.rosterId)
           && request.resource.data.token is string
           && request.resource.data.token.size() >= 20
           && request.resource.data.token.size() <= 4096
-          && request.resource.data.updatedAt is number;
+          && request.resource.data.updatedAt is number
+          // v296: «Activar notificaciones»: activo o no, a qué organizadores y el link de cada uno.
+          && (!('enabled' in request.resource.data) || request.resource.data.enabled is bool)
+          && (!('orgs' in request.resource.data) || (request.resource.data.orgs is list && request.resource.data.orgs.size() <= 10))
+          && (!('links' in request.resource.data) || (request.resource.data.links is map && request.resource.data.links.size() <= 10));
+    }
+
+    // v296: «Nuevo partido» para los jugadores. Lo escribe el organizador al crear (o mostrar) partidos;
+    // la función lo lee, avisa y lo borra. Nadie más lo lee.
+    match /matchPings/{pingId} {
+      allow get, list, update, delete: if false;
+      allow create: if isActiveStaff()
+          && request.resource.data.keys().hasOnly(['matchIds', 'byUid', 'createdAt'])
+          && request.resource.data.matchIds is list
+          && request.resource.data.matchIds.size() >= 1
+          && request.resource.data.matchIds.size() <= 20
+          && request.resource.data.byUid == request.auth.uid
+          && request.resource.data.createdAt is number;
     }
 
     // El jugador cerró el cartel de «te confirmaron». Una vez, y solo si ya está confirmado.
@@ -1477,6 +1503,16 @@ service cloud.firestore {
       allow get: if docId == 'signup';
       allow create, update: if isAdmin() && docId == 'signup' && validSignupLimit(request.resource.data);
       allow delete: if isAdmin() && docId == 'signup';
+      // v296: color de cada organizador («cobró X»). Lo leen los organizadores; solo el admin lo cambia.
+      allow get: if isActiveStaff() && docId == 'colors';
+      allow create, update: if isAdmin() && docId == 'colors' && validOrgColors(request.resource.data);
+      allow delete: if isAdmin() && docId == 'colors';
+    }
+    function validOrgColors(d) {
+      return d.keys().hasOnly(['byUid', 'updatedAt', 'updatedBy'])
+          && d.byUid is map && d.byUid.size() <= 30
+          && (!('updatedAt' in d) || d.updatedAt == request.time)
+          && (!('updatedBy' in d) || d.updatedBy == request.auth.uid);
     }
 
     // El id es el token del link. Se puede leer UN documento si se conoce el

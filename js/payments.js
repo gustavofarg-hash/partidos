@@ -581,6 +581,36 @@ function receivedStatusText(player) {
   return receiver ? `${base} · cobró ${receiver}` : base;
 }
 
+/**
+ * v296: lo cobrado, para la tarjeta del jugador: «Pagó $5.000» y una línea por cada organizador que cobró,
+ * con todo lo que cobró ese organizador («Efectivo $4.000 · Transferencia $1.000 · cobró Ana»).
+ * null si no hay nada cobrado (o juega gratis). Lo pendiente no entra: tiene su propio cartel.
+ */
+export function paymentCollectorLines(player) {
+  if (!player || isFreePlay(player)) return null;
+  const parts = paymentParts(player);
+  if (!(parts.received > 0)) return null;
+  const groups = [];
+  for (const share of paymentShares(player)) {
+    if (share.kind === 'pending' || !(share.amount > 0)) continue;
+    const name = String(share.name || '').trim();
+    let group = groups.find((item) => (name && item.name && sameOrganizer(item.name, name)) || (!name && !item.name));
+    if (!group) { group = { name, bits: [] }; groups.push(group); }
+    const label = share.kind === 'cash' ? 'Efectivo'
+      : share.kind === 'transfer' ? 'Transferencia'
+        : share.kind === 'credit' ? 'Crédito'
+          : methodLabel(player.method);
+    group.bits.push(label ? `${label} ${formatARS(share.amount)}` : formatARS(share.amount));
+  }
+  return {
+    head: `Pagó ${formatARS(parts.received)}`,
+    lines: groups.filter((group) => group.name || group.bits.some((bit) => !bit.startsWith('$'))).map((group) => ({
+      name: group.name,
+      text: group.name ? `${group.bits.join(' · ')} · cobró ${group.name}` : group.bits.join(' · '),
+    })),
+  };
+}
+
 /** Texto para la fila y para la lista copiada. Incluye lo pendiente. Vacío si todavía no se cargó. */
 export function paymentStatusText(player) {
   if (isFreePlay(player)) return 'Juega gratis';

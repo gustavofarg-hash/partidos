@@ -95,10 +95,10 @@ try {
 
   // 4) Notificaciones ya bloqueadas: el aviso se ve sin tocar el botón; el botón sigue.
   const blocked = await openPage({ denied: true, hashWait: '#player-signup, #player-share-error, #player-loading' });
-  await blocked.page.waitForSelector(`#self-list li[data-match="${MID}"], #player-push`, { timeout: 15000 }).catch(() => {});
+  await blocked.page.waitForSelector(`#self-list li[data-match="${MID}"], #player-notify`, { timeout: 15000 }).catch(() => {});
   const notice = await blocked.page.locator('#player-push-msg').textContent().catch(() => '');
   const hidden = await blocked.page.locator('#player-push-msg').isHidden().catch(() => true);
-  check('Avisos bloqueados: el botón sigue a la vista', await blocked.page.locator('#player-push').count() === 1);
+  check('Avisos bloqueados: el casillero sigue a la vista', await blocked.page.locator('#player-notify').count() === 1);
   check('Avisos bloqueados: el aviso se ve sin tocar el botón', !hidden && /El navegador no deja mostrar avisos/.test(notice || ''), notice);
   check('Avisos bloqueados: la lista de partidos se ve', await blocked.page.locator(`#self-list li[data-match="${MID}"]`).count() === 1);
   await blocked.ctx.close();
