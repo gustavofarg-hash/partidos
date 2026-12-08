@@ -207,14 +207,13 @@ test('CDA-42: los renglones del Autoservicio', () => {
   assert.doesNotMatch(css, /#self-list \.self-pay\.promo \{[^}]*border-radius: 99px/);
 });
 
-test('CDA-44: «Pagó $X» aparte y un renglón por organizador que cobró', () => {
+test('CDA-44 (v297): un renglón por pago, sin «Pagó $X» arriba', () => {
   assert.equal(paymentCollectorLines({ paid: false }), null);
   assert.deepEqual(paymentCollectorLines({ paid: true, amount: 5000, cash: 4000, transfer: 1000, cashTo: 'Ana', transferTo: 'Bruno' }), {
-    head: 'Pagó $5.000',
-    lines: [{ name: 'Ana', text: 'Efectivo $4.000 · cobró Ana' }, { name: 'Bruno', text: 'Transferencia $1.000 · cobró Bruno' }],
+    lines: [{ name: 'Ana', kind: 'cash', text: 'Efectivo $4.000 a Ana' }, { name: 'Bruno', kind: 'transfer', text: 'Transfirió $1.000 a Bruno' }],
   });
-  assert.deepEqual(paymentCollectorLines({ paid: true, amount: 5000, cash: 4000, transfer: 1000, cashTo: 'Ana', transferTo: 'Ana' }).lines,
-    [{ name: 'Ana', text: 'Efectivo $4.000 · Transferencia $1.000 · cobró Ana' }]);
+  assert.deepEqual(paymentCollectorLines({ paid: true, amount: 5000, cash: 4000, transfer: 1000, cashTo: 'Ana', transferTo: 'Ana' }).lines.map((l) => l.text),
+    ['Efectivo $4.000 a Ana', 'Transfirió $1.000 a Ana']);
 });
 
 test('CDA-44: colores estables; el admin celeste; el admin los cambia', () => {
@@ -226,14 +225,15 @@ test('CDA-44: colores estables; el admin celeste; el admin los cambia', () => {
   assert.deepEqual(orgColorMap(users), { anaUid: 'celeste', brunoUid: 'violeta', carlaUid: 'turquesa' });
   // Uno nuevo no le cambia el color a nadie.
   assert.deepEqual(orgColorMap([...users, { uid: 'diegoUid', name: 'Diego', role: 'organizer', createdAt: 40 }]).brunoUid, 'violeta');
-  assert.deepEqual(orgColorMap(users, { byUid: { brunoUid: 'rosa', nadie: 'verde', carlaUid: 'rojo' } }), { anaUid: 'celeste', brunoUid: 'rosa', carlaUid: 'turquesa' });
+  // v297: lo guardado manda; a quien no tiene (o tiene uno inválido) le toca el primero libre.
+  assert.deepEqual(orgColorMap(users, { byUid: { brunoUid: 'rosa', nadie: 'verde', carlaUid: 'rojo' } }), { anaUid: 'celeste', brunoUid: 'rosa', carlaUid: 'violeta' });
   assert.equal(orgColorFor('Bruno', users, orgColorMap(users)), 'violeta');
   assert.equal(orgColorFor('Desconocido', users, orgColorMap(users)), '');
   assert.deepEqual(orgColorRecord({ brunoUid: 'verde', x: 'rosa', carlaUid: 'nada' }, users), { byUid: { brunoUid: 'verde' } });
   const pay = app.slice(app.indexOf('function payMarkup'), app.indexOf('function promoOf'));
-  assert.match(pay, /<div class="pay-line ok">\$\{esc\(collected\.head\)\}<\/div>/);
-  assert.match(pay, /pay-line pay-by\$\{key \? ` org-c-\$\{key\}` : ''\}/);
-  assert.match(app, /\$\{app\.role === 'admin' \? orgColorFormHtml\(\) : ''\}/);
+  assert.doesNotMatch(pay, /collected\.head/);
+  assert.match(pay, /orgColorAttrs\(orgColorFor\(item\.name, app\.users, colors\)\)/);
+  assert.doesNotMatch(app, /orgColorFormHtml/);
   assert.match(css, /\.org-c-celeste \{ color: var\(--green\) !important; \}/);
 });
 
@@ -306,8 +306,8 @@ test('CDA-43: el ping de partidos nuevos (visibles, desde hoy) y el texto del av
   assert.match(fnIndex, /if \(token && doc\.data\(\)\?\.enabled !== false\) tokens\.push/);
 });
 
-test('versión f7c-v296 y módulos nuevos en el precache', () => {
-  assert.match(sw, /const VERSION = 'f7c-v296';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v296';/);
+test('versión f7c-v297 y módulos nuevos en el precache', () => {
+  assert.match(sw, /const VERSION = 'f7c-v297';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v297';/);
   for (const file of ['js/match-time.js', 'js/overlap.js', 'js/org-colors.js', 'js/self-pay.js', 'js/player-notify.js']) assert.ok(sw.includes(`'${file}'`), file);
 });

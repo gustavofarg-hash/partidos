@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v296');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v297');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -843,9 +843,9 @@ check('Pago exige monto', (await page.textContent('#pay-err')).includes('monto')
 await page.fill('#pay-form [name=transfer]', '5.000');
 await page.fill('#pay-form [name=cash]', '');
 await page.click('#pay-form button[type=submit]');
-await page.waitForSelector('.slot:has-text("Juan Pérez") .pay-line.ok');
+await page.waitForSelector('.slot:has-text("Juan Pérez") .pay-line.pay-by');
 const juanPay = (await page.textContent('.slot:has-text("Juan Pérez") .pay-line')).replace(/\s+/g, ' ');
-check('Juan: Pagó $5.000 · Transferencia', juanPay.includes('Pagó $5.000') && juanPay.includes('Transferencia'), juanPay);
+check('Juan: Transfirió $5.000 (v297: un renglón por pago)', juanPay.includes('Transfirió $5.000') && !juanPay.includes('Pagó'), juanPay);
 
 check('Pedro sigue sin estado de pago', (await page.$$('.slot:has-text("Pedro Gómez") .pay-line')).length === 0);
 check('Nico sigue sin estado de pago', (await page.$$('.slot:has-text("Nico R.") .pay-line')).length === 0);
@@ -1697,7 +1697,7 @@ await page.click('#pay-form button[type=submit]');
 await page.waitForSelector('.slot:has-text("Ana Hoy") .pay-pending');
 const anaPay = (await page.locator('.slot', { hasText: 'Ana Hoy' }).innerText()).replace(/\s+/g, ' ');
 check('Fila con efectivo, transferencia y transfiere después',
-  anaPay.includes('Pagó $5.000') && anaPay.includes('Efectivo $2.000') && anaPay.includes('Transferencia $3.000') && anaPay.includes('Transfiere después $1.500'), anaPay);
+  anaPay.includes('Efectivo $2.000') && anaPay.includes('Transfirió $3.000') && anaPay.includes('Transfiere después $1.500'), anaPay);
 const pendingCut = await page.locator('.slot', { hasText: 'Ana Hoy' }).locator('.pay-pending').evaluate((el) => {
   const style = getComputedStyle(el);
   return { ellipsis: style.textOverflow === 'ellipsis', nowrap: style.whiteSpace === 'nowrap', clipped: el.scrollWidth > el.clientWidth + 1 };

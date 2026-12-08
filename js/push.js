@@ -75,3 +75,33 @@ export async function registerPlayerPush(store, rosterId, state) {
   await store.savePlayerPushToken(owner, token, state);
   return { ok: true, token };
 }
+
+/**
+ * v297: con una pestaña de la app a la vista, Firebase no llama al worker: le manda el aviso a la página y
+ * no se ve nada. Esta devuelve el aviso (el mismo formato que el push) si el mensaje es uno de esos.
+ */
+export function foregroundPushPayload(message) {
+  const msg = message && typeof message === 'object' ? message : null;
+  if (!msg || msg.isFirebaseMessaging !== true || msg.messageType !== 'push-received') return null;
+  const data = msg.data && typeof msg.data === 'object' ? msg.data : null;
+  if (!data && !msg.notification) return null;
+  return { data: data || {}, notification: msg.notification || null };
+}
+
+/** v297: el texto del cartel en la app: el cuerpo del aviso (o el título si no tiene). */
+export function foregroundPushText(payload) {
+  const data = payload?.data || {};
+  return String(data.body || payload?.notification?.body || data.title || payload?.notification?.title || '').trim();
+}
+
+/** Le pasa el aviso al worker, que lo muestra como el de la app cerrada. No hace nada sin permiso. */
+export async function showForegroundPush(message) {
+  const payload = foregroundPushPayload(message);
+  if (!payload) return false;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker?.ready;
+  const worker = reg?.active;
+  if (!worker) return false;
+  worker.postMessage({ type: 'f7c-show-push', payload });
+  return true;
+}

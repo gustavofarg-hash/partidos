@@ -23,6 +23,16 @@ function weekdayName(iso) {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : '';
 }
 
+/** v297: lo que la respuesta de «Aceptar» le devuelve al celular del organizador (jugador, día, hora y lugar). */
+function acceptedInfo(playerName, match) {
+  return {
+    name: String(playerName || '').trim().slice(0, 60),
+    date: String(match?.date || ''),
+    time: String(match?.time || ''),
+    venueName: String(match?.venueName || 'Polideportivo Colegiales').trim().slice(0, 80),
+  };
+}
+
 const PRODUCTION_PROJECT = 'futbol-partidos';
 const TRIAL_PROJECT = 'mis-partidos-prueba';
 const PRODUCTION_BASE = 'https://gustavofarg-hash.github.io/partidos/';
@@ -174,8 +184,18 @@ function noticeActions(data) {
  * Si el token de un solo uso puede aceptar o rechazar ese pendiente.
  * spotsLeft es cuántos lugares quedan en la lista.
  */
+/** v297: la fila ya está confirmada (titular, no pendiente). */
+function alreadyConfirmed(doc, player) {
+  return !!player && String(player.id || '') === String(doc?.playerId || '')
+    && player.tentative !== true && player.waiting !== true && player.noPlay !== true;
+}
+
 function actionDecision(doc, player, decision, now, spotsLeft) {
   if (!doc) return { ok: false, status: 404, error: 'no existe' };
+  // v297: Aceptar sobre alguien que ya estaba confirmado (desde la app o con otro aviso): se dice eso, no el error.
+  if (decision === 'aceptar' && alreadyConfirmed(doc, player)) {
+    return { ok: false, status: 409, error: 'ya confirmado', alreadyConfirmed: true, name: String(player.name || '').trim().slice(0, 60) };
+  }
   if (doc.used === true) return { ok: false, status: 410, error: 'ya se usó' };
   if (!(Number(doc.expiresAt) > Number(now))) return { ok: false, status: 410, error: 'venció' };
   if (decision !== 'aceptar' && decision !== 'rechazar') return { ok: false, status: 400, error: 'decisión' };
@@ -281,7 +301,7 @@ function newMatchesCopy(matches, path, project) {
 }
 
 module.exports = {
-  classifySelfSignup, pushCopy, organizerUids, dayLabel,
+  classifySelfSignup, pushCopy, organizerUids, dayLabel, acceptedInfo,
   pushFields, noticeActions, actionDecision, DECIDE_URL, ACTION_TTL_MS,
   recipientGroups, organizerLabel, decisionWrites,
   appBase, decideUrlFor, PRODUCTION_PROJECT, TRIAL_PROJECT,
