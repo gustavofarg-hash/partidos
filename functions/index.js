@@ -7,7 +7,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const crypto = require('crypto');
-const { pushCopy, organizerUids, pushFields, actionDecision, ACTION_TTL_MS, recipientGroups, decisionWrites, newMatchTargets, newMatchesCopy } = require('./logic');
+const { pushCopy, organizerUids, pushFields, actionDecision, ACTION_TTL_MS, recipientGroups, decisionWrites, newMatchTargets, newMatchesCopy, acceptedInfo } = require('./logic');
 
 initializeApp();
 
@@ -175,7 +175,9 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
       };
     });
     if (!outcome.ok) {
-      res.status(outcome.status || 409).json({ ok: false, error: outcome.error });
+      res.status(outcome.status || 409).json(outcome.alreadyConfirmed
+        ? { ok: false, error: outcome.error, alreadyConfirmed: true, name: outcome.name || '' }
+        : { ok: false, error: outcome.error });
       return;
     }
     if (outcome.op === 'delete') {
@@ -187,9 +189,12 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
         }).catch(() => {});
       }
     }
+    let accepted = null;
     if (outcome.matchId) {
       const matchSnap = await db.doc(`matches/${outcome.matchId}`).get();
       const match = matchSnap.exists ? matchSnap.data() : {};
+      // v297: el aviso local «Confirmado correctamente …» del celular del organizador.
+      if (decision === 'aceptar') accepted = acceptedInfo(outcome.playerName, match);
       const when = [match.date || '', match.time || ''].filter(Boolean).join(' · ');
       await db.collection('log').add({
         at: Date.now(),
@@ -225,7 +230,7 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
         }).catch(() => {});
       }
     }
-    res.status(200).json({ ok: true, op: outcome.op });
+    res.status(200).json(accepted ? { ok: true, op: outcome.op, ...accepted } : { ok: true, op: outcome.op });
   } catch (error) {
     res.status(500).json({ ok: false, error: 'no se pudo' });
   }

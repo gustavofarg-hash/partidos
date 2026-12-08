@@ -3,6 +3,14 @@
 > **Antes de cada cambio, revisar esta lista y no quitar nada sin pedido explícito de Gustavo. Al terminar, actualizarla.**
 
 Auditoría de solo lectura sobre `main` en `/workspace/fc-audit`, con la versión **f7c-v61** (`js/app.js:37`, `sw.js:3`). Hecha el 30/10/2026.
+**Actualizada para f7c-v297** (8/12/2026), avisos y colores:
+- **Aviso con la pestaña a la vista.** Firebase, con una pestaña visible, no llama a `onBackgroundMessage`: le manda el mensaje a la página, y la app no lo mostraba («Lugar confirmado» no aparecía). Ahora la página (`js/push.js`, `showForegroundPush`, en el `message` de `js/app.js`) se lo pasa al worker, que lo muestra igual que con la app cerrada (`pushNote` en `sw.js`), y además sale un cartel en la app con el mismo texto. Solo con permiso concedido.
+- **Aceptar desde el aviso (organizador).** El aviso local dice «Confirmado correctamente Jugador · jue 10/12 · 21:00 · Lugar» (`decideSignup` devuelve `name`, `date`, `time`, `venueName`). Sin datos, «Aceptado». Si el jugador ya estaba confirmado (409 con `alreadyConfirmed`), «Jugador ya estaba confirmado». «Rechazado» y el texto de error no cambian.
+- **Aceptar desde la app también avisa al jugador.** El «confirmado» que escribe el organizador llevaba el `addedByUid` y el `shareToken` de la fila del Autoservicio; la regla pide los dos vacíos y lo negaba, y el error se tragaba. Ahora van vacíos, y si el aviso igual falla, la confirmación queda y sale «Lugar confirmado, pero no se pudo avisar al jugador.».
+- **Pagos en la tarjeta del partido.** Sin «Pagó $X» arriba: un renglón por pago (cada medio con cada organizador), en el color de su organizador: «Transfirió $5.000 a Gus», «Efectivo $9.000 a Martín», «Usó crédito $2.000»; sin organizador (pagos viejos), «Transfirió $5.000» / «Efectivo $5.000». La lista copiada para WhatsApp y el «Pagó $X en N partidos» del perfil no cambian. Los carteles de pendiente y «transf. después» siguen igual.
+- **Colores de organizadores.** El selector está en la tarjeta de cada organizador (Organizadores, solo el admin); no hay más sección en Ajustes. 12 colores (claro y oscuro). Al que no tiene color se le da el primero libre; con los 12 usados se genera uno lejos de los demás (`h` + tono, nunca ámbar ni rojo). La app del admin guarda sola los que faltan en `settings/colors` (sin migración; si no pudo leer los colores, no guarda nada).
+- Cambian `sw.js`, `js/push.js`, `js/app.js`, `js/store.js`, `js/payments.js`, `js/org-colors.js`, `styles.css` y las funciones (`decideSignup`, `logic.js`). Las reglas no cambian.
+
 **Actualizada para f7c-v296** (7/12/2026), tanda 6:
 - **CDA-42.** En el Autoservicio, debajo de «Confirmado (por …)», el estado del pago en texto de color:
   - rojo «Pendiente de pago $X» (incluye «transfiere después»);
