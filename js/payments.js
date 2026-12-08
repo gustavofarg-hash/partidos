@@ -582,32 +582,32 @@ function receivedStatusText(player) {
 }
 
 /**
- * v296: lo cobrado, para la tarjeta del jugador: «Pagó $5.000» y una línea por cada organizador que cobró,
- * con todo lo que cobró ese organizador («Efectivo $4.000 · Transferencia $1.000 · cobró Ana»).
- * null si no hay nada cobrado (o juega gratis). Lo pendiente no entra: tiene su propio cartel.
+ * v297: en la tarjeta del partido, un renglón por pago: cada medio con cada organizador (sin «Pagó $X» arriba).
+ * «Transfirió $5.000 a Gus», «Efectivo $9.000 a Martín», «Usó crédito $2.000». Sin organizador (pagos viejos),
+ * «Transfirió $5.000» / «Efectivo $5.000». Lo pendiente no va acá (tiene su cartel). null si no pagó nada.
  */
 export function paymentCollectorLines(player) {
   if (!player || isFreePlay(player)) return null;
   const parts = paymentParts(player);
   if (!(parts.received > 0)) return null;
-  const groups = [];
+  const rows = [];
   for (const share of paymentShares(player)) {
     if (share.kind === 'pending' || !(share.amount > 0)) continue;
     const name = String(share.name || '').trim();
-    let group = groups.find((item) => (name && item.name && sameOrganizer(item.name, name)) || (!name && !item.name));
-    if (!group) { group = { name, bits: [] }; groups.push(group); }
-    const label = share.kind === 'cash' ? 'Efectivo'
-      : share.kind === 'transfer' ? 'Transferencia'
-        : share.kind === 'credit' ? 'Crédito'
-          : methodLabel(player.method);
-    group.bits.push(label ? `${label} ${formatARS(share.amount)}` : formatARS(share.amount));
+    const same = rows.find((row) => row.kind === share.kind && ((name && row.name && sameOrganizer(row.name, name)) || (!name && !row.name)));
+    if (same) same.amount = roundARS(same.amount + share.amount);
+    else rows.push({ kind: share.kind, name, amount: share.amount });
   }
   return {
-    head: `Pagó ${formatARS(parts.received)}`,
-    lines: groups.filter((group) => group.name || group.bits.some((bit) => !bit.startsWith('$'))).map((group) => ({
-      name: group.name,
-      text: group.name ? `${group.bits.join(' · ')} · cobró ${group.name}` : group.bits.join(' · '),
-    })),
+    lines: rows.map((row) => {
+      const money = formatARS(row.amount);
+      const to = row.name ? ` a ${row.name}` : '';
+      const text = row.kind === 'transfer' ? `Transfirió ${money}${to}`
+        : row.kind === 'cash' ? `Efectivo ${money}${to}`
+          : row.kind === 'credit' ? `Usó crédito ${money}`
+            : `Pagó ${money}${to}`;
+      return { name: row.name, kind: row.kind, text };
+    }),
   };
 }
 

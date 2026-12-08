@@ -1,6 +1,6 @@
 // Service worker: cachea la app para que abra rápido y funcione sin conexión.
 // Subí el número de versión cuando publiques cambios.
-const VERSION = 'f7c-v296';
+const VERSION = 'f7c-v297';
 // Las pruebas marcan __F7C_TEST y no deben dejar este worker contra el proyecto real.
 // Un partido con un solo viewer (el creador) también entra en la ficha.
 // Destildar «Visible para los jugadores» tiene que quedar guardado.
@@ -50,6 +50,65 @@ function openNotification(target) {
   });
 }
 
+// v297: el texto del aviso local al aceptar: «Confirmado correctamente Tavito · jue 10/12 · 21:00 · Polideportivo
+// Colegiales». Sin datos (función vieja), queda «Aceptado». La fecha es el día de Buenos Aires (el ISO no es un instante).
+const DIAS_CORTOS_SW = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function shortDaySw(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return '';
+  const day = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
+  return `${DIAS_CORTOS_SW[day]} ${m[3]}/${m[2]}`;
+}
+function acceptedBody(info) {
+  const row = info && typeof info === 'object' ? info : {};
+  const time = /^\d{1,2}:\d{2}$/.test(String(row.time || '').trim()) ? String(row.time).trim() : '';
+  const bits = [String(row.name || '').trim(), shortDaySw(row.date), time, String(row.venueName || '').trim()].filter(Boolean);
+  return bits.length ? `Confirmado correctamente ${bits.join(' · ')}` : 'Aceptado';
+}
+
+// v297: Aceptar sobre alguien que ya estaba confirmado (409 con alreadyConfirmed): «Tavito ya estaba confirmado».
+function alreadyConfirmedBody(info) {
+  const name = String(info?.name || '').trim();
+  return name ? `${name} ya estaba confirmado` : 'Ya estaba confirmado';
+}
+
+// v297: el armado del aviso, igual para el push con la app cerrada y para el que llega con la pestaña a la vista.
+function pushNote(payload) {
+  const data = (payload && payload.data) || {};
+  const title = data.title || payload?.notification?.title || 'Mis Partidos';
+  const body = data.body || payload?.notification?.body || '';
+  const note = {
+    body,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/badge-mono.png',
+    data: {
+      url: data.url || './',
+      kind: data.kind || '',
+      actionToken: data.actionToken || '',
+      decideUrl: data.decideUrl || '',
+      playerId: data.playerId || '',
+      tag: data.tag || 'f7c-push',
+    },
+    tag: data.tag || 'f7c-push',
+  };
+  if (data.kind === 'alta' && data.actionToken && data.decideUrl) {
+    note.actions = [
+      { action: 'aceptar', title: 'Aceptar' },
+      { action: 'rechazar', title: 'Rechazar' },
+    ];
+  }
+  return { title, note };
+}
+
+// v297: con una pestaña de la app a la vista, Firebase no llama a onBackgroundMessage: avisa a la página. La página
+// (js/push.js) nos lo devuelve acá y lo mostramos igual que con la app cerrada.
+self.addEventListener('message', (event) => {
+  const msg = event.data || {};
+  if (msg.type !== 'f7c-show-push' || !msg.payload) return;
+  const { title, note } = pushNote(msg.payload);
+  event.waitUntil(self.registration.showNotification(title, note));
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification?.data || {};
@@ -57,6 +116,7 @@ self.addEventListener('notificationclick', (event) => {
   if ((action === 'aceptar' || action === 'rechazar') && data.actionToken && data.decideUrl) {
     event.waitUntil((async () => {
       let ok = false;
+      let info = null;
       try {
         const res = await fetch(data.decideUrl, {
           method: 'POST',
@@ -64,10 +124,11 @@ self.addEventListener('notificationclick', (event) => {
           body: JSON.stringify({ token: data.actionToken, decision: action }),
         });
         ok = res.ok;
+        if (action === 'aceptar' && (ok || res.status === 409)) info = await res.json().catch(() => null);
       } catch { ok = false; }
       const body = ok
-        ? (action === 'aceptar' ? 'Aceptado' : 'Rechazado')
-        : 'No se pudo. Abrí Jugadores a confirmar.';
+        ? (action === 'aceptar' ? acceptedBody(info) : 'Rechazado')
+        : (action === 'aceptar' && info?.alreadyConfirmed === true ? alreadyConfirmedBody(info) : 'No se pudo. Abrí Jugadores a confirmar.');
       await self.registration.showNotification('Mis Partidos', {
         body,
         icon: 'icons/icon-192.png',
@@ -103,31 +164,9 @@ try {
   importScripts('https://www.gstatic.com/firebasejs/13.0.0/firebase-messaging-compat.js');
   firebase.initializeApp(MESSAGING_CONFIG);
   firebase.messaging().onBackgroundMessage((payload) => {
-      const data = payload.data || {};
-      const title = data.title || payload.notification?.title || 'Mis Partidos';
-      const body = data.body || payload.notification?.body || '';
-      const note = {
-        body,
-        icon: 'icons/icon-192.png',
-        badge: 'icons/badge-mono.png',
-        data: {
-          url: data.url || './',
-          kind: data.kind || '',
-          actionToken: data.actionToken || '',
-          decideUrl: data.decideUrl || '',
-          playerId: data.playerId || '',
-          tag: data.tag || 'f7c-push',
-        },
-        tag: data.tag || 'f7c-push',
-      };
-      if (data.kind === 'alta' && data.actionToken && data.decideUrl) {
-        note.actions = [
-          { action: 'aceptar', title: 'Aceptar' },
-          { action: 'rechazar', title: 'Rechazar' },
-        ];
-      }
-      return self.registration.showNotification(title, note);
-    });
+    const { title, note } = pushNote(payload);
+    return self.registration.showNotification(title, note);
+  });
 } catch (error) {
   // Sin el script de mensajería la app sigue. El aviso con la app cerrada no llega.
 }

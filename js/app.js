@@ -2,7 +2,7 @@ import { ACCESS_CODE, VENUE } from '../config.js';
 import * as appConfig from '../config.js';
 import { createStore } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
-import { ORG_COLORS, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
+import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
 import { selfPayLines } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
 import { nextNotifyState, notifyChecked, readNotifyState, writeNotifyState } from './player-notify.js';
@@ -49,7 +49,7 @@ import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, o
 import { isTrialPage } from './trial.js';
 import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
-import { iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush } from './push.js';
+import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
 import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, monthRange, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v296';
+const APP_VERSION = 'f7c-v297';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -983,19 +983,49 @@ function inviteClass(player) {
 function orgColors() {
   return orgColorMap(app.users, app.orgColorsSaved);
 }
+/**
+ * v297: la app del admin guarda sola el color de quien todavía no tiene (organizador nuevo o viejo sin color).
+ * Solo con la lista de organizadores y settings/colors ya leídos (si la lectura falló, no se pisa nada).
+ */
+function ensureOrgColorsSaved() {
+  if (app.role !== 'admin' || !app.store?.setOrgColors || app.orgColorSaving) return;
+  const saved = app.orgColorsSaved;
+  if (!saved || saved.failed === true || app.session?.usersReady === false) return;
+  if (!missingOrgColors(app.users, saved).length) return;
+  const record = orgColorRecord(orgColors(), app.users);
+  app.orgColorSaving = true;
+  Promise.resolve(app.store.setOrgColors(record)).then((done) => {
+    app.orgColorsSaved = done || record;
+  }).catch((error) => {
+    console.warn('colores', error?.code || error);
+  }).finally(() => { app.orgColorSaving = false; });
+}
+/** v297: el color de un organizador en su tarjeta (Organizadores). Solo el admin llega acá. */
+function orgColorPickerHtml(user, colors) {
+  const uid = String(user.uid || '');
+  const current = colors[uid] || '';
+  const keys = [...ORG_COLORS.map((item) => item.key)];
+  if (current && !keys.includes(current)) keys.push(current);
+  const label = (key) => ORG_COLORS.find((item) => item.key === key)?.label || 'Color generado';
+  return `<div class="org-swatches" role="group" aria-label="Color de ${esc(user.name || 'organizador')}">${keys.map((key) => {
+    const { cls, style } = orgColorAttrs(key);
+    const on = key === current;
+    return `<button type="button" class="org-swatch ${cls}${on ? ' on' : ''}"${style ? ` style="${esc(style)}"` : ''} data-org-color-pick="${esc(uid)}" data-color="${esc(key)}" aria-pressed="${on}" aria-label="${esc(label(key))}" title="${esc(label(key))}"><i></i></button>`;
+  }).join('')}</div>`;
+}
 function payMarkup(player, { hidePending = false } = {}) {
   const pending = hidePending ? '' : pendingStatusText(player);
   const waiting = awaitingText(player);
   const headline = paymentHeadline(player);
   const cls = player.paid === true ? 'ok' : 'no';
-  // v296: «Pagó $X» solo en su renglón (celeste fijo) y abajo un renglón por organizador que cobró, en su color.
+  // v297: sin «Pagó $X» arriba: un renglón por pago (medio × organizador), cada uno en el color de su organizador.
   const collected = paymentCollectorLines(player);
   const colors = collected ? orgColors() : null;
   const line = collected
-    ? `<div class="pay-line ok">${esc(collected.head)}</div>${collected.lines.map((item) => {
-      const key = orgColorFor(item.name, app.users, colors);
-      return `<div class="pay-line pay-by${key ? ` org-c-${key}` : ''}">${esc(item.text)}</div>`;
-    }).join('')}`
+    ? collected.lines.map((item) => {
+      const { cls: colorCls, style } = orgColorAttrs(orgColorFor(item.name, app.users, colors));
+      return `<div class="pay-line pay-by${colorCls ? ` ${colorCls}` : ''}"${style ? ` style="${esc(style)}"` : ''}>${esc(item.text)}</div>`;
+    }).join('')
     : (headline ? `<div class="pay-line ${cls}">${esc(headline)}</div>` : '');
   const badge = pending ? `<div class="pay-pending">${esc(pending)}</div>` : '';
   const hold = waiting ? `<div class="pay-pending" id="pay-awaiting">${esc(waiting)}</div>` : '';
@@ -2832,7 +2862,7 @@ function confirmPlayerPlace(player, okMsg) {
   const job = app.store.confirmSelf(player.id).then((told) => {
     if (!told?.match) {
       popup?.close();
-      return;
+      return told;
     }
     const phone = withAgendaPhone(told.player).phone || '';
     const text = confirmWhatsAppText(givenName(told.player, app.roster), {
@@ -2843,12 +2873,18 @@ function confirmPlayerPlace(player, okMsg) {
     const url = waSendUrl({ phone, text });
     if (popup) popup.location = url;
     else window.open(url, '_blank', 'noopener');
+    return told;
   }).catch((error) => {
     popup?.close();
     throw error;
   });
-  return run(job, okMsg);
+  // v297: si el aviso al jugador no salió, se dice (antes se tragaba el error).
+  return run(job, okMsg).then((told) => {
+    if (told?.pingFailed) toast(CONFIRM_PING_FAILED, 4500);
+    return told;
+  });
 }
+const CONFIRM_PING_FAILED = 'Lugar confirmado, pero no se pudo avisar al jugador.';
 
 const REMINDER_BANNER = 'Faltan 2 horas: mandá los recordatorios';
 
@@ -3424,45 +3460,6 @@ function usageMeterHtml(doc) {
   }).join('');
   return `<section id="usage-meter"><p class="hint">Estimación. Cada teléfono suma lo que contó hoy; puede ir unos minutos atrás.</p><p id="usage-line">${esc(usageSummary(doc))}</p>${bars}</section>`;
 }
-/** v296: el admin elige el color de cada organizador (lo que se ve en «cobró X»). */
-function orgColorFormHtml() {
-  const staff = staffUsers(app.users);
-  if (!staff.length) return '';
-  const colors = orgColors();
-  return `<form id="org-color-form" novalidate>
-      <p class="hint">Colores de los organizadores. Se ven en «cobró …» en la tarjeta del jugador.</p>
-      ${staff.map((user) => `<label class="org-color-row"><span class="org-color-name org-c-${esc(colors[user.uid] || 'celeste')}">${esc(user.name || user.email || 'Organizador')}</span>
-        <select data-org-color="${esc(user.uid)}" aria-label="Color de ${esc(user.name || 'organizador')}">
-          ${ORG_COLORS.map((item) => `<option value="${item.key}"${colors[user.uid] === item.key ? ' selected' : ''}>${esc(item.label)}</option>`).join('')}
-        </select></label>`).join('')}
-      <div class="err" id="org-color-err"></div>
-      <button class="btn" type="submit">Guardar colores</button>
-    </form>`;
-}
-function bindOrgColorForm() {
-  const form = $('#org-color-form');
-  if (!form) return;
-  form.querySelectorAll('[data-org-color]').forEach((select) => {
-    select.onchange = () => {
-      const label = select.closest('.org-color-row')?.querySelector('.org-color-name');
-      if (label) label.className = `org-color-name org-c-${select.value}`;
-    };
-  });
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    const picks = {};
-    form.querySelectorAll('[data-org-color]').forEach((select) => { picks[select.dataset.orgColor] = select.value; });
-    const record = orgColorRecord(picks, app.users);
-    $('#org-color-err').textContent = '';
-    Promise.resolve(app.store.setOrgColors?.(record)).then((saved) => {
-      app.orgColorsSaved = saved || record;
-      toast('Colores guardados');
-      render();
-    }).catch((error) => {
-      $('#org-color-err').textContent = isPermissionDenied(error) ? 'Solo el administrador puede cambiar los colores.' : (error?.message || 'No se pudieron guardar los colores.');
-    });
-  };
-}
 function openSettings() {
   if (!app.session?.user) return;
   const demo = app.session?.mode !== 'firebase';
@@ -3487,7 +3484,6 @@ function openSettings() {
       <div class="err" id="signup-limit-err"></div>
       <button class="btn" type="submit">Guardar límite</button>
     </form>` : ''}
-    ${app.role === 'admin' ? orgColorFormHtml() : ''}
     <label class="field" id="text-size-field"><span>Tamaño del texto</span>
       <select id="set-text-size" aria-label="Tamaño del texto">
         ${TEXT_SIZES.map((step, i) => `<option value="${i}"${i === readTextSize() ? ' selected' : ''}>${esc(step.label)}</option>`).join('')}
@@ -3558,7 +3554,6 @@ function openSettings() {
       });
     };
   }
-  bindOrgColorForm();
   const sizePick = $('#set-text-size');
   if (sizePick) sizePick.onchange = () => { saveTextSize(Number(sizePick.value)); syncTextSize(); };
   const themePick = $('#set-theme');
@@ -5631,18 +5626,24 @@ function renderUsers() {
     replaceView(`<div class="empty"><div class="big">🔒</div><p><b>Solo el administrador puede crear o desactivar organizadores.</b></p><p class="small">Los partidos, los jugadores, los pagos y el plantel los pueden editar los dos.</p></div>`);
     return;
   }
-  const rows = (app.users || []).map((user) => `
-    <li class="slot" data-user="${esc(user.uid)}">
+  ensureOrgColorsSaved();
+  const colors = orgColors();
+  const rows = (app.users || []).map((user) => {
+    const tint = orgColorAttrs(colors[user.uid] || '');
+    return `
+    <li class="slot user-card" data-user="${esc(user.uid)}">
       <div class="who">
-        <div class="name">${esc(user.name)}</div>
+        <div class="name${tint.cls ? ` ${tint.cls}` : ''}"${tint.style ? ` style="${esc(tint.style)}"` : ''}>${esc(user.name)}</div>
         <div class="sub">${esc(user.email)} · ${user.role === 'admin' ? 'Administrador' : 'Organizador'}${user.active ? '' : ' · desactivado'}</div>
       </div>
       ${user.role === 'organizer' ? `<button type="button" class="btn" data-user-active="${esc(user.uid)}">${user.active ? 'Desactivar' : 'Activar'}</button>` : ''}
       ${user.role === 'organizer' ? `<button type="button" class="btn danger" data-user-del="${esc(user.uid)}">Borrar</button>` : ''}
-    </li>`).join('');
+      ${colors[user.uid] ? orgColorPickerHtml(user, colors) : ''}
+    </li>`;
+  }).join('');
   if (!replaceView(`
     <h2 class="section">Organizadores</h2>
-    <p class="hint roster-lead">Esta es la única diferencia con los organizadores: crear, desactivar o borrar sus cuentas. El rol no se cambia. En los partidos pueden lo mismo.</p>
+    <p class="hint roster-lead">Esta es la única diferencia con los organizadores: crear, desactivar o borrar sus cuentas, y elegir su color (el de lo que cobró, en la tarjeta del jugador). El rol no se cambia. En los partidos pueden lo mismo.</p>
     <ul class="slots" id="user-list">${rows || (app.session?.usersReady === false ? '<li class="loading" id="users-loading">Cargando…</li>' : '<li class="empty-wait">No hay usuarios.</li>')}</ul>
     <form id="user-form" class="user-form" novalidate>
       <h2 class="section">Nuevo organizador</h2>
@@ -5660,6 +5661,16 @@ function renderUsers() {
       .catch((error) => { $('#user-err').textContent = error?.message || 'No se pudo crear'; });
   };
   $('#user-list').onclick = async (e) => {
+    const pick = e.target.closest('[data-org-color-pick]');
+    if (pick) {
+      const record = orgColorRecord({ ...orgColors(), [pick.dataset.orgColorPick]: pick.dataset.color }, app.users);
+      Promise.resolve(app.store?.setOrgColors?.(record)).then((saved) => {
+        app.orgColorsSaved = saved || record;
+        toast('Color guardado');
+        renderUsers();
+      }).catch((error) => toast(isPermissionDenied(error) ? 'Solo el administrador puede cambiar los colores.' : (error?.message || 'No se pudo guardar el color.')));
+      return;
+    }
     const toggle = e.target.closest('[data-user-active]');
     if (toggle) {
       const user = app.users.find((item) => item.uid === toggle.dataset.userActive);
@@ -10445,6 +10456,7 @@ async function boot() {
     if (app.store) {
       app.store.setActor(user);
       app.store.setLogStaff(users);
+      ensureOrgColorsSaved();
     }
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
     if (sheet.open && app.refreshExpenseSheet) app.refreshExpenseSheet();
@@ -10474,6 +10486,7 @@ async function boot() {
     // v296: colores de los organizadores («cobró X»).
     Promise.resolve(app.store.loadOrgColors?.()).then((saved) => {
       app.orgColorsSaved = saved || { byUid: {} };
+      ensureOrgColorsSaved();
       if (app.loaded) render();
     }).catch(() => {});
     if (app.store.mode === 'firebase') {
@@ -10811,6 +10824,15 @@ function goSwipeTab(delta) {
 }
 if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener('message', (event) => {
+    // v297: aviso que llegó con la pestaña a la vista (Firebase no lo muestra solo).
+    // v297: con la app a la vista, además del aviso del sistema, el mismo texto en un cartel adentro de la app.
+    const push = foregroundPushPayload(event.data);
+    if (push) {
+      showForegroundPush(event.data).catch(() => {});
+      const text = foregroundPushText(push);
+      if (text) toast(text, 4500);
+      return;
+    }
     const url = String(event.data?.url || '');
     const hash = url.includes('#') ? url.slice(url.indexOf('#')) : '';
     if (hash.startsWith('#/')) location.hash = hash;

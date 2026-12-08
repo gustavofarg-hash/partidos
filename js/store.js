@@ -5165,7 +5165,9 @@ export class FirebaseStore {
           const snap = await getDoc(doc(this.db, 'settings', 'colors'));
           return snap.exists() ? { byUid: { ...(snap.data()?.byUid || {}) } } : { byUid: {} };
         } catch {
-          return { byUid: {} };
+          // v297: failed: la app del admin no guarda colores encima de lo que no pudo leer.
+          this._orgColorsPromise = null;
+          return { byUid: {}, failed: true };
         }
       })();
     }
@@ -5258,8 +5260,10 @@ export class FirebaseStore {
       time: String(match?.time || ''),
       venueName: String(match?.venueName || 'Polideportivo Colegiales').slice(0, 80),
       createdAt: Date.now(),
-      organizerUid: String(organizer?.uid || player?.addedByUid || ''),
-      shareToken: String(organizer?.token || player?.shareToken || ''),
+      // v297: el «confirmado» lo escribe el organizador y la regla pide organizerUid y shareToken vacíos. Antes iban
+      // el addedByUid y el shareToken de la fila del Autoservicio: la regla lo negaba y el jugador no recibía el aviso.
+      organizerUid: kind === 'confirmado' ? '' : String(organizer?.uid || player?.addedByUid || ''),
+      shareToken: kind === 'confirmado' ? '' : String(organizer?.token || player?.shareToken || ''),
     });
   }
   async savePushToken(token) {
@@ -5481,9 +5485,14 @@ export class FirebaseStore {
     const ficha = mine ? (this.state.roster || []).find((row) => row?.id === player.rosterId) || null : null;
     await this.clearTentative(playerId, { accepted: true, ficha });
     if (!pending) return null;
+    // v297: la confirmación queda igual, pero si el aviso no se pudo guardar se dice (pingFailed) y queda en la consola.
+    let pingFailed = false;
     try { await this._writeSignupPing('confirmado', { ...player, id: playerId }, match, null); }
-    catch { /* sin la función el teléfono no suena, y la confirmación queda */ }
-    return { player: { ...player, id: playerId }, match };
+    catch (error) {
+      pingFailed = true;
+      console.error('aviso confirmado', error?.code || 'sin-codigo', error);
+    }
+    return { player: { ...player, id: playerId }, match, ...(pingFailed ? { pingFailed: true } : {}) };
   }
   async rejectSelf(playerId) {
     const player = this.state.players.find((row) => row.id === playerId);

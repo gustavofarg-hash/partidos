@@ -1815,24 +1815,41 @@ html.dark .merge-set { border-color: var(--line); }
 .comp-awaiting { margin-top: 10px; }
 .comp-awaiting > .hint { font-weight: 700; margin-bottom: 4px; }
 
-/* v296: «cobró X» en el color de cada organizador. «Pagó $X» va aparte, en celeste fijo (.pay-line.ok). */
+/* v296/v297: lo que cobró cada organizador, en su color (un renglón por pago). 12 colores, que se ven bien en claro y en oscuro;
+   más de 12 organizadores: color generado (.org-c-gen, tono en --org-h). Nunca ámbar ni rojo (pendiente, falta pagar). */
 .pay-line.pay-by { font-weight: 600; color: var(--text); }
 .org-c-celeste { color: var(--green) !important; }
-.org-c-violeta { color: #6d28d9 !important; }
-.org-c-turquesa { color: #0f766e !important; }
-.org-c-verde { color: #15803d !important; }
+.org-c-violeta { color: #7c3aed !important; }
+.org-c-turquesa { color: #0b8a85 !important; }
+.org-c-verde { color: #166534 !important; }
 .org-c-rosa { color: #be185d !important; }
 .org-c-naranja { color: #c2410c !important; }
 .org-c-gris { color: #475569 !important; }
+.org-c-fucsia { color: #a21caf !important; }
+.org-c-marron { color: #7a4a24 !important; }
+.org-c-lima { color: #5b6b00 !important; }
+.org-c-cian { color: #0891b2 !important; }
+.org-c-indigo { color: #312e81 !important; }
+.org-c-gen { color: hsl(var(--org-h, 200) 70% 32%) !important; }
 html.dark .org-c-violeta { color: #c4b5fd !important; }
 html.dark .org-c-turquesa { color: #5eead4 !important; }
-html.dark .org-c-verde { color: #86efac !important; }
+html.dark .org-c-verde { color: #4ade80 !important; }
 html.dark .org-c-rosa { color: #f9a8d4 !important; }
 html.dark .org-c-naranja { color: #fdba74 !important; }
 html.dark .org-c-gris { color: #cbd5e1 !important; }
-.org-color-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; }
-.org-color-row .org-color-name { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.org-color-row select { flex: none; }
+html.dark .org-c-fucsia { color: #f0abfc !important; }
+html.dark .org-c-marron { color: #d9b38c !important; }
+html.dark .org-c-lima { color: #e2f57a !important; }
+html.dark .org-c-cian { color: #38bdf8 !important; }
+html.dark .org-c-indigo { color: #818cf8 !important; }
+html.dark .org-c-gen { color: hsl(var(--org-h, 200) 85% 74%) !important; }
+/* v297: el color de cada organizador, dentro de su tarjeta en Organizadores (solo el admin). */
+#user-list .user-card { flex-wrap: wrap; }
+#user-list .user-card .org-swatches { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+#user-list .org-swatch { width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 2px solid transparent; background: none; display: inline-grid; place-items: center; cursor: pointer; }
+#user-list .org-swatch i { width: 16px; height: 16px; border-radius: 50%; background: currentColor; display: block; }
+#user-list .org-swatch.on { border-color: currentColor; }
+#user-list .org-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* v296 (CDA-42): estado del pago en el Autoservicio, debajo de «Confirmado». Solo texto de color. */
 #self-list .self-pay { margin: 0; font-weight: 800; font-size: 0.8125rem; line-height: 1.25; text-align: left; }
