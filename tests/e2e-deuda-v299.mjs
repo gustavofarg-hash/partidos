@@ -82,6 +82,13 @@ try {
     const d = c?.querySelector('.card-prev-debt'); const who = c?.querySelector('.who');
     return !!d && !!who && !!(who.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && c.lastElementChild === d;
   }));
+  // v299c: el bloque de deuda arranca alineado con el nombre y las etiquetas, no debajo del círculo del número.
+  const align = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('#slots .slot')].find((el) => el.textContent.includes('Debe Ficticio'));
+    const l = (sel) => Math.round(c.querySelector(sel).getBoundingClientRect().left * 10) / 10;
+    return { name: l('.name'), sub: l('.sub'), debt: l('.card-prev-debt .debt-total'), row: l('.card-prev-debt .debt-jump'), num: l('.n') };
+  });
+  check('El bloque de deuda está alineado con el nombre y las etiquetas', align.debt === align.name && align.row === align.name && align.sub === align.name && align.num < align.name, JSON.stringify(align));
   check('Va en rojo, como el del perfil', await page.evaluate(() => { const [r, g, b] = getComputedStyle(document.querySelector('#slots .card-prev-debt .debt-total')).color.match(/\d+/g).map(Number); return r > 150 && g < 100 && b < 100; }));
   check('Sin deuda anterior no se muestra nada', (await card('Sin Deuda Ficticia').locator('.card-prev-debt').count()) === 0);
 

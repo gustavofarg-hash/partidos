@@ -1885,3 +1885,6 @@ html.dark #self-list .self-pay.promo { color: var(--promo-ink); }
 #slots .card-prev-debt .debt-total,
 #slots .card-prev-debt .ledger-list li,
 #slots .card-prev-debt .debt-jump { color: var(--danger); }
+/* v299c: el bloque arranca alineado con el nombre y las etiquetas (28px del círculo del número + 10px de separación),
+   no debajo del círculo. La línea punteada de arriba sigue de lado a lado. */
+#slots .card-prev-debt .debt-stack { padding-left: 38px; }

@@ -174,8 +174,8 @@ test('reglas: el enlace usa guestLinkHoldsRoster y solo el dueño del enlace dec
 });
 
 test('v293: versión, la caché y el aviso de pagos de arriba (v292b) no se mezclan con los pendientes de anotación', () => {
-  assert.match(sw, /const VERSION = 'f7c-v299b'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v299b'/);
+  assert.match(sw, /const VERSION = 'f7c-v299c'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v299c'/);
   const from = app.indexOf('function paintConfirmTop');
   const paint = app.slice(from, app.indexOf('\n}\n', from));
   assert.equal(/pendingSelfSignups|isSelfPending/.test(paint), false, 'el aviso de arriba es de pagos por confirmar');
