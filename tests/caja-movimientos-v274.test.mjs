@@ -20,13 +20,14 @@ test('la pestaña se llama Caja, con el ícono de bolsa, y conserva ruta e ids',
   assert.doesNotMatch(tab, /M5 19V10M10 19V5/);
 });
 
-test('los títulos son Movimientos por jugador/día/mes/año y el botón dice Ver movimientos', () => {
+test('los títulos son Movimientos por jugador/día/mes/año y el botón dice Ver partidos jugados (v298)', () => {
   assert.match(app, /title: 'Movimientos por jugador'/);
   assert.match(app, /title: 'Movimientos por día'/);
   assert.match(app, /title: 'Movimientos por mes'/);
   assert.match(app, /title: 'Movimientos por año'/);
   assert.doesNotMatch(app, /title: 'Estadísticas por /);
-  assert.match(app, /id="\$\{ids\.stats\}">Ver movimientos<\/button>/);
+  assert.match(app, /id="\$\{ids\.stats\}">Ver partidos jugados<\/button>/);
+  assert.doesNotMatch(app, />Ver movimientos</);
   assert.doesNotMatch(app, />Ver estadísticas</);
 });
 

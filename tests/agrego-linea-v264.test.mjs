@@ -12,7 +12,9 @@ test('addedTag envuelve el chip en added-line', () => {
   assert.ok(fn, 'está addedTag');
   assert.match(fn[0], /class="added-line"/);
   assert.match(fn[0], /Agregó:/);
-  assert.match(fn[0], /class="tag \$\{organizerTagClass\(player\.addedBy\)\}"/);
+  // v298: el chip neutro y el nombre en el color del organizador.
+  assert.match(fn[0], /class="tag org-tag"/);
+  assert.match(fn[0], /orgNameHtml\(player\.addedBy, player\.addedByUid\)/);
 });
 
 test('el CSS fuerza la línea en titulares, espera y no jugó', () => {

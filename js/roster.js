@@ -58,6 +58,8 @@ export const ROSTER_DENIED_READ = 'No se pueden leer los jugadores guardados. Pr
 export const ROSTER_DENIED_WRITE = 'No se pudo guardar en Jugadores. Probá de nuevo en un rato; si sigue pasando, avisale a Gustavo.';
 export const ROSTER_NICK_DENIED = 'No se pudo guardar el apodo. Probá de nuevo en un rato; si sigue pasando, avisale a Gustavo.';
 export const NICK_OWN_HINT = 'Tu apodo no cambia lo que ve el organizador que lo agregó';
+/** v298: nivel propio en la ficha de otro organizador. */
+export const LEVEL_OWN_HINT = 'Tu nivel no cambia lo que ve el organizador que lo agregó. Si lo borrás, vuelve el suyo.';
 
 export function isRosterDenied(error) {
   return error?.code === 'permission-denied';
@@ -103,6 +105,29 @@ export function cleanShortName(value) {
  */
 export const ROSTER_NAME_MAX = 60;
 
+/** v298: nivel válido (1 a 10, un decimal) o null. Copia de storedLevel (profile.js importa este módulo). */
+function entryLevel(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const tenths = Math.round((n + Number.EPSILON) * 10);
+  if (Math.abs(n * 10 - tenths) > 1e-6 || tenths < 10 || tenths > 100) return null;
+  return tenths / 10;
+}
+
+/**
+ * v298: nivel de juego propio de este organizador en una ficha de otro (names.{uid}.level),
+ * igual que el apodo propio. null si no cargó uno.
+ */
+export function ownRosterLevel(person, uid) {
+  const id = String(uid || '').trim();
+  const map = person?.names;
+  if (!id || !map || typeof map !== 'object' || Array.isArray(map)) return null;
+  const row = map[id];
+  if (!row || typeof row !== 'object') return null;
+  return entryLevel(row.level);
+}
+
 export function ownRosterEntry(person, uid) {
   const id = String(uid || '').trim();
   const map = person?.names;
@@ -144,14 +169,26 @@ export function rosterSeenBy(person, actor) {
   };
   if (seen.shortName) out.shortName = seen.shortName;
   else delete out.shortName;
+  // v298: el nivel propio (names.{uid}.level) reemplaza al de la ficha solo para este organizador.
+  const baseLevel = 'baseLevel' in person ? person.baseLevel : (person.level ?? null);
+  const mine = ownRosterLevel(person, uid);
+  out.baseLevel = baseLevel;
+  out.ownLevel = mine != null;
+  if (mine != null) out.level = mine;
+  else if (baseLevel != null) out.level = baseLevel;
+  else delete out.level;
   return out;
 }
 
 /** Saca los campos calculados antes de copiar la ficha a otro lado. */
 export function rosterBase(person) {
   if (!person || typeof person !== 'object') return person;
-  const { baseName, baseShortName, ownView: _own, ownName: _ownName, ...rest } = person;
+  const { baseName, baseShortName, baseLevel, ownView: _own, ownName: _ownName, ownLevel: _ownLevel, ...rest } = person;
   const out = { ...rest };
+  if ('baseLevel' in person) {
+    if (baseLevel != null) out.level = baseLevel;
+    else delete out.level;
+  }
   if ('baseName' in person) out.name = baseName;
   if ('baseShortName' in person) {
     if (baseShortName) out.shortName = baseShortName;
@@ -185,10 +222,28 @@ export function rosterNamePlan(person, uid, change = {}, actor) {
   if (ownMode) {
     const base = rosterNameFor(rosterBase(person) || {}, '');
     const dropOwn = !shortName && name === String(base.name || '').trim();
-    if (dropOwn) return { mode: 'own', uid: id, dropOwn: true };
-    return { mode: 'own', uid: id, entry: { name, shortName } };
+    // v298: el nivel propio queda aunque el nombre/apodo vuelvan a los de la ficha.
+    const level = ownRosterLevel(person, id);
+    if (dropOwn) return level != null ? { mode: 'own', uid: id, entry: { level } } : { mode: 'own', uid: id, dropOwn: true };
+    return { mode: 'own', uid: id, entry: level != null ? { name, shortName, level } : { name, shortName } };
   }
   return { mode: 'base', uid: id, name, shortName, dropOwn: hasEntry };
+}
+
+/**
+ * v298: nivel de juego propio en la ficha de otro organizador. Se guarda como el apodo propio,
+ * en names.{uid}: { name?, shortName?, level }. level null lo borra y vuelve el de la ficha.
+ * Devuelve { uid, entry } (entrada completa a escribir) o { uid, drop: true }.
+ */
+export function rosterLevelPlan(person, uid, level) {
+  const id = String(uid || '').trim();
+  const row = id && person?.names && typeof person.names === 'object' ? person.names[id] : null;
+  const own = ownRosterEntry(person, id);
+  const next = entryLevel(level);
+  const entry = own ? { name: own.name, shortName: own.shortName || '' } : {};
+  if (next != null) entry.level = next;
+  if (!Object.keys(entry).length) return { uid: id, drop: true, had: !!row };
+  return { uid: id, entry };
 }
 
 /** Al vincular una ficha de otro organizador: lo que escribió queda como suyo. */

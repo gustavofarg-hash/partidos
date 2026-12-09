@@ -132,10 +132,10 @@ test('v295 sin cambios: Solo+compartido sigue con promo; Solo+Solo del mismo org
   assert.equal(share(players[0], players, matches), 4500);
 });
 
-test('versión f7c-v297; las reglas no cambian', () => {
-  assert.match(sw, /const VERSION = 'f7c-v297';/);
+test('versión f7c-v298b; las reglas no cambian', () => {
+  assert.match(sw, /const VERSION = 'f7c-v298b';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
-  assert.match(app, /const APP_VERSION = 'f7c-v297';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v298b';/);
   assert.match(rules, /\(playerPhoneMetaSame\(\) \|\| isPlayerCreator\(\) \|\| legacyPhoneMoveOk\(\)\)/);
   const prices = readFileSync(new URL('../js/prices.js', import.meta.url), 'utf8');
   assert.doesNotMatch(prices, /const anchor = soloOwner/);
