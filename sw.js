@@ -1,6 +1,6 @@
 // Service worker: cachea la app para que abra rápido y funcione sin conexión.
 // Subí el número de versión cuando publiques cambios.
-const VERSION = 'f7c-v297';
+const VERSION = 'f7c-v298b';
 // Las pruebas marcan __F7C_TEST y no deben dejar este worker contra el proyecto real.
 // Un partido con un solo viewer (el creador) también entra en la ficha.
 // Destildar «Visible para los jugadores» tiene que quedar guardado.
@@ -40,7 +40,10 @@ self.addEventListener('activate', (e) => {
 
 function openNotification(target) {
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-    const open = clients.find((client) => client.url && client.url.includes(self.registration.scope));
+    // v298: la pestaña de esta app. El worker de /partidos/ no toma una de /partidos/prueba/ (otra base, otro proyecto).
+    const scope = self.registration.scope;
+    const open = clients.find((client) => client.url && client.url.startsWith(scope)
+      && (TRIAL || !client.url.startsWith(`${scope}prueba/`)));
     if (open) {
       open.postMessage({ type: 'open', url: target });
       return open.focus();
@@ -87,6 +90,7 @@ function pushNote(payload) {
       actionToken: data.actionToken || '',
       decideUrl: data.decideUrl || '',
       playerId: data.playerId || '',
+      itemId: data.itemId || '',
       tag: data.tag || 'f7c-push',
     },
     tag: data.tag || 'f7c-push',
@@ -97,7 +101,22 @@ function pushNote(payload) {
       { action: 'rechazar', title: 'Rechazar' },
     ];
   }
+  // v298: «Confirmá lo que anotó X»: los mismos ✅/❌ de «Tenés N pagos para confirmar».
+  if (data.kind === 'pago' && data.playerId && data.itemId) {
+    note.actions = [
+      { action: 'confirmar', title: 'Confirmar' },
+      { action: 'rechazar-pago', title: 'Rechazar' },
+    ];
+  }
   return { title, note };
+}
+
+// v298: la app abre en #/confirmar-pago/{jugador}/{pago}/{ok|no} y hace lo mismo que ✅/❌ en la app,
+// con la sesión del organizador. Sin sesión, queda esperando hasta que entre.
+function payDecisionUrl(data, action) {
+  const base = String(data.url || './').split('#')[0];
+  const verdict = action === 'confirmar' ? 'ok' : 'no';
+  return `${base}#/confirmar-pago/${encodeURIComponent(data.playerId)}/${encodeURIComponent(data.itemId)}/${verdict}`;
 }
 
 // v297: con una pestaña de la app a la vista, Firebase no llama a onBackgroundMessage: avisa a la página. La página
@@ -137,6 +156,10 @@ self.addEventListener('notificationclick', (event) => {
         data: { url: data.url || './' },
       });
     })());
+    return;
+  }
+  if ((action === 'confirmar' || action === 'rechazar-pago') && data.kind === 'pago' && data.playerId && data.itemId) {
+    event.waitUntil(openNotification(payDecisionUrl(data, action)));
     return;
   }
   event.waitUntil(openNotification(data.url || './'));

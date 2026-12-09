@@ -113,9 +113,9 @@ import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, gue
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { overlapConflict, overlapError } from './overlap.js';
-import { duePatches } from './self-pay.js';
+import { duePatches, selfPayShowFrom, selfPayShowRecord } from './self-pay.js';
 import { playerTokenRecord } from './player-notify.js';
-import { fichaPhonePatch, ownRosterEntry, rosterBase, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
+import { fichaPhonePatch, ownRosterEntry, rosterBase, rosterLevelPlan, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
 import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
 import { PRIVATE_WA_TEXT, attachPhone, canonicalWa, contactForRoster, phoneKey } from './privacy.js';
@@ -468,11 +468,27 @@ function planShortPatches(players, rosterId, shortName, actor, plan) {
   return rows.filter((row) => canEditPlayer(byId.get(row.id), actor));
 }
 
+/** v298: el nivel propio pedido: null (borrar) o un nivel válido; si no sirve, error como el del nivel de la ficha. */
+function rosterLevelValue(value) {
+  if (value == null || value === '') return null;
+  const level = storedLevel(value);
+  if (level == null) throw Object.assign(new Error('El nivel va de 1 a 10, con un solo decimal.'), { code: 'invalid-level' });
+  return level;
+}
+
+/** v298: names.{uid} tal como se guarda: { name, shortName } y/o { level } (nivel propio). */
+function namesEntryRecord(entry) {
+  const out = {};
+  if (entry?.name) { out.name = entry.name; out.shortName = entry.shortName || ''; }
+  if (entry?.level != null) out.level = entry.level;
+  return out;
+}
+
 /** v249: el nombre/apodo editado, en campos de Firestore (names.{uid} o los de siempre). */
 function firestoreNameFields(plan, next, deleteField, touchShort) {
   if (plan.mode === 'own') {
     if (plan.dropOwn) next[`names.${plan.uid}`] = deleteField();
-    else next[`names.${plan.uid}`] = { name: plan.entry.name, shortName: plan.entry.shortName || '' };
+    else next[`names.${plan.uid}`] = namesEntryRecord(plan.entry);
     return next;
   }
   if (plan.name) next.name = plan.name;
@@ -486,7 +502,7 @@ function applyNamePlan(target, plan, touchShort) {
   if (plan.mode === 'own') {
     const names = { ...(target.names && typeof target.names === 'object' ? target.names : {}) };
     if (plan.dropOwn) delete names[plan.uid];
-    else names[plan.uid] = { name: plan.entry.name, shortName: plan.entry.shortName || '' };
+    else names[plan.uid] = namesEntryRecord(plan.entry);
     if (Object.keys(names).length) target.names = names;
     else delete target.names;
     return;
@@ -1201,6 +1217,17 @@ class LocalStore {
   }
   async loadOrgColors() {
     return this._load().settings?.colors || { byUid: {} };
+  }
+  /** v298: qué estados de pago ve el jugador en el Autoservicio (settings/selfpay). */
+  async loadSelfPayShow() {
+    return selfPayShowFrom(this._load().settings?.selfpay);
+  }
+  async setSelfPayShow(input) {
+    const db = this._load();
+    db.settings ||= {};
+    db.settings.selfpay = selfPayShowRecord(input);
+    this._save(db);
+    return selfPayShowFrom(db.settings.selfpay);
   }
   async setOrgColors(record) {
     const db = this._load();
@@ -2095,6 +2122,19 @@ class LocalStore {
       Object.assign(db.players[pid], patch, { updatedAt: Date.now() });
     }
     applyNamePlan(cur, plan, true);
+    cur.updatedAt = Date.now();
+    this._save(db);
+  }
+  /** v298: nivel de juego propio en la ficha de otro organizador (names.{uid}.level). null lo borra. */
+  async setRosterLevel(id, value) {
+    const db = this._load(); const cur = db.roster[id]; if (!cur) return;
+    if (!canEditRosterNick(cur, this.actor)) throw editLockedError();
+    const level = rosterLevelValue(value);
+    const plan = rosterLevelPlan(cur, this.actor?.uid || '', level);
+    const names = { ...(cur.names && typeof cur.names === 'object' ? cur.names : {}) };
+    if (plan.drop) delete names[plan.uid];
+    else names[plan.uid] = namesEntryRecord(plan.entry);
+    if (Object.keys(names).length) cur.names = names; else delete cur.names;
     cur.updatedAt = Date.now();
     this._save(db);
   }
@@ -5173,6 +5213,31 @@ export class FirebaseStore {
     }
     return this._orgColorsPromise;
   }
+  // v298: qué estados de pago ve el jugador en el Autoservicio. La ficha lo lee sin sesión, como settings/signup.
+  async loadSelfPayShow({ fresh = false } = {}) {
+    if (fresh) this._selfPayPromise = null;
+    if (!this._selfPayPromise) {
+      this._selfPayPromise = (async () => {
+        try {
+          const { doc, getDoc } = this.fs;
+          const snap = await getDoc(doc(this.db, 'settings', 'selfpay'));
+          return selfPayShowFrom(snap.exists() ? snap.data() : null);
+        } catch {
+          this._selfPayPromise = null;
+          return selfPayShowFrom(null);
+        }
+      })();
+    }
+    return this._selfPayPromise;
+  }
+  async setSelfPayShow(input) {
+    const { doc, setDoc, serverTimestamp } = this.fs;
+    const rec = selfPayShowRecord(input);
+    await setDoc(doc(this.db, 'settings', 'selfpay'), { ...rec, updatedAt: serverTimestamp(), updatedBy: this.actor?.uid || '' });
+    const show = selfPayShowFrom(rec);
+    this._selfPayPromise = Promise.resolve(show);
+    return show;
+  }
   async setOrgColors(record) {
     const { doc, setDoc, serverTimestamp } = this.fs;
     const byUid = { ...(record?.byUid || {}) };
@@ -6272,6 +6337,20 @@ export class FirebaseStore {
         if (e?.code !== 'permission-denied') throw e;
       }
     }
+  }
+  /** v298: nivel de juego propio en la ficha de otro organizador (names.{uid}.level). null lo borra. */
+  async setRosterLevel(id, value) {
+    const cur = this.state.roster.find((r) => r.id === id);
+    if (!cur) throw new Error('Jugador inexistente');
+    if (!canEditRosterNick(cur, this.actor)) throw editLockedError();
+    const { doc, updateDoc, deleteField } = this.fs;
+    const level = rosterLevelValue(value);
+    const plan = rosterLevelPlan(cur, this.actor?.uid || '', level);
+    if (plan.drop && !plan.had) return;
+    await updateDoc(doc(this.db, 'roster', id), {
+      updatedAt: Date.now(),
+      [`names.${plan.uid}`]: plan.drop ? deleteField() : namesEntryRecord(plan.entry),
+    });
   }
   async setPlayerShortName(id, value) {
     const cur = this.state.players.find((p) => p.id === id);

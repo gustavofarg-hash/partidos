@@ -50,18 +50,51 @@ export function limitFor(match, uid) {
   return Number.isInteger(max) && max >= 0 ? max : null;
 }
 
-/** Titulares y lista de espera. Si el jugador tiene uid, manda el uid; si no, el nombre. */
-export function addedCount(players, actor) {
-  const uid = actor?.uid || '';
-  const name = actor?.name || '';
+/**
+ * v298c: cuántos jugadores (titulares + espera) están anotados CON ese organizador. El límite de cada
+ * partido cuenta por «Se anotó con» (signedUpWith), no por quién lo cargó: sirve después para repartir
+ * la plata. Una fila vieja, sin signedUpWith, cuenta para quien la agregó (addedByUid, o el nombre).
+ * Si el jugador tiene uid, manda el uid; si no, el nombre.
+ */
+export function addedCount(players, org) {
+  const uid = org?.uid || '';
+  const name = org?.name || '';
   return (players || []).filter((player) => {
-    if (uid && player?.addedByUid) return player.addedByUid === uid;
-    return !!name && sameOrganizer(player?.addedBy, name);
+    const ownerUid = String(player?.signedUpWith || player?.addedByUid || '').trim();
+    if (uid && ownerUid) return ownerUid === uid;
+    const ownerName = player?.signedUpWith ? player?.signedUpWithName : player?.addedBy;
+    return !!name && sameOrganizer(ownerName, name);
   }).length;
 }
 
-export function limitMessage(max) {
-  return `Llegaste a tu límite de ${max} jugadores en este partido`;
+export function limitMessage(max, who) {
+  const first = String(who?.name || '').trim().split(/\s+/)[0];
+  return who && first ? `${first} llegó a su límite de ${max} jugadores en este partido` : `Llegaste a tu límite de ${max} jugadores en este partido`;
+}
+
+/**
+ * v298c: el mensaje si anotar `extra` jugadores «con» ese organizador pasa su límite en el partido; si no, ''.
+ * `actor` es quien está logueado: con su propio límite el texto sigue siendo «Llegaste a tu límite…».
+ */
+export function limitBlock(match, players, org, extra = 1, actor = null) {
+  const max = limitFor(match, org?.uid);
+  if (max == null) return '';
+  if (addedCount(players, org) + Math.max(0, Number(extra) || 0) <= max) return '';
+  return limitMessage(max, actor?.uid && org?.uid === actor.uid ? null : org);
+}
+
+/**
+ * v298c: para abrir el alta: ¿alguno de los organizadores de este partido (con quien se puede anotar)
+ * todavía tiene lugar en su límite? Si no, el mensaje del primero que llegó al límite (el propio si es el caso).
+ */
+export function signupRoomBlock(match, players, staff, actor) {
+  const options = matchStaff(match, staff).map((user) => ({ uid: user.uid, name: user.name }));
+  if (actor?.uid && canAdd(match, actor.uid) && !options.some((item) => item.uid === actor.uid)) options.unshift({ uid: actor.uid, name: actor.name });
+  if (!options.length) return '';
+  const blocks = options.map((item) => limitBlock(match, players, item, 1, actor));
+  if (blocks.some((text) => !text)) return '';
+  const mine = options.findIndex((item) => item.uid === actor?.uid);
+  return blocks[mine >= 0 ? mine : 0];
 }
 
 function unique(ids) {

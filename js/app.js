@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { selfPayLines } from './self-pay.js';
+import { SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
 import { nextNotifyState, notifyChecked, readNotifyState, writeNotifyState } from './player-notify.js';
 import { normalizePhone, displayFromWa, WA_CHOICE_KEY, waSendUrl } from './phone.js';
@@ -23,12 +23,12 @@ import { PRIVATE_WA_TEXT } from './privacy.js';
 import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
-import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
+import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, LEVEL_OWN_HINT, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
-import { organizerChoices, organizerTagClass, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
+import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
 import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
@@ -36,7 +36,7 @@ import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
-import { accessChangeBlock, addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
+import { accessChangeBlock, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitBlock, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions, signupRoomBlock } from './access.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v297';
+const APP_VERSION = 'f7c-v298b';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -825,13 +825,28 @@ function nickField(p) {
   return `<label class="field"><span>Nombre corto (o apodo)</span><input id="player-nick" name="shortName" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Vini" value="${esc(value)}">
         ${nickHintHtml(person, actorWithRole(), 'pf-nick')}</label>`;
 }
+// v298c: el límite cuenta por «Se anotó con». Para abrir el alta alcanza con que algún organizador del partido
+// tenga lugar (se elige en «Se anotó con»); el chequeo exacto se hace al guardar con el organizador elegido.
 const addBlock = (m) => {
   const who = actor();
   if (!canAdd(m, who.uid)) return 'Este partido es de solo lectura.';
-  const max = limitFor(m, who.uid);
-  if (max == null) return '';
-  const n = addedCount(app.players.filter((p) => p.matchId === m.id), who);
-  return n >= max ? limitMessage(max) : '';
+  return signupRoomBlock(m, app.players.filter((p) => p.matchId === m.id), staffUsers(app.users), who);
+};
+// Los flujos que no eligen «Se anotó con» anotan con quien está logueado: cuenta su propio límite.
+const addBlockSelf = (m) => {
+  const who = actor();
+  if (!canAdd(m, who.uid)) return 'Este partido es de solo lectura.';
+  return limitBlock(m, app.players.filter((p) => p.matchId === m.id), who, 1, who);
+};
+// El organizador de «Se anotó con» que va a tener el alta: el elegido en el formulario, o quien anota.
+const signupOwner = (signup) => (signup?.signedUpWith
+  ? { uid: signup.signedUpWith, name: signup.signedUpWithName || '' }
+  : actor());
+// Pasar un jugador a otro organizador en «Se anotó con» suma uno a su límite.
+const signupMoveBlock = (m, p, signup) => {
+  if (!m || !signup?.signedUpWith) return '';
+  if (signup.signedUpWith === String(p?.signedUpWith || p?.addedByUid || '')) return '';
+  return limitBlock(m, app.players.filter((item) => item.matchId === m.id), signupOwner(signup), 1, actor());
 };
 const isWaiting = (p) => p.waiting === true;
 const isNoPlay = (p) => p?.noPlay === true;
@@ -870,7 +885,8 @@ function livePrices() {
   return normalizePrices(app.prices);
 }
 function addedTag(player) {
-  return `<span class="added-line"><span class="tag ${organizerTagClass(player.addedBy)}">Agregó: ${esc(player.addedBy || '?')}</span></span>`;
+  // v298: «Agregó:» neutro; solo el nombre del organizador en su color.
+  return `<span class="added-line"><span class="tag org-tag">Agregó: ${player.addedBy ? orgNameHtml(player.addedBy, player.addedByUid) : '?'}</span></span>`;
 }
 function signupStaffOptions(player, match) {
   const staff = staffUsers(app.users);
@@ -907,7 +923,8 @@ function readSignup(root) {
 function signedUpTag(player) {
   const line = signedUpWithLine(player);
   if (!line) return '';
-  return `<span class="tag">${esc(line)}</span>`;
+  // v298: «Se anotó con:» neutro; solo el nombre del organizador en su color.
+  return `<span class="tag org-tag">${orgTextHtml(line, [{ name: player.signedUpWithName, uid: player.signedUpWith }])}</span>`;
 }
 function playerIndex(matchId) {
   const mates = app.players.filter((item) => !matchId || item.matchId === matchId);
@@ -1013,22 +1030,49 @@ function orgColorPickerHtml(user, colors) {
     return `<button type="button" class="org-swatch ${cls}${on ? ' on' : ''}"${style ? ` style="${esc(style)}"` : ''} data-org-color-pick="${esc(uid)}" data-color="${esc(key)}" aria-pressed="${on}" aria-label="${esc(label(key))}" title="${esc(label(key))}"><i></i></button>`;
   }).join('')}</div>`;
 }
+/**
+ * v298: el nombre de un organizador en su color. Solo el nombre: la etiqueta («Agregó:», «Se anotó con:»,
+ * «Registró:», «Efectivo $X a») queda neutra. Sin color conocido (no es organizador o no se leyeron los
+ * colores), el nombre va sin color.
+ */
+function orgNameHtml(name, uid = '') {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  const colors = orgColors();
+  const key = (uid && colors[String(uid)]) || orgColorFor(clean, app.users, colors);
+  const { cls, style } = orgColorAttrs(key);
+  return `<span class="org-name${cls ? ` ${cls}` : ''}"${style ? ` style="${esc(style)}"` : ''}>${esc(clean)}</span>`;
+}
+/** v298: texto escapado con cada nombre de organizador (en orden) en su color. names: [{ name, uid }]. */
+function orgTextHtml(text, names) {
+  const raw = String(text ?? '');
+  let out = '';
+  let from = 0;
+  for (const item of names || []) {
+    const name = String(item?.name || '').trim();
+    if (!name) continue;
+    const at = raw.indexOf(name, from);
+    if (at < 0) continue;
+    out += esc(raw.slice(from, at)) + orgNameHtml(name, item.uid);
+    from = at + name.length;
+  }
+  return out + esc(raw.slice(from));
+}
 function payMarkup(player, { hidePending = false } = {}) {
   const pending = hidePending ? '' : pendingStatusText(player);
   const waiting = awaitingText(player);
   const headline = paymentHeadline(player);
   const cls = player.paid === true ? 'ok' : 'no';
-  // v297: sin «Pagó $X» arriba: un renglón por pago (medio × organizador), cada uno en el color de su organizador.
+  // v297: sin «Pagó $X» arriba: un renglón por pago (medio × organizador).
+  // v298: el renglón neutro y solo el nombre del organizador en su color.
   const collected = paymentCollectorLines(player);
-  const colors = collected ? orgColors() : null;
   const line = collected
-    ? collected.lines.map((item) => {
-      const { cls: colorCls, style } = orgColorAttrs(orgColorFor(item.name, app.users, colors));
-      return `<div class="pay-line pay-by${colorCls ? ` ${colorCls}` : ''}"${style ? ` style="${esc(style)}"` : ''}>${esc(item.text)}</div>`;
-    }).join('')
+    ? collected.lines.map((item) => `<div class="pay-line pay-by">${orgTextHtml(item.text, [{ name: item.name }])}</div>`).join('')
     : (headline ? `<div class="pay-line ${cls}">${esc(headline)}</div>` : '');
   const badge = pending ? `<div class="pay-pending">${esc(pending)}</div>` : '';
-  const hold = waiting ? `<div class="pay-pending" id="pay-awaiting">${esc(waiting)}</div>` : '';
+  const hold = waiting
+    ? `<div class="pay-pending" id="pay-awaiting">${awaitingItems(player).map((item) => orgTextHtml(awaitingItemText(item), [{ name: item.to, uid: item.toUid }])).join(' · ')}</div>`
+    : '';
   return line + badge + hold;
 }
 function promoOf(player) {
@@ -1080,10 +1124,43 @@ function confirmTopHtml(rows) {
     </div>
   </div>`;
 }
+/**
+ * v298: «Confirmar»/«Rechazar» del aviso «Confirmá lo que anotó X» abren la app en
+ * #/confirmar-pago/{playerId}/{itemId}/{ok|no}. Se hace exactamente lo mismo que ✅/❌ de
+ * «Tenés N pagos para confirmar» (resolveAwaiting, con la sesión de este organizador).
+ */
+const PAY_DECISION_HASH = /^#\/confirmar-pago\/([^/]+)\/([^/]+)\/(ok|no)\/?$/;
+const PAY_DECISION_WAIT_MS = 20000;
+function takePayDecisionHash() {
+  const m = PAY_DECISION_HASH.exec(location.hash || '');
+  if (!m) return false;
+  const dec = (v) => { try { return decodeURIComponent(v); } catch { return v; } };
+  app.payDecision = { playerId: dec(m[1]), itemId: dec(m[2]), accept: m[3] === 'ok', at: Date.now() };
+  try { history.replaceState(history.state, '', `${location.pathname}${location.search}#/`); } catch { location.hash = '#/'; }
+  setTimeout(runPayDecision, PAY_DECISION_WAIT_MS + 50);
+  return true;
+}
+function runPayDecision() {
+  const want = app.payDecision;
+  if (!want || app.payDecisionBusy || !app.session?.user || !actor().uid) return;
+  const row = myAwaiting().find((item) => item.player.id === want.playerId && item.id === want.itemId);
+  if (!row) {
+    if (Date.now() - want.at < PAY_DECISION_WAIT_MS) return;
+    app.payDecision = null;
+    toast('Ese pago ya no está para confirmar.');
+    return;
+  }
+  app.payDecision = null;
+  app.payDecisionBusy = true;
+  void resolveConfirmRows([[row.player.id, row.id]], want.accept)
+    .then(() => { if (!myAwaiting().some((item) => item.player.id === row.player.id && item.id === row.id)) toast(want.accept ? 'Pago confirmado' : 'Pago rechazado'); })
+    .finally(() => { app.payDecisionBusy = false; });
+}
 function paintConfirmTop() {
   const box = $('#confirm-top');
   if (!box) return;
   bindConfirmTop();
+  if (app.payDecision) setTimeout(runPayDecision, 0);
   const rows = app.session?.user ? myAwaiting() : [];
   if (!rows.length) {
     app.confirmOpen = false;
@@ -1310,7 +1387,9 @@ function unlockShell() {
   }
   requestAnimationFrame(placeBars);
 }
+takePayDecisionHash();
 window.addEventListener('hashchange', () => {
+  takePayDecisionHash();
   if (!app.session?.user) {
     lockShell();
     if (isPlayerDeepLink(location.hash)) {
@@ -2230,13 +2309,13 @@ function compensationDetail(doc, calc) {
     }).join('');
     return `${title}${notice}<p class="hint">Falta indicar cómo pagan.</p><ul class="pay-split-preview" id="comp-missing">${lines}</ul>${compensationAwaitingHtml(calc)}`;
   }
-  const rows = (doc.rows || []).map((row) => `<li><b>${esc(row.name)}</b> cobró ${esc(formatARS(row.collected))} · le corresponden ${esc(formatARS(row.entitled))}</li>`).join('');
+  const rows = (doc.rows || []).map((row) => `<li><b>${orgNameHtml(row.name, row.uid)}</b> cobró ${esc(formatARS(row.collected))} · le corresponden ${esc(formatARS(row.entitled))}</li>`).join('');
   const moves = (doc.transfers || []).map((transfer) => {
     const note = transfer.removed ? ' · ya no corresponde' : (transfer.stale ? ' · cambió' : '');
     const done = transfer.doneAt ? ` · Transferido ${esc(numericDate(todayISO(new Date(transfer.doneAt))))}` : '';
     const label = `${transfer.fromName} le pasa ${formatARS(transfer.amount)} a ${transfer.toName}`;
     const button = transfer.doneAt || transfer.removed ? '' : `<button type="button" class="btn" data-comp-done="${esc(transfer.fromUid)}|${esc(transfer.toUid)}" data-comp-date="${esc(doc.date)}">Transferido</button>`;
-    return `<li class="comp-transfer"><span>${esc(label)}${done}${esc(note)}</span>${button}</li>`;
+    return `<li class="comp-transfer"><span>${orgTextHtml(label, [{ name: transfer.fromName, uid: transfer.fromUid }, { name: transfer.toName, uid: transfer.toUid }])}${done}${esc(note)}</span>${button}</li>`;
   }).join('');
   const empty = moves ? '' : '<p class="hint">Nadie le tiene que pasar plata a otro.</p>';
   return `${title}${notice}<ul class="pay-split-preview" id="comp-rows">${rows}</ul>${moves ? `<ul class="comp-moves" id="comp-transfers">${moves}</ul>` : empty}${compensationAwaitingHtml(calc)}`;
@@ -3046,7 +3125,7 @@ function moveWait(matchId, id, dir, disabled) {
 }
 
 function promoteToMatch(m, player, disabled) {
-  if (disabled || !player || addBlock(m)) return;
+  if (disabled || !player || addBlockSelf(m)) return;
   const cap = capOf(m);
   if (playersOf(m.id).length >= cap) return;
   const job = (async () => {
@@ -3477,13 +3556,21 @@ function openSettings() {
       <div class="err" id="price-err"></div>
       <button class="btn" type="submit">Guardar precios</button>
     </form>
-    ${app.role === 'admin' ? `<form id="signup-limit-form" novalidate>
-      <p class="hint">Límite para anotarse solo. Lo usa la ficha del jugador.</p>
-      <label class="field"><span>Movimientos máximos</span><input name="maxMoves" id="signup-max" inputmode="numeric" autocomplete="off" value="${signupLimitFrom(app.signupLimit).maxMoves}"></label>
-      <label class="field"><span>Tiempo para restablecer (minutos)</span><input name="windowMinutes" id="signup-minutes" inputmode="numeric" autocomplete="off" value="${signupLimitFrom(app.signupLimit).windowMinutes}"></label>
-      <div class="err" id="signup-limit-err"></div>
-      <button class="btn" type="submit">Guardar límite</button>
-    </form>` : ''}
+    ${app.role === 'admin' ? `<section id="set-autoservicio" class="set-section">
+      <h4 class="set-title">Autoservicio</h4>
+      <form id="signup-limit-form" novalidate>
+        <p class="hint">Límite para anotarse solo. Lo usa la ficha del jugador.</p>
+        <label class="field"><span>Movimientos máximos</span><input name="maxMoves" id="signup-max" inputmode="numeric" autocomplete="off" value="${signupLimitFrom(app.signupLimit).maxMoves}"></label>
+        <label class="field"><span>Tiempo para restablecer (minutos)</span><input name="windowMinutes" id="signup-minutes" inputmode="numeric" autocomplete="off" value="${signupLimitFrom(app.signupLimit).windowMinutes}"></label>
+        <div class="err" id="signup-limit-err"></div>
+        <button class="btn" type="submit">Guardar límite</button>
+      </form>
+      <form id="self-pay-form" novalidate>
+        <p class="hint">Estado del pago que ve el jugador debajo de «Confirmado». Apagado, no se muestra.</p>
+        ${SELF_PAY_KEYS.map((key) => `<label class="checkline" id="self-pay-${key}"><input type="checkbox" name="${key}" data-self-pay="${key}"${selfPayShowFrom(app.selfPayShow)[key] ? ' checked' : ''}><span>${esc(SELF_PAY_LABELS[key])}</span></label>`).join('')}
+        <div class="err" id="self-pay-err"></div>
+      </form>
+    </section>` : ''}
     <label class="field" id="text-size-field"><span>Tamaño del texto</span>
       <select id="set-text-size" aria-label="Tamaño del texto">
         ${TEXT_SIZES.map((step, i) => `<option value="${i}"${i === readTextSize() ? ' selected' : ''}>${esc(step.label)}</option>`).join('')}
@@ -3551,6 +3638,35 @@ function openSettings() {
       }).catch((error) => {
         if (isPermissionDenied(error)) $('#signup-limit-err').textContent = 'Solo el administrador puede guardar este límite.';
         else $('#signup-limit-err').textContent = error?.message || 'No se pudo guardar el límite.';
+      });
+    };
+  }
+  // v298: Ajustes › Autoservicio: qué estados de pago ve el jugador. Se guarda al tocar cada uno.
+  const selfPayForm = $('#self-pay-form');
+  if (selfPayForm) {
+    const paintSelfPay = (show) => {
+      for (const key of SELF_PAY_KEYS) {
+        const box = selfPayForm.querySelector(`[data-self-pay="${key}"]`);
+        if (box) box.checked = show[key] === true;
+      }
+    };
+    Promise.resolve(app.store.loadSelfPayShow?.({ fresh: true })).then((show) => {
+      if (!show || !sheet.open || !$('#self-pay-form')) return;
+      app.selfPayShow = selfPayShowFrom(show);
+      paintSelfPay(app.selfPayShow);
+    }).catch(() => {});
+    selfPayForm.onsubmit = (e) => e.preventDefault();
+    selfPayForm.onchange = () => {
+      const next = {};
+      for (const key of SELF_PAY_KEYS) next[key] = selfPayForm.querySelector(`[data-self-pay="${key}"]`)?.checked === true;
+      $('#self-pay-err').textContent = '';
+      Promise.resolve(app.store.setSelfPayShow(next)).then((saved) => {
+        app.selfPayShow = selfPayShowFrom(saved);
+        toast('Autoservicio guardado');
+      }).catch((error) => {
+        paintSelfPay(selfPayShowFrom(app.selfPayShow));
+        if (isPermissionDenied(error)) $('#self-pay-err').textContent = 'Solo el administrador puede cambiar esto.';
+        else $('#self-pay-err').textContent = error?.message || 'No se pudo guardar.';
       });
     };
   }
@@ -4797,7 +4913,7 @@ function profilePayLine(person) {
   } catch (error) { console.error(error); }
   if (!money) return '';
   const split = money.rows.length > 1
-    ? `<ul class="ledger-list" id="stat-pay-by">${money.rows.map((row) => `<li data-org="${esc(row.uid || row.name)}">${esc(row.text)}</li>`).join('')}</ul>`
+    ? `<ul class="ledger-list" id="stat-pay-by">${money.rows.map((row) => `<li data-org="${esc(row.uid || row.name)}">${orgTextHtml(row.text, [{ name: row.name, uid: row.uid }])}</li>`).join('')}</ul>`
     : '';
   return `<p class="hint" id="stat-pay">${esc(money.text)}</p>${split}`;
 }
@@ -5140,7 +5256,7 @@ function statsPlayerBody(id) {
           const body = `<div class="played-main">
               <div class="played-when">${esc(item.when)}</div>
               <div class="played-meta">${esc(item.venue)} · ${esc(item.amountText)}</div>
-              <div class="played-anoto">${esc(item.addedLabel)}</div>
+              <div class="played-anoto">${orgTextHtml(item.addedLabel, [{ name: item.organizerName }])}</div>
             </div>
             <span class="pay-tag ${payCls}">${esc(item.paidText)}</span>`;
           const id = String(item.matchId || '');
@@ -5587,7 +5703,7 @@ function renderRegistro(r) {
       <li class="slot log-row">
         <div class="who">
           <div class="name">${esc(entry.type)}</div>
-          <div class="sub"><span>${esc(logWhen(entry))}</span>${section === 'pagos' && entry.actorName ? `<span>Registró: ${esc(entry.actorName)}</span>` : `<span>${esc(entry.actorName || '')}</span>`}${section === 'pagos' && entry.paidTo ? `<span>Cobró: ${esc(entry.paidTo)}</span>` : ''}</div>
+          <div class="sub"><span>${esc(logWhen(entry))}</span>${section === 'pagos' && entry.actorName ? `<span>Registró: ${orgNameHtml(entry.actorName, entry.actorUid)}</span>` : `<span>${orgNameHtml(entry.actorName || '', entry.actorUid)}</span>`}${section === 'pagos' && entry.paidTo ? `<span>Cobró: ${orgNameHtml(entry.paidTo)}</span>` : ''}</div>
           <div class="sub">${esc(logText(entry))}</div>
         </div>
       </li>`).join('')}</ul>`
@@ -5909,6 +6025,9 @@ function renderProfile(id) {
   const positions = new Set(person.positions || []);
   const level = storedLevel(person.level);
   const own = canEditRoster(person, actor());
+  // v298: en la ficha de otro organizador, el nivel se edita como el apodo propio (names.{uid}.level).
+  const levelPrivate = !own && canEditRosterNick(person, actorWithRole());
+  const levelOk = own || levelPrivate;
   const lockNote = own ? '' : `<p class="hint edit-lock" id="edit-lock">${esc(EDIT_LOCK_TEXT)}</p>`;
   const money = profileMoney(person);
   const conduct = behaviorCard(person);
@@ -5935,10 +6054,11 @@ function renderProfile(id) {
       <section class="profile-block">
         <h2>Nivel de juego</h2>
         <div class="stepper">
-          <button type="button" class="btn" id="level-down" aria-label="Bajar nivel" ${!own || stepLevel(level, -1) == null ? 'disabled' : ''}>−</button>
-          <input id="level-val" inputmode="decimal" autocomplete="off" maxlength="4" pattern="\\d{1,2}([.,]\\d)?" placeholder="Ej: 6,8" aria-label="Nivel de juego" value="${esc(level == null ? '' : formatLevel(level))}"${own ? '' : ' disabled'}>
-          <button type="button" class="btn" id="level-up" aria-label="Subir nivel" ${!own || stepLevel(level, 1) == null ? 'disabled' : ''}>+</button>
+          <button type="button" class="btn" id="level-down" aria-label="Bajar nivel" ${!levelOk || stepLevel(level, -1) == null ? 'disabled' : ''}>−</button>
+          <input id="level-val" inputmode="decimal" autocomplete="off" maxlength="4" pattern="\\d{1,2}([.,]\\d)?" placeholder="Ej: 6,8" aria-label="Nivel de juego" value="${esc(level == null ? '' : formatLevel(level))}"${levelOk ? '' : ' disabled'}>
+          <button type="button" class="btn" id="level-up" aria-label="Subir nivel" ${!levelOk || stepLevel(level, 1) == null ? 'disabled' : ''}>+</button>
         </div>
+        ${levelPrivate ? `<div class="small muted" id="level-own-hint">${esc(LEVEL_OWN_HINT)}</div>` : ''}
       </section>
       <section class="profile-block">
         <h2>Posiciones</h2>
@@ -5975,6 +6095,13 @@ function renderProfile(id) {
   });
   const share = $('#phone-share');
   if (share) share.onchange = () => run(app.store.setPhoneShared({ rosterId: person.id }, share.checked));
+  const saveLevel = (value) => {
+    if (!levelPrivate) { saveProfile(person.id, { level: value }); return; }
+    Promise.resolve(app.store.setRosterLevel(person.id, value)).catch((error) => {
+      if (isRosterDenied(error)) showError(`${ROSTER_DENIED_WRITE} El nivel no se guardó.`);
+      else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+    });
+  };
   const levelInput = $('#level-val');
   const levelBase = () => {
     const parsed = parseLevel(levelInput?.value ?? '');
@@ -5996,11 +6123,11 @@ function renderProfile(id) {
     const side = levelStepSide(levelInput?.value ?? '', levelCaret());
     const down = $('#level-down');
     const up = $('#level-up');
-    if (down) down.disabled = !own || stepLevel(base, -1, side) == null;
-    if (up) up.disabled = !own || stepLevel(base, 1, side) == null;
+    if (down) down.disabled = !levelOk || stepLevel(base, -1, side) == null;
+    if (up) up.disabled = !levelOk || stepLevel(base, 1, side) == null;
   }
   const nudgeLevel = (dir) => {
-    if (!own || !levelInput) return;
+    if (!levelOk || !levelInput) return;
     const caret = levelCaret();
     const side = levelStepSide(levelInput.value, caret);
     const next = stepLevel(levelBase(), dir, side);
@@ -6008,13 +6135,13 @@ function renderProfile(id) {
     const formatted = formatLevel(next);
     const kept = levelCaretAfterStep(levelInput.value, caret, formatted);
     levelCaretIntent = { id: person.id, caret: kept, side: levelStepSide(formatted, kept) };
-    saveProfile(person.id, { level: next });
+    saveLevel(next);
     const again = $('#level-val');
     if (again) {
       try { again.setSelectionRange(kept, kept); } catch { /* sin foco el navegador puede ignorarlo */ }
     }
   };
-  if (levelInput && own) {
+  if (levelInput && levelOk) {
     levelInput.addEventListener('input', () => {
       const next = filterLevelTyping(levelInput.value);
       if (next !== levelInput.value) {
@@ -6038,6 +6165,11 @@ function renderProfile(id) {
     document.addEventListener('selectionchange', app.levelSelection);
     levelInput.addEventListener('change', () => {
       const parsed = parseLevel(levelInput.value);
+      // v298: vaciar el nivel propio vuelve al de la ficha.
+      if (parsed.ok && parsed.level == null && levelPrivate && person.ownLevel === true) {
+        saveLevel(null);
+        return;
+      }
       if (!parsed.ok || parsed.level == null) {
         levelInput.value = level == null ? '' : formatLevel(level);
         if (!parsed.ok) toast(parsed.error);
@@ -6052,7 +6184,7 @@ function renderProfile(id) {
       try { levelInput.setSelectionRange(kept, kept); } catch { /* sigue el lado elegido */ }
       syncLevelButtons();
       if (storedLevel(level) === parsed.level) return;
-      saveProfile(person.id, { level: parsed.level });
+      saveLevel(parsed.level);
     });
     for (const id of ['level-down', 'level-up']) {
       const btn = $('#' + id);
@@ -6246,6 +6378,19 @@ const SELF_CLOCK = '<svg class="self-ico" viewBox="0 0 24 24" aria-hidden="true"
 const SELF_PIN = '<svg class="self-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-7.2 7-11a7 7 0 1 0-14 0c0 3.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.2"/></svg>';
 const SELF_CHECK = '<svg class="self-check" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5 11 15.5 16.5 9"/></svg>';
 
+/** v298: estados de pago que ve el jugador (Ajustes › Autoservicio). Hasta leerlos, los de siempre (solo «Pagado»). */
+function selfPayShow() {
+  if (app.selfPayShow) return app.selfPayShow;
+  if (!app.selfPayLoading && app.store?.loadSelfPayShow) {
+    app.selfPayLoading = true;
+    Promise.resolve(app.store.loadSelfPayShow()).then((show) => {
+      app.selfPayShow = selfPayShowFrom(show);
+      if (SELF_PAY_KEYS.some((key) => app.selfPayShow[key] !== SELF_PAY_DEFAULTS[key])) render();
+    }).catch(() => {}).finally(() => { app.selfPayLoading = false; });
+  }
+  return SELF_PAY_DEFAULTS;
+}
+
 function selfSignupSection(person) {
   const token = route().share || '';
   const organizer = token ? (app.store?.shareOrganizer?.(token) || null) : null;
@@ -6260,10 +6405,12 @@ function selfSignupSection(person) {
   });
   if (!rows.length) return '<ul class="slots" id="self-list"></ul>';
   const items = rows.map(({ match, player, action, note, status, lock }) => {
-    const statusHtml = note ? `<p class="self-status ${esc(status || '')}">${esc(note)}</p>` : '';
+    // v298: en «Confirmado (por X)» solo el nombre va en el color del organizador (si esta sesión conoce los colores).
+    const byName = status === 'confirmed' ? (/^Confirmado \(por (.+)\)$/.exec(note || '') || [])[1] : '';
+    const statusHtml = note ? `<p class="self-status ${esc(status || '')}">${byName && app.session?.user ? orgTextHtml(note, [{ name: byName }]) : esc(note)}</p>` : '';
     // v296 (CDA-42): debajo de «Confirmado», el estado del pago. Solo texto de color.
     const payHtml = status === 'confirmed' && player
-      ? selfPayLines(player, match).map((line) => `<p class="self-pay ${esc(line.cls)}">${esc(line.text)}</p>`).join('')
+      ? selfPayLines(player, match, selfPayShow()).map((line) => `<p class="self-pay ${esc(line.cls)}">${esc(line.text)}</p>`).join('')
       : '';
     const fail = app.selfSignupError?.matchId === match.id ? app.selfSignupError.text : '';
     const failHtml = fail ? `<p class="self-error" role="alert">${esc(fail)}</p>` : '';
@@ -6557,7 +6704,7 @@ function bindPartidos(person) {
         const again = matchSignupState({ ...rosterIdentity(person), match: row.match, players: app.players });
         if (again.existing) { toast(duplicateText(app.players.find((item) => item.id === again.playerId), { ...rosterIdentity(person), rosterId: person.id }) || ALREADY_IN_MATCH); continue; }
         if (playerBlockedOn(row.match, person)) { askNotice(blockedByText(row.match, person) || SUSPENDED_TEXT); continue; }
-        const blocked = addBlock(row.match);
+        const blocked = addBlockSelf(row.match);
         if (blocked) { toast(blocked); continue; }
         try {
           const pid = await app.store.addPlayer(row.match, { name: person.name, shortName: person.shortName || '', phone: person.phone || '', rosterId: person.id, phoneKey: person.phoneKey || '', hasPhone: person.hasPhone === true, phoneShared: person.phoneShared === true }, app.who, {
@@ -6827,9 +6974,10 @@ async function addSignedPlayer(m, host, asWait, tentative, friendRows = [], opts
   const formGuests = friends;
   const dup = guestGroupError(matesOf(m.id), formGuests, { newHost });
   if (dup) return dup;
-  const max = limitFor(m, actor().uid);
-  if (max != null && addedCount(matesOf(m.id), actor()) + people.length > max) {
-    toast(limitMessage(max));
+  const signup = readSignup(document.querySelector('#player-form, #friend-form'));
+  const overLimit = limitBlock(m, matesOf(m.id), signupOwner(signup), people.length, actor());
+  if (overLimit) {
+    toast(overLimit);
     return false;
   }
   const onWait = asWait === true || host?.waiting === true;
@@ -6840,7 +6988,6 @@ async function addSignedPlayer(m, host, asWait, tentative, friendRows = [], opts
   }
   const warning = friends.length && !onWait ? waitWarning(place.spots, place.wait) : '';
   if (warning && !(await askConfirm(warning))) return false;
-  const signup = readSignup(document.querySelector('#player-form, #friend-form'));
   const known = host?.rosterId ? app.roster.find((person) => person.id === host.rosterId) : null;
   const share = host?.phoneShared === true || known?.phoneShared === true;
   const lead = host?.name || friends[0]?.name || '';
@@ -6955,8 +7102,8 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     const clash = fresh.filter((friend) => !todo.includes(friend)).map((friend) => friend.name);
     if (clash.length) notes.push(`${label}: ${clash.join(', ')} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
     if (!todo.length) { if (!clash.length) notes.push(`${label}: ya estaban`); continue; }
-    const max = limitFor(match, actor().uid);
-    if (max != null && addedCount(matesOf(match.id), actor()) + todo.length > max) { notes.push(`${label}: ${limitMessage(max)}`); continue; }
+    const overLimit = limitBlock(match, matesOf(match.id), signupOwner(match.id === source?.id ? signup : signupForMatch(match, signup, actor())), todo.length, actor());
+    if (overLimit) { notes.push(`${label}: ${overLimit}`); continue; }
     const place = placeGroup({ mainCount: playersOf(match.id).length, capacity: capOf(match), count: todo.length, forceWait: host.waiting === true });
     let offset = 0;
     for (const friend of todo) {
@@ -7140,6 +7287,8 @@ function openPlayerForm(m, p, opts = {}) {
       const nickChanged = nick !== nickBefore;
       const signupChanged = !!signup.signedUpWith && signup.signedUpWith !== (p.signedUpWith || '');
       if (!nickChanged && !signup.signedUpWith) return;
+      const moveBlock = signupMoveBlock(m, p, signup);
+      if (moveBlock) { toast(moveBlock); return; }
       closeSheet();
       run((async () => {
         if (signup.signedUpWith && (signupChanged || !nickChanged)) await app.store.updatePlayer(p.id, signup);
@@ -7369,6 +7518,8 @@ function openPlayerForm(m, p, opts = {}) {
       }
       const savingNewRoster = offerRoster && $('#save-roster')?.checked === true;
       const signup = readSignup(form);
+      const moveBlock = signupMoveBlock(m, p, signup);
+      if (moveBlock) { $('#pf-err').textContent = moveBlock; return; }
       const nick = nickEditable && form.shortName ? cleanShortName(form.shortName.value) : nickBefore;
       const nickChanged = nick !== nickBefore;
       if (savingNewRoster) {
@@ -8872,7 +9023,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   const balance = `<div class="player-balance" id="${ids.balance}">${creditBlock}${debtBlock}</div>`;
   const rosterPerson = panelRosterPerson(player, person);
   const notesHtml = notesMarkup(rosterPerson);
-  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver movimientos</button>`;
+  const statsButton = `<button type="button" class="btn block" id="${ids.stats}">Ver partidos jugados</button>`;
   return { keys, writeKey: creditWriteKey(keys, me.uid), nick, nickHtml, balance, err, button, rows, notesHtml, statsButton, person: rosterPerson, shownAmount, organizerName };
 }
 
@@ -9505,9 +9656,9 @@ function openPlayerMenu(m, p) {
       ${playerMoreControl('pm-more', panel, shareRosterId(p))}
     </div>
     <div class="player-panel" id="menu-panel">${panel.nickHtml}${panel.balance}${panel.err}${panel.notesHtml}${panel.statsButton}</div>
-    <p class="hint">${fullNameBehind(p, app.roster) ? `<span id="menu-full-name" class="${suspendedClass(p).trim()}">${suspendedName(p, p.name)}</span> · ` : ''}${phoneView.phone ? esc(displayFromWa(phoneView.phone)) + ' · ' : phoneHidden(phoneView) ? esc(PRIVATE_WA_TEXT) + ' · ' : ''}Agregó: ${esc(p.addedBy || '?')}</p>
+    <p class="hint">${fullNameBehind(p, app.roster) ? `<span id="menu-full-name" class="${suspendedClass(p).trim()}">${suspendedName(p, p.name)}</span> · ` : ''}${phoneView.phone ? esc(displayFromWa(phoneView.phone)) + ' · ' : phoneHidden(phoneView) ? esc(PRIVATE_WA_TEXT) + ' · ' : ''}Agregó: ${p.addedBy ? orgNameHtml(p.addedBy, p.addedByUid) : '?'}</p>
     <div class="menu-pay" id="menu-pay">${payLine}</div>
-    ${canAnnotate ? signupFields(p, match) : (signedUpWithLine(p) ? `<p class="hint" id="signed-up-line">${esc(signedUpWithLine(p))}</p>` : '')}
+    ${canAnnotate ? signupFields(p, match) : (signedUpWithLine(p) ? `<p class="hint" id="signed-up-line">${orgTextHtml(signedUpWithLine(p), [{ name: p.signedUpWithName, uid: p.signedUpWith }])}</p>` : '')}
     <div class="menu">
       ${canAnnotate ? `<button class="btn" id="pm-pay">${paidAlready ? 'Editar pago' : 'Cargar pago'}</button>` : ''}
       ${phoneView.phone && match ? `<a class="btn" id="pm-wa" href="${esc(waHref(phoneView.phone, waMessage(match, p)))}" target="_blank" rel="noopener"${confirmSenderAttr(p, waMessage(match, p))}>${ICON.wa}Mandar WhatsApp</a>` : phoneHidden(phoneView) ? `<button class="btn" type="button" disabled>${esc(PRIVATE_WA_TEXT)}</button>` : `<button class="btn" id="pm-phone"${own ? '' : ' disabled'}>Cargar WhatsApp</button>`}
@@ -9540,6 +9691,12 @@ function openPlayerMenu(m, p) {
   if (signupBox) signupBox.onchange = () => {
     const signup = readSignup(signupBox);
     if (!signup.signedUpWith) return;
+    const moveBlock = signupMoveBlock(match, p, signup);
+    if (moveBlock) {
+      toast(moveBlock);
+      signupBox.value = signupStaffOptions(p, match).selected;
+      return;
+    }
     run(app.store.updatePlayer(p.id, signup), 'Se anotó con actualizado');
   };
   const loadPhone = $('#pm-phone');

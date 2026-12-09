@@ -1354,9 +1354,9 @@ test('búsqueda del plantel: nombre, apellido y teléfono', () => {
   assert.equal(nickOf({ name: 'Ernesto Pereira', rosterId: '9' }, [{ id: '9', name: 'Ernesto Pereira' }]), '');
   assert.equal(displayName({ name: 'Ernesto Pereira', shortName: 'Tito' }, []), 'Tito');
   // Sin rosterId, el apodo llega por el WhatsApp que coincide con la ficha.
-  assert.equal(displayName({ name: 'Facundo Aguirre', phone: '5491127993830' }, [{ id: '7', name: 'Facundo Aguirre', phone: '5491127993830', shortName: 'Facu' }]), 'Facu');
-  assert.equal(displayName({ name: 'Facundo Aguirre', rosterId: 'borrado', phone: '5491127993830' }, [{ id: '7', name: 'Facundo A.', phone: '5491127993830', shortName: 'Facu' }]), 'Facu');
-  assert.equal(displayName({ name: 'Otro', phone: '5491100000000' }, [{ id: '7', name: 'Facundo Aguirre', phone: '5491127993830', shortName: 'Facu' }]), 'Otro');
+  assert.equal(displayName({ name: 'Facundo Ficcion', phone: '5491155550123' }, [{ id: '7', name: 'Facundo Ficcion', phone: '5491155550123', shortName: 'Facu' }]), 'Facu');
+  assert.equal(displayName({ name: 'Facundo Ficcion', rosterId: 'borrado', phone: '5491155550123' }, [{ id: '7', name: 'Facundo F.', phone: '5491155550123', shortName: 'Facu' }]), 'Facu');
+  assert.equal(displayName({ name: 'Otro', phone: '5491100000000' }, [{ id: '7', name: 'Facundo Ficcion', phone: '5491155550123', shortName: 'Facu' }]), 'Otro');
   // El nombre completo se muestra al lado solo si en la fila se ve el apodo.
   assert.equal(fullNameBehind({ name: 'Ernesto Pereira', rosterId: '9' }, [{ id: '9', name: 'Ernesto Pereira', shortName: 'Tito' }]), 'Ernesto Pereira');
   assert.equal(fullNameBehind({ name: 'Ernesto Pereira', rosterId: '9' }, [{ id: '9', name: 'Ernesto Pereira' }]), '');
@@ -2005,8 +2005,9 @@ test('anotarse solo: pendiente no ocupa cupo, la espera no resta y hay tope', as
   assert.equal(pushCopy('alta', { name: 'Ana' }, { id: 'm1', date: '2026-10-19', time: '21:00' }, 'mis-partidos-prueba').url, 'https://gustavofarg-hash.github.io/partidos/prueba/#/a-confirmar');
   const confirmedCopy = pushCopy('confirmado', { name: 'Ana', rosterId: 'fichaAna' }, { id: 'm1', date: '2026-10-19', time: '21:00', venueName: 'Polideportivo Colegiales' }, 'futbol-partidos');
   assert.equal(confirmedCopy.body, '¡Te confirmaron para el Lunes 19/10 21:00 en Polideportivo Colegiales!');
-  assert.equal(confirmedCopy.url, 'https://gustavofarg-hash.github.io/partidos/#/jugador/fichaAna');
-  assert.equal(pushCopy('confirmado', { name: 'Ana', rosterId: 'fichaAna' }, { id: 'm1', date: '2026-10-19', time: '21:00' }, 'mis-partidos-prueba').url, 'https://gustavofarg-hash.github.io/partidos/prueba/#/jugador/fichaAna');
+  // v298: el link del Autoservicio (sin token ni clave conocidos, solo la ficha).
+  assert.equal(confirmedCopy.url, 'https://gustavofarg-hash.github.io/partidos/autoservicio/#/jugador/fichaAna');
+  assert.equal(pushCopy('confirmado', { name: 'Ana', rosterId: 'fichaAna' }, { id: 'm1', date: '2026-10-19', time: '21:00' }, 'mis-partidos-prueba').url, 'https://gustavofarg-hash.github.io/partidos/prueba/autoservicio/#/jugador/fichaAna');
   const { noticeActions, actionDecision, pushFields } = require('../functions/logic.js');
   const alta = pushFields('alta', copy, { actionToken: 'a'.repeat(64), playerId: 'p1', tag: 't', project: 'futbol-partidos' });
   assert.equal(alta.decideUrl, 'https://southamerica-east1-futbol-partidos.cloudfunctions.net/decideSignup');
@@ -4055,7 +4056,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v297');
+  assert.equal(version, 'f7c-v298b');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
