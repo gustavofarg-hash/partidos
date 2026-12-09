@@ -36,7 +36,7 @@ import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
-import { accessChangeBlock, addedCount, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitFor, limitMessage, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions } from './access.js';
+import { accessChangeBlock, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitBlock, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions, signupRoomBlock } from './access.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v298';
+const APP_VERSION = 'f7c-v298b';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -825,13 +825,28 @@ function nickField(p) {
   return `<label class="field"><span>Nombre corto (o apodo)</span><input id="player-nick" name="shortName" maxlength="40" autocomplete="off" autocapitalize="words" data-cap-words="1" placeholder="Ej: Vini" value="${esc(value)}">
         ${nickHintHtml(person, actorWithRole(), 'pf-nick')}</label>`;
 }
+// v298c: el límite cuenta por «Se anotó con». Para abrir el alta alcanza con que algún organizador del partido
+// tenga lugar (se elige en «Se anotó con»); el chequeo exacto se hace al guardar con el organizador elegido.
 const addBlock = (m) => {
   const who = actor();
   if (!canAdd(m, who.uid)) return 'Este partido es de solo lectura.';
-  const max = limitFor(m, who.uid);
-  if (max == null) return '';
-  const n = addedCount(app.players.filter((p) => p.matchId === m.id), who);
-  return n >= max ? limitMessage(max) : '';
+  return signupRoomBlock(m, app.players.filter((p) => p.matchId === m.id), staffUsers(app.users), who);
+};
+// Los flujos que no eligen «Se anotó con» anotan con quien está logueado: cuenta su propio límite.
+const addBlockSelf = (m) => {
+  const who = actor();
+  if (!canAdd(m, who.uid)) return 'Este partido es de solo lectura.';
+  return limitBlock(m, app.players.filter((p) => p.matchId === m.id), who, 1, who);
+};
+// El organizador de «Se anotó con» que va a tener el alta: el elegido en el formulario, o quien anota.
+const signupOwner = (signup) => (signup?.signedUpWith
+  ? { uid: signup.signedUpWith, name: signup.signedUpWithName || '' }
+  : actor());
+// Pasar un jugador a otro organizador en «Se anotó con» suma uno a su límite.
+const signupMoveBlock = (m, p, signup) => {
+  if (!m || !signup?.signedUpWith) return '';
+  if (signup.signedUpWith === String(p?.signedUpWith || p?.addedByUid || '')) return '';
+  return limitBlock(m, app.players.filter((item) => item.matchId === m.id), signupOwner(signup), 1, actor());
 };
 const isWaiting = (p) => p.waiting === true;
 const isNoPlay = (p) => p?.noPlay === true;
@@ -3110,7 +3125,7 @@ function moveWait(matchId, id, dir, disabled) {
 }
 
 function promoteToMatch(m, player, disabled) {
-  if (disabled || !player || addBlock(m)) return;
+  if (disabled || !player || addBlockSelf(m)) return;
   const cap = capOf(m);
   if (playersOf(m.id).length >= cap) return;
   const job = (async () => {
@@ -6689,7 +6704,7 @@ function bindPartidos(person) {
         const again = matchSignupState({ ...rosterIdentity(person), match: row.match, players: app.players });
         if (again.existing) { toast(duplicateText(app.players.find((item) => item.id === again.playerId), { ...rosterIdentity(person), rosterId: person.id }) || ALREADY_IN_MATCH); continue; }
         if (playerBlockedOn(row.match, person)) { askNotice(blockedByText(row.match, person) || SUSPENDED_TEXT); continue; }
-        const blocked = addBlock(row.match);
+        const blocked = addBlockSelf(row.match);
         if (blocked) { toast(blocked); continue; }
         try {
           const pid = await app.store.addPlayer(row.match, { name: person.name, shortName: person.shortName || '', phone: person.phone || '', rosterId: person.id, phoneKey: person.phoneKey || '', hasPhone: person.hasPhone === true, phoneShared: person.phoneShared === true }, app.who, {
@@ -6959,9 +6974,10 @@ async function addSignedPlayer(m, host, asWait, tentative, friendRows = [], opts
   const formGuests = friends;
   const dup = guestGroupError(matesOf(m.id), formGuests, { newHost });
   if (dup) return dup;
-  const max = limitFor(m, actor().uid);
-  if (max != null && addedCount(matesOf(m.id), actor()) + people.length > max) {
-    toast(limitMessage(max));
+  const signup = readSignup(document.querySelector('#player-form, #friend-form'));
+  const overLimit = limitBlock(m, matesOf(m.id), signupOwner(signup), people.length, actor());
+  if (overLimit) {
+    toast(overLimit);
     return false;
   }
   const onWait = asWait === true || host?.waiting === true;
@@ -6972,7 +6988,6 @@ async function addSignedPlayer(m, host, asWait, tentative, friendRows = [], opts
   }
   const warning = friends.length && !onWait ? waitWarning(place.spots, place.wait) : '';
   if (warning && !(await askConfirm(warning))) return false;
-  const signup = readSignup(document.querySelector('#player-form, #friend-form'));
   const known = host?.rosterId ? app.roster.find((person) => person.id === host.rosterId) : null;
   const share = host?.phoneShared === true || known?.phoneShared === true;
   const lead = host?.name || friends[0]?.name || '';
@@ -7087,8 +7102,8 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     const clash = fresh.filter((friend) => !todo.includes(friend)).map((friend) => friend.name);
     if (clash.length) notes.push(`${label}: ${clash.join(', ')} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
     if (!todo.length) { if (!clash.length) notes.push(`${label}: ya estaban`); continue; }
-    const max = limitFor(match, actor().uid);
-    if (max != null && addedCount(matesOf(match.id), actor()) + todo.length > max) { notes.push(`${label}: ${limitMessage(max)}`); continue; }
+    const overLimit = limitBlock(match, matesOf(match.id), signupOwner(match.id === source?.id ? signup : signupForMatch(match, signup, actor())), todo.length, actor());
+    if (overLimit) { notes.push(`${label}: ${overLimit}`); continue; }
     const place = placeGroup({ mainCount: playersOf(match.id).length, capacity: capOf(match), count: todo.length, forceWait: host.waiting === true });
     let offset = 0;
     for (const friend of todo) {
@@ -7272,6 +7287,8 @@ function openPlayerForm(m, p, opts = {}) {
       const nickChanged = nick !== nickBefore;
       const signupChanged = !!signup.signedUpWith && signup.signedUpWith !== (p.signedUpWith || '');
       if (!nickChanged && !signup.signedUpWith) return;
+      const moveBlock = signupMoveBlock(m, p, signup);
+      if (moveBlock) { toast(moveBlock); return; }
       closeSheet();
       run((async () => {
         if (signup.signedUpWith && (signupChanged || !nickChanged)) await app.store.updatePlayer(p.id, signup);
@@ -7501,6 +7518,8 @@ function openPlayerForm(m, p, opts = {}) {
       }
       const savingNewRoster = offerRoster && $('#save-roster')?.checked === true;
       const signup = readSignup(form);
+      const moveBlock = signupMoveBlock(m, p, signup);
+      if (moveBlock) { $('#pf-err').textContent = moveBlock; return; }
       const nick = nickEditable && form.shortName ? cleanShortName(form.shortName.value) : nickBefore;
       const nickChanged = nick !== nickBefore;
       if (savingNewRoster) {
@@ -9672,6 +9691,12 @@ function openPlayerMenu(m, p) {
   if (signupBox) signupBox.onchange = () => {
     const signup = readSignup(signupBox);
     if (!signup.signedUpWith) return;
+    const moveBlock = signupMoveBlock(match, p, signup);
+    if (moveBlock) {
+      toast(moveBlock);
+      signupBox.value = signupStaffOptions(p, match).selected;
+      return;
+    }
     run(app.store.updatePlayer(p.id, signup), 'Se anotó con actualizado');
   };
   const loadPhone = $('#pm-phone');

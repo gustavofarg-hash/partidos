@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v298');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v298b');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -2027,7 +2027,9 @@ await page.click('#btn-add-player');
 await page.fill('#player-form [name=name]', 'Limite Uno');
 await page.click('#player-form button[type=submit]');
 await page.waitForSelector('#slots .name:text-is("Limite Uno")');
-check('Al llegar al límite el botón lo explica', (await page.textContent('#btn-add-player')).includes('Llegaste a tu límite de 1 jugadores'));
+// v298c: el límite cuenta por «Se anotó con»: con el de Gustavo lleno el alta sigue abierta, porque Martín tiene lugar
+// (los topes por organizador se prueban en tests/e2e-limite-v298c.mjs).
+check('Al llegar al límite propio el alta sigue abierta si otro organizador tiene lugar', !(await page.textContent('#btn-add-player')).includes('Llegaste a tu límite'));
 await page.click('#btn-back');
 await page.waitForSelector('.match-card');
 await page.click('#btn-add-match');

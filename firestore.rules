@@ -975,6 +975,26 @@ service cloud.firestore {
           && (!('createdAt' in g) || g.createdAt is number);
     }
 
+    // v298c: «Se anotó con» puede ser OTRO organizador (no solo quien anota). Tiene que ser una
+    // cuenta activa (todas las cuentas son organizador o admin: validUser), con el nombre de su cuenta,
+    // y poder ver y anotar en ese partido (el mismo filtro que arma la lista de la app: ve, anota o
+    // creó el partido). Va corta a propósito: la regla del alta está cerca del tope de 1000 expresiones.
+    function signupOrgOk(d) {
+      let u = get(userPath(d.signedUpWith)).data;
+      let m = matchData(d.matchId);
+      return u.active == true
+          && d.get('signedUpWithName', '') == u.name
+          && ((m.get('viewers', ['*']).hasAny(['*', d.signedUpWith]) && m.get('adders', ['*']).hasAny(['*', d.signedUpWith]))
+              || m.get('createdByUid', '') == d.signedUpWith);
+    }
+    // Al editar: si «Se anotó con» (uid o nombre) no cambia, no se mira; si cambia, rige lo mismo que al crear.
+    function signupWithChangeOk() {
+      let d = request.resource.data;
+      return (d.get('signedUpWith', null) == resource.data.get('signedUpWith', null)
+              && d.get('signedUpWithName', null) == resource.data.get('signedUpWithName', null))
+          || signupOrgOk(d);
+    }
+
     function organizerSlotShape(d) {
       return d.keys().hasAll(['matchId', 'matchDate', 'name', 'addedBy', 'addedByUid', 'createdAt', 'updatedAt', 'viewers', 'adders'])
           && d.keys().hasOnly(['matchId', 'matchDate', 'name', 'phone', 'addedBy', 'addedByUid', 'createdAt', 'updatedAt', 'waiting', 'waitOrder', 'rosterAt', 'confirmToken', 'hasPhone', 'phoneKey', 'phoneOwnerUid', 'phoneShared', 'viewers', 'adders', 'rosterId', 'signedUpWith', 'signedUpWithName', 'shortName', 'tentative', 'tentativeAt', 'selfSignup', 'invitedBy', 'invitedByName', 'guestAuto', 'shortCode', 'shareToken', 'linkKey', 'noPlay'])
@@ -995,7 +1015,7 @@ service cloud.firestore {
           && (!('waitOrder' in d) || d.waitOrder == null || (d.waitOrder is int && d.waitOrder >= 0 && d.waitOrder <= 1000000))
           && (!('rosterAt' in d) || d.rosterAt == null || d.rosterAt is number)
           && (!('confirmToken' in d) || (d.confirmToken is string && d.confirmToken.size() >= 16 && d.confirmToken.size() <= 80))
-          && (!('signedUpWith' in d) || d.signedUpWith == d.addedByUid)
+          && (!('signedUpWith' in d) || d.signedUpWith == d.addedByUid || signupOrgOk(d))
           && (!('signedUpWithName' in d) || (d.signedUpWithName is string && d.signedUpWithName.size() > 0 && d.signedUpWithName.size() <= 40))
           && (!('shortName' in d) || (d.shortName is string && d.shortName.size() <= 40))
           && (!('tentative' in d) || d.tentative is bool)
@@ -1031,6 +1051,12 @@ service cloud.firestore {
           && isAdder(matchData(request.resource.data.matchId))
           && playerListsOk(request.resource.data.matchId)
           && phoneGuardWritten(request.resource.data, playerId);
+      // v298b: el admin da de alta sin mirar la forma de la fila. La regla general del admin
+      // (al final) ya le permite todo, pero llegaba después de las de arriba y, cuando
+      // «Se anotó con» era OTRO organizador (signedUpWith != addedByUid), el alta del
+      // organizador daba false, validPlayer pasaba el tope de 1000 expresiones y el
+      // permiso se negaba. Va segunda: al organizador que pasa por la primera no le cuesta nada.
+      allow create: if isAdmin();
       // El jugador (quien tiene la ficha) solo puede crear SU alta: pendiente o espera.
       allow create: if signedIn()
           && selfSignupShape(request.resource.data)
@@ -1096,6 +1122,7 @@ service cloud.firestore {
           && validPlayerUpdate() && invitedByOk() && confirmationWriteOk()
           && phoneGuardMoved(playerId)
           && playerStampSame()
+          && signupWithChangeOk()
           && (playerNameSame() || isPlayerCreator())
           && (playerPhoneMetaSame() || isPlayerCreator() || legacyPhoneMoveOk())
           && (

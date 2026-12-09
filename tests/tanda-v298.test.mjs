@@ -563,8 +563,8 @@ test('8 (emulador): notifyPaymentConfirm avisa solo al que cobró, con sus token
 });
 
 test('v298: versión y reglas', () => {
-  assert.match(sw, /const VERSION = 'f7c-v298';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v298';/);
+  assert.match(sw, /const VERSION = 'f7c-v298b';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v298b';/);
   assert.match(rules, /e\.keys\(\)\.hasOnly\(\['name', 'shortName', 'level'\]\)/);
   assert.match(rules, /allow get: if docId == 'selfpay';/);
 });
