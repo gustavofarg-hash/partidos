@@ -435,10 +435,14 @@ service cloud.firestore {
     }
     // v249: nombre y apodo propios de cada organizador en la ficha compartida.
     // names.{uid} = { name, shortName }. Cada uno toca solo su entrada.
+    // v298: + level opcional (nivel de juego propio, 1 a 10). Una entrada puede
+    // tener solo level: el nombre y el apodo siguen siendo los de la ficha.
     function rosterNameEntryOk(e) {
-      return e is map && e.keys().hasOnly(['name', 'shortName'])
-          && e.name is string && e.name.size() > 0 && e.name.size() <= 60
-          && (!('shortName' in e) || (e.shortName is string && e.shortName.size() <= 40));
+      return e is map && e.keys().hasOnly(['name', 'shortName', 'level'])
+          && (('name' in e && e.name is string && e.name.size() > 0 && e.name.size() <= 60)
+              || (!('name' in e) && !('shortName' in e) && 'level' in e))
+          && (!('shortName' in e) || (e.shortName is string && e.shortName.size() <= 40))
+          && (!('level' in e) || (e.level is number && e.level >= 1 && e.level <= 10));
     }
     function rosterNamesOwn() {
       let after = request.resource.data.get('names', {});
@@ -1507,6 +1511,18 @@ service cloud.firestore {
       allow get: if isActiveStaff() && docId == 'colors';
       allow create, update: if isAdmin() && docId == 'colors' && validOrgColors(request.resource.data);
       allow delete: if isAdmin() && docId == 'colors';
+      // v298: qué estados de pago ve el jugador en el Autoservicio. La ficha lo lee
+      // sin sesión (como signup); solo el admin lo cambia.
+      allow get: if docId == 'selfpay';
+      allow create, update: if isAdmin() && docId == 'selfpay' && validSelfPay(request.resource.data);
+      allow delete: if isAdmin() && docId == 'selfpay';
+    }
+    function validSelfPay(d) {
+      return d.keys().hasOnly(['paid', 'process', 'partial', 'pending', 'promo', 'updatedAt', 'updatedBy'])
+          && d.get('paid', false) is bool && d.get('process', false) is bool && d.get('partial', false) is bool
+          && d.get('pending', false) is bool && d.get('promo', false) is bool
+          && (!('updatedAt' in d) || d.updatedAt == request.time)
+          && (!('updatedBy' in d) || d.updatedBy == request.auth.uid);
     }
     function validOrgColors(d) {
       return d.keys().hasOnly(['byUid', 'updatedAt', 'updatedBy'])

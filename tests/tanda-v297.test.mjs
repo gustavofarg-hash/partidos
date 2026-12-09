@@ -183,5 +183,5 @@ test('5: el selector vive en la tarjeta de cada organizador (solo el admin); no 
   assert.match(ensure, /missingOrgColors\(app\.users, saved\)/);
   assert.match(store, /return \{ byUid: \{\}, failed: true \};/);
   assert.doesNotMatch(css, /\.org-color-row/);
-  assert.match(sw, /const VERSION = 'f7c-v297';/);
+  assert.match(sw, /const VERSION = 'f7c-v298';/);
 });

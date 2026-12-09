@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v297');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v298');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -524,7 +524,8 @@ check('Link wa.me Juan correcto, con el link completo',
   && juanLink.links === 0,
   juanHrefText.slice(0, 220));
 players.forEach(([n, , wa], i) => check(`Número normalizado ${n} → ${wa}`, hrefs[i]?.startsWith(`https://wa.me/${wa}?text=`)));
-check('Cada jugador muestra "Agregó: Gustavo"', (await page.$$('.tag.g')).length === 3);
+// v298: «Agregó:» neutro y solo el nombre en el color del organizador.
+check('Cada jugador muestra "Agregó: Gustavo"', (await page.$$eval('.tag.org-tag', (els) => els.filter((el) => el.textContent.trim() === 'Agregó: Gustavo' && el.querySelector('.org-name')?.textContent === 'Gustavo').length)) === 3);
 check('Juan se anotó con Gustavo', juanLink.player.signedUpWith === 'gustavo' && juanLink.player.signedUpWithName === 'Gustavo' && (await page.textContent('.slot:has-text("Juan Pérez")')).includes('Se anotó con: Gustavo'));
 check('Todos figuran sin respuesta', (await page.textContent('#confirm-sum')).includes('Sin respuesta: 3'));
 const juanAtAdd = await page.evaluate(() => {
@@ -3852,8 +3853,8 @@ await page.evaluate(async () => {
   const late = await window.__app.store.addMatch({ date: '2026-10-22', time: '21:00', capacity: 14 }, who);
   const match = window.__app.matches.find((item) => item.id === early);
   const other = window.__app.matches.find((item) => item.id === late);
-  const pid = await window.__app.store.addPlayer(match, { name: 'Facundo Aguirre', phone: '11 2799-3830' }, who);
-  await window.__app.store.addPlayer(other, { name: 'Facundo Aguirre', phone: '11 2799-3830' }, who);
+  const pid = await window.__app.store.addPlayer(match, { name: 'Facundo Ficcion', phone: '11 5555-0123' }, who);
+  await window.__app.store.addPlayer(other, { name: 'Facundo Ficcion', phone: '11 5555-0123' }, who);
   await window.__app.store.setPayment(pid, { paid: true, split: true, cash: 4500, transfer: 0, pendingTransfer: 0, cashTo: who }, who);
   location.hash = `#/partido/${encodeURIComponent(early)}`;
 });
@@ -3889,7 +3890,7 @@ async function filaLayout(px) {
 }
 const fila18 = await filaLayout(18);
 const fila22 = await filaLayout(22);
-const filaOk = (row) => row.name === 'Facundo Aguirre' && row.phone === '+54 9 11 2799-3830' && row.pay.includes('Pagó $4.500') && row.pay.includes('Efectivo') && row.promo === 'Promo 2 partidos por $9.000' && row.nameFull && row.payFull && row.promoFull && row.phoneOne && row.stacked && row.targets && row.inside;
+const filaOk = (row) => row.name === 'Facundo Ficcion' && row.phone === '+54 9 11 5555-0123' && row.pay.includes('Efectivo $4.500') && row.promo === 'Promo 2 partidos por $9.000' && row.nameFull && row.payFull && row.promoFull && row.phoneOne && row.stacked && row.targets && row.inside;
 check('A 18px la fila muestra el texto y apila WhatsApp sobre el pago', filaOk(fila18), JSON.stringify(fila18));
 check('A 22px la fila sigue entera', filaOk(fila22), JSON.stringify(fila22));
 await page.evaluate(() => { document.documentElement.style.fontSize = '18px'; });
@@ -4318,7 +4319,7 @@ await page.waitForSelector('#slots .more-btn');
 await page.click('#slots .more-btn');
 await page.waitForSelector('#pm-credit');
 check('Lista del partido: apodo, saldo, deuda y Cargar crédito', (await page.inputValue('#menu-nick')) === 'Normi' && (await page.locator('#pm-credit').innerText()) === 'Cargar' && (await page.locator('#menu-credit').innerText()).includes('Crédito con Gus') && (await page.locator('#menu-debt').innerText()).includes('Debe en total'));
-check('Sin ficha el menú avisa y no ofrece agregar nota', (await page.locator('#menu-panel').innerText()).includes('Sin ficha en Jugadores') && await page.locator('#btn-add-note').count() === 0 && (await page.locator('#pm-stats').innerText()) === 'Ver movimientos');
+check('Sin ficha el menú avisa y no ofrece agregar nota', (await page.locator('#menu-panel').innerText()).includes('Sin ficha en Jugadores') && await page.locator('#btn-add-note').count() === 0 && (await page.locator('#pm-stats').innerText()) === 'Ver partidos jugados');
 await page.click('#sheet [data-close]');
 await page.waitForFunction(() => !document.querySelector('#sheet')?.open);
 
@@ -4331,7 +4332,7 @@ check('Lista de espera: el mismo bloque aunque canAdd sea falso', (await page.in
 const waitGreen = await page.$eval('#menu-credit', (el) => getComputedStyle(el).color);
 const waitRed = await page.$eval('#menu-debt', (el) => getComputedStyle(el).color);
 check('En la espera el saldo está en verde y la deuda en rojo', (waitGreen === 'rgb(15, 122, 61)' || waitGreen === 'rgb(34, 197, 94)' || waitGreen === 'rgb(29, 78, 216)') && (waitRed === 'rgb(198, 40, 40)' || waitRed === 'rgb(255, 107, 107)' || waitRed === 'rgb(208, 18, 45)'), `${waitGreen} ${waitRed}`);
-check('La espera tiene las notas en el menú', (await page.locator('#btn-add-note').innerText()) === 'Agregar nota' && !(await page.isDisabled('#btn-add-note')) && (await page.locator('#pm-stats').innerText()) === 'Ver movimientos');
+check('La espera tiene las notas en el menú', (await page.locator('#btn-add-note').innerText()) === 'Agregar nota' && !(await page.isDisabled('#btn-add-note')) && (await page.locator('#pm-stats').innerText()) === 'Ver partidos jugados');
 await page.click('#btn-add-note');
 await page.fill('#note-form [name=text]', 'Llegó tarde');
 await page.click('#note-form button[type=submit]');

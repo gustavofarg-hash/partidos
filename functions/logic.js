@@ -42,6 +42,55 @@ function appBase(project) {
   return String(project || '') === TRIAL_PROJECT ? TRIAL_BASE : PRODUCTION_BASE;
 }
 
+/**
+ * v298: link del Autoservicio del jugador, como playerLink de js/share.js:
+ * {base}autoservicio/#/jugador/{rosterId}/{token del organizador|-}/{clave del link}.
+ * Sin clave (ficha nunca reseteada): .../{rosterId}/{token}; sin token tampoco: .../{rosterId}.
+ */
+const SELF_SERVICE_PATH = 'autoservicio/';
+function selfServiceUrl(project, rosterId, token = '', key = '') {
+  const id = String(rosterId || '').trim();
+  const base = `${appBase(project)}${SELF_SERVICE_PATH}`;
+  if (!id) return base;
+  const tok = String(token || '').trim();
+  const k = String(key || '').trim();
+  const head = `${base}#/jugador/${encodeURIComponent(id)}`;
+  if (k) return `${head}/${tok ? encodeURIComponent(tok) : '-'}/${encodeURIComponent(k)}`;
+  return tok ? `${head}/${encodeURIComponent(tok)}` : head;
+}
+
+/** v298: { id, token, key } de un hash #/jugador/... (como playerLinkParts de js/share.js). */
+function selfLinkParts(hash) {
+  const parts = String(hash || '').replace(/^.*?#/, '#').replace(/^#\/?/, '').split('/');
+  if (parts[0] !== 'jugador' || !parts[1]) return null;
+  const dec = (v) => { try { return decodeURIComponent(v); } catch { return v; } };
+  return { id: dec(parts[1]), token: parts[2] && parts[2] !== '-' ? dec(parts[2]) : '', key: parts[3] ? dec(parts[3]) : '' };
+}
+
+/**
+ * v298: token y clave del link del «Te confirmaron». Manda la fila del jugador (shareToken del organizador
+ * con el que se anotó) y la clave vigente de rosterLocks (si la ficha se reseteó, la de la fila puede ser vieja).
+ * Si la fila no trae token, se usa el link que el jugador guardó al activar los avisos (playerTokens.links),
+ * solo si es de esta ficha y con la clave vigente.
+ */
+function confirmLinkParts({ rosterId, player, lockKey, links }) {
+  const id = String(rosterId || '').trim();
+  const lock = String(lockKey || '').trim();
+  let token = String(player?.shareToken || '').trim();
+  let key = lock || String(player?.linkKey || '').trim();
+  if (!token) {
+    for (const hash of links || []) {
+      const parts = selfLinkParts(hash);
+      if (!parts || parts.id !== id || !parts.token) continue;
+      if (lock && parts.key !== lock) continue;
+      token = parts.token;
+      if (!key) key = parts.key;
+      break;
+    }
+  }
+  return { token, key };
+}
+
 function decideUrlFor(project) {
   const id = String(project || '') === TRIAL_PROJECT ? TRIAL_PROJECT : PRODUCTION_PROJECT;
   return `https://southamerica-east1-${id}.cloudfunctions.net/decideSignup`;
@@ -66,11 +115,11 @@ function pushCopy(kind, player, match, project) {
   if (kind === 'confirmado') {
     const day = [weekdayName(match?.date), dayLabel(match?.date)].filter(Boolean).join(' ');
     const when = [day, match?.time || ''].filter(Boolean).join(' ');
-    const rosterId = encodeURIComponent(String(player?.rosterId || ''));
     return {
       title: 'Mis Partidos',
       body: `¡Te confirmaron para el ${when} en ${place}!`,
-      url: `${base}#/jugador/${rosterId}`,
+      // v298: el link completo del Autoservicio (antes iba #/jugador/{id} en la app del organizador).
+      url: selfServiceUrl(project, player?.rosterId, player?.shareToken, player?.linkKey),
     };
   }
   const when = [dayLabel(match?.date), match?.time || '', place].filter(Boolean).join(' · ');
@@ -300,10 +349,79 @@ function newMatchesCopy(matches, path, project) {
   return { title: 'Mis Partidos', body: newMatchesBody(matches), url: `${appBase(project)}${path || ''}` };
 }
 
+/**
+ * v298: pagos nuevos a confirmar que anotó un organizador para OTRO (quien cobró ≠ quien anotó).
+ * Solo efectivo o transferencia, con byUid (los pendientes viejos no dicen quién los cargó).
+ * before/after: el documento del jugador antes y después.
+ */
+function newPaymentsToConfirm(before, after) {
+  const list = (doc) => (Array.isArray(doc?.awaiting) ? doc.awaiting : []);
+  const seen = new Set(list(before).map((item) => String(item?.id || '')).filter(Boolean));
+  const out = [];
+  for (const item of list(after)) {
+    const id = String(item?.id || '').trim();
+    const toUid = String(item?.toUid || '').trim();
+    const byUid = String(item?.byUid || '').trim();
+    const amount = Number(item?.amount);
+    if (!id || seen.has(id)) continue;
+    if (item?.kind !== 'cash' && item?.kind !== 'transfer') continue;
+    if (!(amount > 0) || !toUid || !byUid || toUid === byUid) continue;
+    out.push({ id, kind: item.kind, amount: Math.round(amount), toUid, byUid });
+  }
+  return out;
+}
+
+/** v298: $5.000 (miles con punto, sin decimales), como formatARS de la app. */
+function moneyLabel(amount) {
+  const n = Math.round(Number(amount) || 0);
+  const digits = String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${n < 0 ? '-' : ''}$${digits}`;
+}
+
+/** v298: «Martes 8/12 18:30». */
+function matchWhenLabel(match) {
+  const day = [weekdayName(match?.date), dayLabel(match?.date)].filter(Boolean).join(' ');
+  const time = /^\d{1,2}:\d{2}$/.test(String(match?.time || '').trim()) ? String(match.time).trim() : '';
+  return [day, time].filter(Boolean).join(' ');
+}
+
+/**
+ * v298: el aviso al organizador que cobró. Título «Confirmá lo que anotó {quien anotó}:» y
+ * cuerpo «{jugador} te pagó $5.000 en Efectivo el partido del Martes 8/12 18:30?».
+ */
+function paymentConfirmCopy({ recorderName, playerName, item, match, project }) {
+  const by = String(recorderName || '').trim() || 'otro organizador';
+  const who = String(playerName || '').trim() || 'Un jugador';
+  const how = item?.kind === 'transfer' ? 'Transferencia' : 'Efectivo';
+  const when = matchWhenLabel(match);
+  return {
+    title: `Confirmá lo que anotó ${by}:`,
+    body: `${who} te pagó ${moneyLabel(item?.amount)} en ${how}${when ? ` el partido del ${when}` : ''}?`,
+    url: `${appBase(project)}#/`,
+  };
+}
+
+/** v298: los datos del push de pago (botones Confirmar/Rechazar en el worker). */
+function paymentPushFields(copy, { playerId, itemId, tag }) {
+  return {
+    title: copy.title,
+    body: copy.body,
+    url: copy.url,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/badge-mono.png',
+    kind: 'pago',
+    tag: String(tag || ''),
+    playerId: String(playerId || ''),
+    itemId: String(itemId || ''),
+  };
+}
+
 module.exports = {
   classifySelfSignup, pushCopy, organizerUids, dayLabel, acceptedInfo,
   pushFields, noticeActions, actionDecision, DECIDE_URL, ACTION_TTL_MS,
   recipientGroups, organizerLabel, decisionWrites,
   appBase, decideUrlFor, PRODUCTION_PROJECT, TRIAL_PROJECT,
+  selfServiceUrl, selfLinkParts, confirmLinkParts,
+  newPaymentsToConfirm, moneyLabel, matchWhenLabel, paymentConfirmCopy, paymentPushFields,
   matchOpenForPlayers, matchParticipants, newMatchesBody, newMatchTargets, newMatchesCopy,
 };

@@ -232,7 +232,9 @@ test('CDA-44: colores estables; el admin celeste; el admin los cambia', () => {
   assert.deepEqual(orgColorRecord({ brunoUid: 'verde', x: 'rosa', carlaUid: 'nada' }, users), { byUid: { brunoUid: 'verde' } });
   const pay = app.slice(app.indexOf('function payMarkup'), app.indexOf('function promoOf'));
   assert.doesNotMatch(pay, /collected\.head/);
-  assert.match(pay, /orgColorAttrs\(orgColorFor\(item\.name, app\.users, colors\)\)/);
+  // v298: el color va solo en el nombre (orgTextHtml → orgNameHtml → orgColorFor).
+  assert.match(pay, /orgTextHtml\(item\.text, \[\{ name: item\.name \}\]\)/);
+  assert.match(app, /orgColorFor\(clean, app\.users, colors\)/);
   assert.doesNotMatch(app, /orgColorFormHtml/);
   assert.match(css, /\.org-c-celeste \{ color: var\(--green\) !important; \}/);
 });
@@ -306,8 +308,8 @@ test('CDA-43: el ping de partidos nuevos (visibles, desde hoy) y el texto del av
   assert.match(fnIndex, /if \(token && doc\.data\(\)\?\.enabled !== false\) tokens\.push/);
 });
 
-test('versión f7c-v297 y módulos nuevos en el precache', () => {
-  assert.match(sw, /const VERSION = 'f7c-v297';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v297';/);
+test('versión f7c-v298 y módulos nuevos en el precache', () => {
+  assert.match(sw, /const VERSION = 'f7c-v298';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v298';/);
   for (const file of ['js/match-time.js', 'js/overlap.js', 'js/org-colors.js', 'js/self-pay.js', 'js/player-notify.js']) assert.ok(sw.includes(`'${file}'`), file);
 });
