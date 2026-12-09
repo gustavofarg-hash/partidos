@@ -30,7 +30,7 @@ import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReaso
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll } from './ledger.js';
+import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v299';
+const APP_VERSION = 'f7c-v299b';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2622,6 +2622,7 @@ function renderMatch(id) {
   const readOnly = !canAdd(m, who.uid);
   const block = addBlock(m);
   const slots = [];
+  const prevDebtIndex = previousDebtIndexFor(m);
   for (let i = 0; i < Math.max(cap, everyone.length); i++) {
     const p = ps[i];
     if (!p) {
@@ -2631,6 +2632,7 @@ function renderMatch(id) {
       continue;
     }
     const payText = paymentStatusText(p);
+    const prevDebt = previousDebtCardHtml(p, prevDebtIndex);
     slots.push(`
       <li class="slot ${i >= cap ? 'extra' : ''}${inviteClass(p)}${app.revealPlayerId === p.id ? ' just-added' : ''}" data-player="${esc(p.id)}">
         <span class="n">${i + 1}</span>
@@ -2642,6 +2644,7 @@ function renderMatch(id) {
           ${promoBadge(p)}
         </div>
         ${slotSide(p, m, readOnly, payText)}
+        ${prevDebt}
       </li>`);
   }
   const full = everyone.length >= cap;
@@ -9014,28 +9017,33 @@ function debtRowsHtml(debt, listId) {
 }
 
 /**
- * v299: la deuda del jugador que se ve al pie de su tarjeta dentro de un partido. Es el mismo cálculo y el mismo
- * bloque que el del perfil («Debe en total» y una línea por partido), pero solo con partidos de días ANTERIORES
+ * v299b: la deuda del jugador al pie de su TARJETA en la lista del partido. Es el mismo cálculo y las mismas
+ * líneas rojas del perfil («Debe en total» y una línea por partido), pero solo con partidos de días ANTERIORES
  * al que se está viendo (no ese ni otro del mismo día) y solo lo que el jugador le debe al organizador que mira.
+ * Se calcula una sola vez por pintado de la lista (un mapa por persona) y cada tarjeta lo consulta: sin consultas
+ * extra. Tocar una línea abre ESE partido (la tarjeta ya tiene el botón $ para el pago).
  */
-function previousDebtBlock(player, match) {
+function previousDebtIndexFor(match) {
   const me = staffActor();
-  if (!player || !match?.date || !me.uid) return '';
-  let debt = null;
+  if (!match?.date || !me.uid) return null;
   try {
-    debt = playerDebt({
-      person: debtSubject(player),
+    return previousDebtIndex({
       players: app.players, roster: app.roster,
       matches: knownMatches(),
       prices: livePrices(),
-      key: personKey(player, app.players),
       organizer: me,
       beforeDate: match.date,
       ...rosterGate(),
     });
-  } catch (error) { console.error(error); return ''; }
-  if (!(debt.total > 0)) return '';
-  return `<div class="player-balance" id="menu-prev-debt"><div class="debt-stack"><p class="debt-total" id="menu-prev-debt-total">${esc(debt.text)}</p>${debtRowsHtml(debt, 'menu-prev-debt-list')}</div></div>`;
+  } catch (error) { console.error(error); return null; }
+}
+
+function previousDebtCardHtml(player, index) {
+  if (!player || !index) return '';
+  const debt = index.get(personKey(player, app.players));
+  if (!debt || !(debt.total > 0)) return '';
+  const rows = debt.rows.map((row) => `<li><a class="debt-jump" href="#/partido/${encodeURIComponent(row.matchId)}" data-debt-go="${esc(row.matchId)}">${esc(row.text)}</a></li>`).join('');
+  return `<div class="card-prev-debt" data-prev-debt="${esc(player.id)}"><div class="debt-stack"><p class="debt-total">${esc(debt.text)}</p><ul class="ledger-list">${rows}</ul></div></div>`;
 }
 
 /**
@@ -9122,7 +9130,8 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
         : () => closeSheet(),
     });
   };
-  for (const list of scope?.querySelectorAll('#debt-list, #menu-prev-debt-list') || []) list.onclick = onDebtClick;
+  const debtList = scope?.querySelector('#debt-list');
+  if (debtList) debtList.onclick = onDebtClick;
   const btn = scope?.querySelector(`#${ids.button}`);
   if (btn) btn.onclick = () => openCreditForm({ player, person, panel });
   const back = scope?.querySelector(`#${ids.returnButton}`);
@@ -9735,8 +9744,7 @@ function openPlayerMenu(m, p) {
         ? `<p class="hint" id="foreign-pending-hint">${esc(foreignPendingText(p))}</p>`
         : `<button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>`}
       <button class="btn ghost" data-close>Cancelar</button>
-    </div>
-    ${previousDebtBlock(p, match)}`);
+    </div>`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
   bindAnnulList($('#menu-payments'), p);
   bindSuspensionControls(sheet, suspend.rosterId, suspend.card);

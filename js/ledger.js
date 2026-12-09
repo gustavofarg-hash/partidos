@@ -458,6 +458,36 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
   return { total, rows, text: total > 0 ? `Debe en total: ${formatARS(total)}` : '' };
 }
 
+/**
+ * v299b: lo mismo que playerDebt({ organizer, beforeDate }), pero para TODOS los jugadores de una vez, en un mapa por
+ * persona (personKey). Sirve para pintar la deuda anterior al pie de cada tarjeta de la lista de un partido sin
+ * recorrer todos los jugadores por cada tarjeta. Mapa: personKey -> { total, rows, text }.
+ */
+export function previousDebtIndex({ players, matches, prices, roster, organizer = null, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
+  const byId = new Map((matches || []).map((match) => [match.id, match]));
+  const index = new Map();
+  for (const player of players || []) {
+    if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
+    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
+    if (!(owed > 0)) continue;
+    const match = byId.get(player.matchId);
+    if (!match) continue;
+    if (beforeDate && !(String(match.date || '') < beforeDate)) continue;
+    const key = personKey(player, players);
+    if (!key) continue;
+    const when = [numericDate(match.date), shortHour(match.time)].filter(Boolean).join(' · ');
+    const row = { matchId: match.id, playerId: player.id || '', date: match.date || '', time: match.time || '', owed, text: `${when} · ${formatARS(owed)}` };
+    if (!index.has(key)) index.set(key, { total: 0, rows: [], text: '' });
+    index.get(key).rows.push(row);
+  }
+  for (const debt of index.values()) {
+    debt.rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.matchId).localeCompare(String(b.matchId)));
+    debt.total = roundARS(debt.rows.reduce((sum, row) => sum + row.owed, 0));
+    debt.text = debt.total > 0 ? `Debe en total: ${formatARS(debt.total)}` : '';
+  }
+  return index;
+}
+
 /** true si hay un pago sin cobrador o un alta sin "Agregó", para mostrar el filtro. */
 export function hasUnspecified({ players, phone = null, phoneKey = null, rosterId = null, name = null }) {
   const scoped = phone || phoneKey || rosterId || name;

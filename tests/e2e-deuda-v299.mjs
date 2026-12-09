@@ -1,5 +1,5 @@
-// v299 (modo demo): al pie de la tarjeta del jugador en un partido (menú del jugador), la deuda de días anteriores
-// que le debe al organizador que mira. Cuentas demo Gustavo (admin) y Martín. Jugador «Debe Ficticio», inventado.
+// v299b (modo demo): al pie de la TARJETA del jugador en la lista del partido, la deuda de días anteriores
+// que le debe al organizador que mira; tocar una línea abre ese partido. El menú ⋮ queda como antes. Cuentas demo Gustavo (admin) y Martín. Jugador «Debe Ficticio», inventado.
 //   python3 -m http.server 18499 --bind 127.0.0.1   (en la raíz) y después:
 //   node tests/e2e-deuda-v299.mjs http://127.0.0.1:18499/
 import { createRequire } from 'node:module';
@@ -63,41 +63,48 @@ try {
     await s.setPayment(rows.limpio, { paid: true, split: true, freePlay: false, cash: 5000, transfer: 0, pendingTransfer: 0, fromCredit: 0, cashTo: me.name }, me.name);
     return { ids, rows, me: me.name, other: other.name };
   });
-  const open = async (name) => {
+  const openList = async () => {
     await page.evaluate((mid) => { location.hash = `#/partido/${encodeURIComponent(mid)}`; }, setup.ids.hoy);
     await page.waitForSelector('#slots .slot');
-    await page.locator('#slots .slot', { hasText: name }).locator('.more-btn').click();
-    await page.waitForSelector('#menu-panel');
+  };
+  const card = (name) => page.locator('#slots .slot', { hasText: name });
+  const debtOf = async (name) => {
+    const block = card(name).locator('.card-prev-debt');
+    return (await block.count()) ? (await block.innerText()).replace(/\n+/g, ' | ') : '';
   };
 
-  // Gustavo: solo lo anterior que le debe a él (20/11), no el de Martín, ni el del mismo día, ni el de hoy, ni el futuro.
-  await open('Debe Ficticio');
-  const gusBlock = await page.locator('#menu-prev-debt').innerText();
-  check('Gustavo ve «Debe en total: $5.000» y solo la fila del 20/11', gusBlock.includes('Debe en total: $5.000') && gusBlock.includes('20/11/2026') && !gusBlock.includes('25/11/2026') && !gusBlock.includes('20/12/2026') && !gusBlock.includes('22/12/2026'), gusBlock.replace(/\n+/g, ' | '));
-  check('El bloque queda al pie de la tarjeta (después de los botones)', await page.evaluate(() => {
-    const block = document.querySelector('#menu-prev-debt'); const buttons = document.querySelector('#sheet .menu');
-    return !!block && !!buttons && !!(buttons.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING);
+  // Gustavo (admin): solo lo anterior que le debe a él (20/11); ni el de Martín, ni el del mismo día, ni el de hoy, ni el futuro.
+  await openList();
+  let block = await debtOf('Debe Ficticio');
+  check('Gustavo ve en la tarjeta «Debe en total: $5.000» y solo la fila del 20/11', block.includes('Debe en total: $5.000') && block.includes('20/11/2026') && !block.includes('25/11/2026') && !block.includes('20/12/2026') && !block.includes('22/12/2026'), block);
+  check('El bloque queda al pie de la tarjeta (después del nombre y los pagos)', await page.evaluate(() => {
+    const c = [...document.querySelectorAll('#slots .slot')].find((el) => el.textContent.includes('Debe Ficticio'));
+    const d = c?.querySelector('.card-prev-debt'); const who = c?.querySelector('.who');
+    return !!d && !!who && !!(who.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && c.lastElementChild === d;
   }));
-  check('Va en rojo, como el del perfil', await page.evaluate(() => { const [r, g, b] = getComputedStyle(document.querySelector('#menu-prev-debt-total')).color.match(/\d+/g).map(Number); return r > 150 && g < 100 && b < 100; }));
-  // Tocar la fila abre el pago de ese partido, como en el perfil.
-  await page.locator('#menu-prev-debt-list .debt-jump').click();
-  await page.waitForSelector('#pay-form');
-  check('Tocar la fila abre el pago de ese partido', (await page.locator('#pay-when').innerText()).includes('20/11') || (await page.locator('#pay-when').innerText()).toLowerCase().includes('noviembre') || /20\/11|20 de/.test(await page.locator('#pay-when').innerText()), await page.locator('#pay-when').innerText());
-  await page.click('[data-close], #pay-back').catch(() => {});
-  await page.keyboard.press('Escape');
+  check('Va en rojo, como el del perfil', await page.evaluate(() => { const [r, g, b] = getComputedStyle(document.querySelector('#slots .card-prev-debt .debt-total')).color.match(/\d+/g).map(Number); return r > 150 && g < 100 && b < 100; }));
+  check('Sin deuda anterior no se muestra nada', (await card('Sin Deuda Ficticia').locator('.card-prev-debt').count()) === 0);
 
-  // Sin deuda anterior: no aparece el bloque.
+  // El menú ⋮ ya no lleva el bloque nuevo (queda el «Debe en total» de siempre arriba).
+  await card('Debe Ficticio').locator('.more-btn').click();
+  await page.waitForSelector('#menu-panel');
+  check('El menú ⋮ no tiene el bloque nuevo', (await page.locator('#menu-prev-debt').count()) === 0);
   await page.evaluate(() => document.querySelector('#sheet [data-close]')?.click());
-  await open('Sin Deuda Ficticia');
-  check('Sin deuda anterior no se muestra nada', (await page.locator('#menu-prev-debt').count()) === 0);
-  await page.evaluate(() => document.querySelector('#sheet [data-close]')?.click());
+  await page.waitForTimeout(300);
 
-  // Martín: solo lo que le debe a él (25/11).
+  // Tocar una línea abre ESE partido (no el pago).
+  await openList();
+  await card('Debe Ficticio').locator('.card-prev-debt .debt-jump').click();
+  await page.waitForFunction((id) => location.hash === `#/partido/${encodeURIComponent(id)}`, setup.ids.viejo);
+  check('Tocar la línea abre el partido de esa deuda', (await page.evaluate(() => location.hash)).includes(encodeURIComponent(setup.ids.viejo)));
+  check('No se abrió el pago', (await page.locator('#pay-form').count()) === 0);
+
+  // Martín (organizador no admin): solo lo que le debe a él (25/11).
   await logout();
   await login('martin@demo.local', 'demo-martin');
-  await open('Debe Ficticio');
-  const marBlock = await page.locator('#menu-prev-debt').innerText();
-  check('Martín ve solo lo que le debe a él: 25/11, $5.000', marBlock.includes('Debe en total: $5.000') && marBlock.includes('25/11/2026') && !marBlock.includes('20/11/2026'), marBlock.replace(/\n+/g, ' | '));
+  await openList();
+  block = await debtOf('Debe Ficticio');
+  check('Martín (no admin) ve en la tarjeta solo lo que le debe a él: 25/11, $5.000', block.includes('Debe en total: $5.000') && block.includes('25/11/2026') && !block.includes('20/11/2026'), block);
   check('Sin errores de página', errors.length === 0, errors.join(' | '));
 } catch (error) {
   check('El recorrido terminó', false, error?.stack || String(error));

@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { playerDebt } from '../js/ledger.js';
+import { personKey } from '../js/roster.js';
+import { playerDebt, previousDebtIndex } from '../js/ledger.js';
 
 const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const GUS = { uid: 'gus-uid', name: 'Gustavo' };
@@ -56,15 +57,39 @@ test('si el partido que se ve es el primero, no hay deuda anterior; lo pagado no
   assert.equal(playerDebt({ person, players: paid, matches, prices, organizer: GUS, beforeDate: '2026-12-01' }).total, 0);
 });
 
-test('la tarjeta reutiliza el cálculo del perfil y arma el bloque sin duplicar lógica', () => {
-  assert.match(app, /function previousDebtBlock\(player, match\)/);
+test('previousDebtIndex: el mismo resultado que playerDebt por jugador, en un solo mapa (una pasada para toda la lista)', () => {
+  for (const org of [null, GUS, MAR]) {
+    const index = previousDebtIndex({ players, matches, prices, organizer: org, beforeDate: '2026-12-01' });
+    const key = personKey(players[0], players);
+    const one = playerDebt({ person, players, matches, prices, organizer: org, beforeDate: '2026-12-01', key });
+    const many = index.get(key) || { total: 0, rows: [], text: '' };
+    assert.equal(many.total, one.total);
+    assert.deepEqual(many.rows.map((r) => r.matchId), one.rows.map((r) => r.matchId));
+    assert.equal(many.text, one.text);
+  }
+  const fab = previousDebtIndex({ players, matches, prices, organizer: { uid: 'fab-uid', name: 'Fabián' }, beforeDate: '2026-12-01' });
+  assert.equal(fab.size, 0, 'sin deuda con quien mira: nada');
+  // Con Fabián como quien se anotó en un partido anterior: aparece para Fabián.
+  const withFab = players.map((p) => (p.matchId === 'm-ayer' ? { ...p, signedUpWith: 'fab-uid', signedUpWithName: 'Fabián' } : p));
+  const idx = previousDebtIndex({ players: withFab, matches, prices, organizer: { uid: 'fab-uid', name: 'Fabián' }, beforeDate: '2026-12-01' });
+  assert.deepEqual([...idx.values()][0].rows.map((r) => r.matchId), ['m-ayer']);
+});
+
+test('la tarjeta de la lista usa el índice y abre el partido; el menú ⋮ ya no tiene el bloque', () => {
+  assert.match(app, /function previousDebtIndexFor\(match\)/);
+  assert.match(app, /function previousDebtCardHtml\(player, index\)/);
   assert.match(app, /beforeDate: match\.date,/);
   assert.match(app, /organizer: me,/);
-  // Mismas líneas rojas que el panel del perfil, con el mismo gesto al tocar.
+  // Un solo cálculo por pintado de la lista, no uno por tarjeta.
+  assert.equal((app.match(/const prevDebtIndex = previousDebtIndexFor\(m\);/g) || []).length, 1);
+  assert.match(app, /\$\{prevDebt\}/);
+  // Las filas son enlaces al partido (no abren el pago).
+  assert.match(app, /href="#\/partido\/\$\{encodeURIComponent\(row\.matchId\)\}" data-debt-go=/);
+  // El bloque del menú ⋮ se quitó: el menú queda como antes de v299.
+  assert.doesNotMatch(app, /menu-prev-debt/);
+  assert.doesNotMatch(app, /previousDebtBlock/);
+  // El panel del perfil sigue con sus líneas (abre el pago).
   assert.match(app, /const rows = debtRowsHtml\(debt, 'debt-list'\);/);
-  assert.match(app, /debtRowsHtml\(debt, 'menu-prev-debt-list'\)/);
-  assert.match(app, /#debt-list, #menu-prev-debt-list/);
-  assert.match(app, /\$\{previousDebtBlock\(p, match\)\}`\);/);
 });
 
 test('las reglas no cambian: la lectura es la de siempre (cada organizador lee las filas que ve)', () => {
