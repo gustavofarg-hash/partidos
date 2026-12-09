@@ -94,8 +94,8 @@ test('cancelar el pendiente no toca el pago que cargó el otro organizador y des
 });
 
 test('la hoja de pago muestra los pendientes arriba, con ❌ solo para quien los cargó, y confirma antes de cancelar', () => {
-  assert.match(sw, /const VERSION = 'f7c-v298b'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v298b'/);
+  assert.match(sw, /const VERSION = 'f7c-v299c'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v299c'/);
   const from = app.indexOf('function awaitingSheetList');
   const list = app.slice(from, app.indexOf('function bindAwaitingCancel', from));
   assert.match(list, /canCancelAwaiting\(item, uid\)/);
