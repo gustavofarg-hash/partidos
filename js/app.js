@@ -12,7 +12,7 @@ import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentCollectorLines, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, splitKeptNew, buildReceiptParts, keepPartsOrder, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentCollectorLines, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v298b';
+const APP_VERSION = 'f7c-v299';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -377,11 +377,16 @@ async function applyPaySave(entries, credits) {
       await app.store.adjustCredit(move, app.who);
       done.push(move);
     }
-    for (const entry of entries || []) {
+    for (let entry of entries || []) {
       if (!entry?.id) continue;
+      // v299: lo pendiente que ya tenía el jugador (de cualquier organizador) se conserva; solo se suma lo nuevo.
+      const stored = app.players.find((item) => item.id === entry.id);
       if (entry.awaitingOnly) {
-        await app.store.updatePlayer(entry.id, { awaiting: entry.awaitingOnly });
+        await app.store.updatePlayer(entry.id, { awaiting: [...awaitingItems(stored), ...entry.awaitingOnly] });
         continue;
+      }
+      if (entry.input && Array.isArray(entry.input.awaiting)) {
+        entry = { ...entry, input: { ...entry.input, awaiting: [...awaitingItems(stored), ...entry.input.awaiting] } };
       }
       let state = running.get(entry.id);
       if (!state) {
@@ -1264,16 +1269,20 @@ function olderDebts(player, skipIds) {
   rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.id).localeCompare(String(b.id)));
   return rows;
 }
-function receiptParts({ cash, cashTo, transfer, transferTo, credit, creditTo }) {
-  const me = actor();
-  const part = (kind, amount, name) => {
-    const money = roundMoney(amount);
-    if (!(money > 0)) return null;
-    const who = collectorIdentity(name);
-    const uid = who.uid;
-    return { kind, amount: money, name: who.name || me.name, uid, confirmed: !uid || uid === me.uid };
-  };
-  return [part('cash', cash, cashTo), part('transfer', transfer, transferTo), part('credit', credit, creditTo)].filter(Boolean);
+/** v299: ¿es el mismo cobrador? Por uid si se conocen los dos, si no por nombre. */
+function sameCollector(a, b) {
+  const x = collectorIdentity(a);
+  const y = collectorIdentity(b);
+  if (x.uid && y.uid) return x.uid === y.uid;
+  return String(x.name || a || '').trim().toLowerCase() === String(y.name || b || '').trim().toLowerCase();
+}
+/**
+ * Los cobros de un guardado. v299: `kept` son los que ya estaban cargados y el formulario no tocó
+ * (cada uno { kind, name, amount }): entran como ya confirmados, sea quien sea el cobrador, y van primero.
+ * Solo lo nuevo de otro organizador queda para confirmar.
+ */
+function receiptParts(args) {
+  return buildReceiptParts(args, actor(), collectorIdentity, roundMoney);
 }
 function overpayText(rows) {
   const settlements = [];
@@ -5651,20 +5660,24 @@ async function resolveAwaiting(playerId, ids, accept) {
   let cashTo = player.cashTo || '';
   let transferTo = player.transferTo || '';
   let creditTo = player.creditTo || '';
-  const transferBits = Array.isArray(player.transferParts) ? player.transferParts.map((part) => ({ ...part })) : [];
+  // v299: lo que ya estaba cobrado por transferencia (un solo cobrador o varios) se conserva con su cobrador;
+  // lo que se confirma se suma a su cobrador y no pisa al otro.
+  const transferBits = paymentShares(player).filter((share) => share.kind === 'transfer').map((share) => ({ to: share.name, amount: share.amount }));
   for (const slice of plan.applied.used) {
     if (slice.kind === 'cash') { cash = roundMoney(cash + slice.amount); cashTo = slice.name; }
     else if (slice.kind === 'transfer') {
       transfer = roundMoney(transfer + slice.amount);
-      transferBits.push({ to: slice.name, amount: slice.amount });
-      transferTo = slice.name;
+      const same = transferBits.find((bit) => sameCollector(bit.to, slice.name));
+      if (same) same.amount = roundMoney(same.amount + slice.amount);
+      else transferBits.push({ to: slice.name, amount: slice.amount });
+      transferTo = transferBits.length === 1 ? transferBits[0].to : transferTo;
     } else { credit = roundMoney(credit + slice.amount); creditTo = slice.name; }
   }
   await app.store.setPayment(playerId, {
     paid: true, split: true, freePlay: false,
     cash, transfer, pendingTransfer: prev.pending, fromCredit: credit,
     cashTo: cash > 0 ? cashTo : null,
-    transferTo: transferBits.length <= 1 && transfer > 0 ? transferTo : null,
+    transferTo: transferBits.length <= 1 && transfer > 0 ? (transferBits[0]?.to || transferTo) : null,
     transferParts: transferBits.length > 1 ? transferBits : null,
     pendingTo: prev.pending > 0 ? player.pendingTo : null,
     creditTo: credit > 0 ? creditTo : null,
@@ -8359,11 +8372,16 @@ function openPaymentForm(m, p, opts = {}) {
       rows: group.map((row, i) => ({
         due: group.length > 1 ? (promo.shares[i] || 0) : priceOfMatch(row.match || m, livePrices()),
         signupName: row.player.signedUpWithName || row.player.addedBy || '',
-        parts: receiptParts({
-          cash: shares[i].cash, cashTo: form.cashTo.value,
-          transfer: shares[i].transfer, transferTo: form.transferTo.value,
-          credit: 0, creditTo: '',
-        }),
+        parts: (() => {
+          // v299: lo que ya estaba cargado y no se tocó no se vuelve a anotar (ni queda pendiente de nadie).
+          const keep = splitKeptNew(row.player, { cash: shares[i].cash, cashTo: form.cashTo.value, transfer: shares[i].transfer, transferTo: form.transferTo.value }, sameCollector);
+          return receiptParts({
+            cash: keep.cash.add, cashTo: form.cashTo.value,
+            transfer: keep.transfer.add, transferTo: form.transferTo.value,
+            credit: 0, creditTo: '',
+            kept: [...keep.cash.kept.map((x) => ({ ...x, kind: 'cash' })), ...keep.transfer.kept.map((x) => ({ ...x, kind: 'transfer' }))],
+          });
+        })(),
       })),
       debts,
     });
@@ -8765,16 +8783,27 @@ function openPaymentForm(m, p, opts = {}) {
       let creditSum = 0; let creditTo = '';
       for (const slice of used) {
         if (slice.kind === 'cash') { cashSum = roundMoney(cashSum + slice.amount); cashTo = cashTo || slice.name; }
-        else if (slice.kind === 'transfer') { transferSum = roundMoney(transferSum + slice.amount); transferBits.push({ to: slice.name, amount: slice.amount }); }
+        else if (slice.kind === 'transfer') {
+          transferSum = roundMoney(transferSum + slice.amount);
+          // v299: el mismo cobrador (lo que ya estaba más lo nuevo) es una sola parte.
+          const same = transferBits.find((bit) => sameCollector(bit.to, slice.name));
+          if (same) same.amount = roundMoney(same.amount + slice.amount);
+          else transferBits.push({ to: slice.name, amount: slice.amount });
+        }
         else { creditSum = roundMoney(creditSum + slice.amount); creditTo = creditTo || slice.name; }
       }
       creditSum = roundMoney(creditSum + (row.fromCredit || 0));
-      if (creditSum > 0 && !creditTo) creditTo = loggedInStaffName();
+      if (creditSum > 0 && !creditTo) {
+        // v299: si el crédito no cambió, queda con quien lo había anotado (no pasa a quien guarda ahora).
+        const was = paymentParts(row.player);
+        creditTo = was.credit > 0 && roundMoney(was.credit) === creditSum && String(row.player.creditTo || '').trim() ? String(row.player.creditTo).trim() : loggedInStaffName();
+      }
       const awaiting = (row.pending || []).map((item) => ({
         id: Math.random().toString(36).slice(2, 10),
         kind: item.kind, amount: item.amount, to: item.name, toUid: item.uid, at: Date.now(),
         ...(actor().uid ? { byUid: actor().uid } : {}),
       }));
+      const orderedBits = keepPartsOrder(transferBits, row.player, sameCollector);
       const money = cashSum + transferSum + creditSum + (row.pendingTransfer || 0);
       if (money > 0) {
         entries.push({
@@ -8782,8 +8811,8 @@ function openPaymentForm(m, p, opts = {}) {
           input: {
             ...payInput({ cash: cashSum, transfer: transferSum, pending: row.pendingTransfer || 0, credit: creditSum }),
             cashTo: cashSum > 0 ? named(cashTo) : null,
-            transferTo: transferBits.length === 1 ? named(transferBits[0].to) : null,
-            transferParts: transferBits.length > 1 ? transferBits.map((part) => ({ ...part, to: named(part.to) || part.to })) : null,
+            transferTo: orderedBits.length === 1 ? named(orderedBits[0].to) : null,
+            transferParts: orderedBits.length > 1 ? orderedBits.map((part) => ({ ...part, to: named(part.to) || part.to })) : null,
             creditTo: creditSum > 0 ? named(creditTo) : null,
             pendingTo: row.pendingTransfer > 0 ? named(form.pendingTo.value) : null,
             ...(awaiting.length ? { awaiting } : {}),
@@ -8972,6 +9001,43 @@ function statsPlayerHash(id) {
   return id ? `#/estadisticas/jugador/${encodeURIComponent(id)}` : '#/estadisticas/jugador';
 }
 
+/** Las líneas rojas de deuda, una por partido; tocar una abre el pago de ese partido (como en el perfil). */
+function debtRowsHtml(debt, listId) {
+  if (!debt?.rows?.length) return '';
+  return `<ul class="ledger-list" id="${listId}">${debt.rows.map((row) => {
+    const match = knownMatches().find((item) => item.id === row.matchId);
+    const who = app.players.find((item) => item.id === row.playerId);
+    const open = !!(match && who && canAdd(match, actor().uid));
+    if (!open) return `<li>${esc(row.text)}</li>`;
+    return `<li><button type="button" class="debt-jump" data-debt-player="${esc(row.playerId)}" data-debt-match="${esc(row.matchId)}">${esc(row.text)}</button></li>`;
+  }).join('')}</ul>`;
+}
+
+/**
+ * v299: la deuda del jugador que se ve al pie de su tarjeta dentro de un partido. Es el mismo cálculo y el mismo
+ * bloque que el del perfil («Debe en total» y una línea por partido), pero solo con partidos de días ANTERIORES
+ * al que se está viendo (no ese ni otro del mismo día) y solo lo que el jugador le debe al organizador que mira.
+ */
+function previousDebtBlock(player, match) {
+  const me = staffActor();
+  if (!player || !match?.date || !me.uid) return '';
+  let debt = null;
+  try {
+    debt = playerDebt({
+      person: debtSubject(player),
+      players: app.players, roster: app.roster,
+      matches: knownMatches(),
+      prices: livePrices(),
+      key: personKey(player, app.players),
+      organizer: me,
+      beforeDate: match.date,
+      ...rosterGate(),
+    });
+  } catch (error) { console.error(error); return ''; }
+  if (!(debt.total > 0)) return '';
+  return `<div class="player-balance" id="menu-prev-debt"><div class="debt-stack"><p class="debt-total" id="menu-prev-debt-total">${esc(debt.text)}</p>${debtRowsHtml(debt, 'menu-prev-debt-list')}</div></div>`;
+}
+
 /**
  * Apodo, saldo a favor, deuda, crédito disponible, notas y Ver estadísticas.
  * El mismo bloque en el menú del partido y en el perfil.
@@ -9007,15 +9073,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   const line = app.creditsError ? '' : `<span class="credit-total credit-available" id="${ids.credit}">${esc(creditAvailableLine({ organizerName, amount: shownAmount }))}</span>`;
   const buttons = canOfferCredit(me) ? `<button type="button" class="btn primary" id="${ids.button}">Cargar</button><button type="button" class="btn" id="${ids.returnButton}"${shownAmount > 0 ? '' : ' disabled'}>Devolver</button>` : '';
   const button = (line || buttons) ? `<div class="credit-actions">${line}${buttons}</div>` : '';
-  const rows = debt.rows.length
-    ? `<ul class="ledger-list" id="debt-list">${debt.rows.map((row) => {
-      const match = knownMatches().find((item) => item.id === row.matchId);
-      const who = app.players.find((item) => item.id === row.playerId);
-      const open = !!(match && who && canAdd(match, actor().uid));
-      if (!open) return `<li>${esc(row.text)}</li>`;
-      return `<li><button type="button" class="debt-jump" data-debt-player="${esc(row.playerId)}" data-debt-match="${esc(row.matchId)}">${esc(row.text)}</button></li>`;
-    }).join('')}</ul>`
-    : '';
+  const rows = debtRowsHtml(debt, 'debt-list');
   const creditStack = button ? `<div class="credit-stack">${button}</div>` : '';
   const debtStack = (debtHtml || rows) ? `<div class="debt-stack">${debtHtml}${rows}</div>` : '';
   const creditBlock = opts.moneyCards && creditStack ? `<div class="money-card credit-card">${creditStack}</div>` : creditStack;
@@ -9047,8 +9105,7 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
       });
     });
   }
-  const debtList = scope?.querySelector('#debt-list');
-  if (debtList) debtList.onclick = (event) => {
+  const onDebtClick = (event) => {
     const jump = event.target.closest('[data-debt-player]');
     if (!jump) return;
     const match = knownMatches().find((item) => item.id === jump.dataset.debtMatch);
@@ -9065,6 +9122,7 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
         : () => closeSheet(),
     });
   };
+  for (const list of scope?.querySelectorAll('#debt-list, #menu-prev-debt-list') || []) list.onclick = onDebtClick;
   const btn = scope?.querySelector(`#${ids.button}`);
   if (btn) btn.onclick = () => openCreditForm({ player, person, panel });
   const back = scope?.querySelector(`#${ids.returnButton}`);
@@ -9677,7 +9735,8 @@ function openPlayerMenu(m, p) {
         ? `<p class="hint" id="foreign-pending-hint">${esc(foreignPendingText(p))}</p>`
         : `<button class="btn danger" id="pm-del">${ICON.trash}${isWaiting(p) ? 'Quitar de la espera' : 'Quitar del partido'}</button>`}
       <button class="btn ghost" data-close>Cancelar</button>
-    </div>`);
+    </div>
+    ${previousDebtBlock(p, match)}`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
   bindAnnulList($('#menu-payments'), p);
   bindSuspensionControls(sheet, suspend.rosterId, suspend.card);

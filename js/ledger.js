@@ -426,8 +426,9 @@ export function matchDebtCounts(match, now = Date.now()) {
  * Con promo, el precio es la parte de ese día. Transfiere después entra en el resto.
  * Juega gratis, la lista de espera y un partido cancelado no suman.
  * playedOnly: solo partidos ya jugados (para recordar el cobro).
+ * beforeDate (v299, 'AAAA-MM-DD'): solo partidos de días anteriores a esa fecha.
  */
-export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', playedOnly = false, now = Date.now(), watch, covered, settledDates }) {
+export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', playedOnly = false, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
   const wanted = String(key || '').trim();
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   const rows = [];
@@ -440,6 +441,8 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
     const match = byId.get(player.matchId);
     if (!match) continue;
     if (playedOnly && !matchDebtCounts(match, now)) continue;
+    // v299: beforeDate = «solo partidos de días anteriores a este» (no el de ese día ni los que vienen).
+    if (beforeDate && !(String(match.date || '') < beforeDate)) continue;
     const when = [numericDate(match.date), shortHour(match.time)].filter(Boolean).join(' · ');
     rows.push({
       matchId: match.id,
