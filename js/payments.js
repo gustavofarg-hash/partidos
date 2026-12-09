@@ -272,6 +272,69 @@ export function paymentShares(player) {
   });
 }
 
+/**
+ * v299: al guardar el formulario de pago, qué parte de lo que muestra ya estaba cargada (y no se toca) y
+ * qué parte es nueva. El formulario arranca con el pago completo del jugador (efectivo y transferencia con
+ * su cobrador); sin esto, lo que cobró otro organizador se leía como un pago nuevo suyo, se borraba y volvía
+ * a «pendiente de confirmar». Mismo cobrador y mismo medio: lo que ya estaba se conserva hasta el monto
+ * que quedó en el formulario (si lo bajaron, se conserva menos), y solo la diferencia es nueva. Si cambió el
+ * cobrador, todo es nuevo. Una transferencia repartida entre varios cobradores con el mismo total y el
+ * cobrador de siempre en el formulario se conserva entera.
+ * `same(a, b)` dice si dos nombres son el mismo cobrador. Un cobrador que no consta cuenta como el del formulario.
+ */
+export function splitKeptNew(player, { cash = 0, cashTo = '', transfer = 0, transferTo = '' } = {}, same = null) {
+  const alike = typeof same === 'function' ? same : (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const shares = paymentShares(player);
+  const out = { cash: { kept: [], add: 0 }, transfer: { kept: [], add: 0 } };
+  for (const [kind, wanted, to] of [['cash', cash, cashTo], ['transfer', transfer, transferTo]]) {
+    const amount = roundARS(Number(wanted) || 0);
+    if (!(amount > 0)) continue;
+    const rows = shares.filter((share) => share.kind === kind && share.amount > 0);
+    const total = roundARS(rows.reduce((sum, share) => sum + share.amount, 0));
+    if (kind === 'transfer' && rows.length > 1 && amount === total && alike(to, rows[0].name)) {
+      out.transfer.kept = rows.map((share) => ({ name: share.name, amount: share.amount }));
+      continue;
+    }
+    const mine = rows.filter((share) => !share.name || alike(share.name, to));
+    const have = roundARS(mine.reduce((sum, share) => sum + share.amount, 0));
+    const keep = roundARS(Math.min(have, amount));
+    if (keep > 0) out[kind].kept = [{ name: mine.find((share) => share.name)?.name || String(to || '').trim(), amount: keep }];
+    out[kind].add = roundARS(amount - keep);
+  }
+  return out;
+}
+
+/**
+ * Los cobros de un guardado, listos para repartirlos entre partidos y deudas (settle.js).
+ * `kept` son los que ya estaban cargados y no se tocaron ({ kind, name, amount }): van primero y entran como
+ * ya confirmados sea quien sea el cobrador. Lo nuevo de otro organizador (uid distinto de `me`) queda sin
+ * confirmar. `identity(name)` devuelve { uid, name }.
+ */
+export function buildReceiptParts({ cash, cashTo, transfer, transferTo, credit, creditTo, kept = [] }, me, identity, round = roundARS) {
+  const part = (kind, amount, name, already) => {
+    const money = round(amount);
+    if (!(money > 0)) return null;
+    const who = identity(name);
+    const uid = who.uid;
+    return { kind, amount: money, name: who.name || String(name || '').trim() || me.name, uid, confirmed: already === true || !uid || uid === me.uid };
+  };
+  return [
+    ...kept.map((row) => part(row.kind, row.amount, row.name || (row.kind === 'cash' ? cashTo : transferTo), true)),
+    part('cash', cash, cashTo), part('transfer', transfer, transferTo), part('credit', credit, creditTo),
+  ].filter(Boolean);
+}
+
+/** v299: las partes de una transferencia repartida siguen en el orden en que estaban; lo nuevo va al final. */
+export function keepPartsOrder(bits, player, same = null) {
+  const alike = typeof same === 'function' ? same : (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const before = paymentShares(player).filter((share) => share.kind === 'transfer').map((share) => share.name);
+  const rank = (bit) => {
+    const at = before.findIndex((name) => alike(name, bit.to));
+    return at < 0 ? before.length : at;
+  };
+  return bits.map((bit, i) => ({ bit, i })).sort((a, b) => rank(a.bit) - rank(b.bit) || a.i - b.i).map((row) => row.bit);
+}
+
 /** El pago de este jugador sin esa parte. Lo demás queda igual. */
 export function paymentWithoutShare(player, share) {
   const parts = paymentParts(player);
