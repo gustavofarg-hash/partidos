@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300b';
+const APP_VERSION = 'f7c-v300c';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -8428,6 +8428,16 @@ function openPaymentForm(m, p, opts = {}) {
         : '';
       return;
     }
+    // v300c: con «Cancelar primero las deudas más viejas» el reparto se ve arriba. Abajo solo el sobrante real:
+    // lo que pasa la suma de todas las deudas de la lista. Ese sobrante no se guarda (el aviso al guardar dice
+    // «Sobra … sin aplicar» y no queda como saldo a favor), así que el texto dice lo mismo.
+    if (oldestBox?.checked && debtsOf().length >= 2) {
+      const plan = oldestPlan();
+      const left = plan ? roundMoney(plan.left) : 0;
+      box.hidden = !(left > 0);
+      box.textContent = left > 0 ? `Sobra ${formatARS(left)} sin aplicar.` : '';
+      return;
+    }
     const note = overpayText(paymentPlan() || []);
     box.hidden = !note.text;
     box.textContent = note.text;
@@ -8544,6 +8554,7 @@ function openPaymentForm(m, p, opts = {}) {
       paintGuestSplit();
       paintOldest();
       paintPromoSplit();
+      paintOverpay();
     };
     for (const input of [form.cash, form.transfer, form.pending, form.fromCredit]) {
       input.addEventListener('input', () => { paintGuestSplit(); paintOldest(); paintPromoSplit(); paintOverpay(); });

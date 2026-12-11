@@ -199,12 +199,12 @@ test('demo: Diego guarda su apodo en la ficha de Luis y lo ve en todos los parti
   assert.equal(cleared.shortName, 'Pablo');
 });
 
-test('versión f7c-v300b y la regla corta de names.{uid}', () => {
+test('versión f7c-v300c y la regla corta de names.{uid}', () => {
   const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
-  assert.match(sw, /const VERSION = 'f7c-v300b'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v300b'/);
+  assert.match(sw, /const VERSION = 'f7c-v300c'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v300c'/);
   assert.match(rules, /v288: un organizador activo puede guardar solo su names\.\{uid\}/);
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['names', 'updatedAt'\]\)/);
 });
