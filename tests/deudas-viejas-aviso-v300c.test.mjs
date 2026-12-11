@@ -24,9 +24,10 @@ test('v300c: paintOverpay mira la casilla de deudas viejas antes del aviso comú
   const common = paint.indexOf('overpayText(paymentPlan() || [])');
   assert.ok(branch > 0 && branch < common);
   const body = paint.slice(branch, common);
-  assert.match(body, /const left = plan \? roundMoney\(plan\.left\) : 0;/);
-  assert.match(body, /box\.hidden = !\(left > 0\);/);
-  assert.match(body, /Sobra \$\{formatARS\(left\)\} sin aplicar\./);
+  // v300d: el sobrante se calcula con oldestLeftoverNotes (efectivo y transferencia que sobran).
+  assert.match(body, /const notes = oldestLeftoverNotes\(plan\);/);
+  assert.match(body, /box\.hidden = !\(extra > 0\);/);
+  assert.match(body, /quedan como saldo a favor con/);
 });
 
 test('v300c: tildar o destildar la casilla actualiza el aviso de abajo', () => {
@@ -35,6 +36,6 @@ test('v300c: tildar o destildar la casilla actualiza el aviso de abajo', () => {
 });
 
 test('v300c: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v300c'/);
-  assert.match(app, /APP_VERSION = 'f7c-v300c'/);
+  assert.match(sw, /const VERSION = 'f7c-v300d'/);
+  assert.match(app, /APP_VERSION = 'f7c-v300d'/);
 });

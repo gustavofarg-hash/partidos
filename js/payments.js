@@ -98,6 +98,11 @@ export function settleOldestDebts({ cash = 0, transfer = 0, pending = 0, credit 
   return {
     rows,
     left: roundARS(cashSplit.left + transferSplit.left + pendingSplit.left + creditSplit.left),
+    // v300d: lo que sobra de cada parte. El efectivo y la transferencia que sobran quedan como saldo a favor.
+    cashLeft: cashSplit.left,
+    transferLeft: transferSplit.left,
+    pendingLeft: pendingSplit.left,
+    creditLeft: creditSplit.left,
   };
 }
 

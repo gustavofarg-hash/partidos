@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300c';
+const APP_VERSION = 'f7c-v300d';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -8428,14 +8428,16 @@ function openPaymentForm(m, p, opts = {}) {
         : '';
       return;
     }
-    // v300c: con «Cancelar primero las deudas más viejas» el reparto se ve arriba. Abajo solo el sobrante real:
-    // lo que pasa la suma de todas las deudas de la lista. Ese sobrante no se guarda (el aviso al guardar dice
-    // «Sobra … sin aplicar» y no queda como saldo a favor), así que el texto dice lo mismo.
+    // v300c/v300d: con «Cancelar primero las deudas más viejas» el reparto se ve arriba. Abajo solo el sobrante real
+    // (lo que pasa la suma de todas las deudas), que v300d guarda como saldo a favor.
     if (oldestBox?.checked && debtsOf().length >= 2) {
       const plan = oldestPlan();
-      const left = plan ? roundMoney(plan.left) : 0;
-      box.hidden = !(left > 0);
-      box.textContent = left > 0 ? `Sobra ${formatARS(left)} sin aplicar.` : '';
+      const notes = oldestLeftoverNotes(plan);
+      const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
+      box.hidden = !(extra > 0);
+      box.textContent = extra > 0
+        ? `Paga ${formatARS(extra)} de más: ${notes.map((item) => `${formatARS(item.amount)} quedan como saldo a favor con ${item.name}`).join(', ')}.`
+        : '';
       return;
     }
     const note = overpayText(paymentPlan() || []);
@@ -8485,6 +8487,15 @@ function openPaymentForm(m, p, opts = {}) {
       debts: debtsOf(),
     });
   };
+  // v300d: con «Cancelar primero las deudas más viejas», el efectivo y la transferencia que sobran después de
+  // cubrir todas las deudas quedan como saldo a favor del jugador con quien los cobró (igual que el pago dividido).
+  const oldestLeftoverNotes = (plan) => (plan ? splitLeftoverCredit({
+    playerName: shownName(p),
+    cashLeft: plan.cashLeft,
+    cashTo: form.cashTo.value,
+    transferLeft: plan.transferLeft,
+    transferTo: form.transferTo.value,
+  }) : []);
   const paintOldest = () => {
     const debts = debtsOf();
     if (oldestLine) oldestLine.hidden = debts.length < 2;
@@ -8570,6 +8581,10 @@ function openPaymentForm(m, p, opts = {}) {
       paintOverpay();
     };
     paintOldest();
+  }
+  // v300d: cambiar quién cobró actualiza el aviso del sobrante (el cobrador del saldo a favor).
+  for (const select of [form.cashTo, form.transferTo]) {
+    if (select) select.addEventListener('change', () => { paintOldest(); paintOverpay(); });
   }
   paintPromoSplit();
   paintOverpay();
@@ -8736,8 +8751,75 @@ function openPaymentForm(m, p, opts = {}) {
         };
       });
       const summary = settlementSummary(rows);
-      const leftover = plan.left > 0 ? ` Sobra ${formatARS(plan.left)} sin aplicar.` : '';
-      finishPay(entries, rows.map((row) => row.player), `${summary}.${leftover}`.trim());
+      // v300d: el sobrante (efectivo y transferencia) queda como saldo a favor, con la misma confirmación del sobrante.
+      const notes = oldestLeftoverNotes(plan);
+      const grants = [];
+      for (const item of notes) {
+        const found = collectorIdentity(item.name);
+        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que cobró lo que sobra.'; return; }
+        grants.push({
+          personKey: personKey(p, app.players),
+          organizerUid: found.uid,
+          organizerName: found.name,
+          name: p.name,
+          delta: item.amount,
+        });
+      }
+      if (grants.length) {
+        if (grants.some((grant) => !grant.personKey)) {
+          $('#pay-err').textContent = 'No se puede guardar el saldo sin identificar al jugador.';
+          return;
+        }
+        const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
+        const bits = notes.map((item) => `${formatARS(item.amount)} quedan como saldo a favor con ${item.name}`).join(' y ');
+        const ask = document.createElement('div');
+        ask.id = 'pay-over-ask';
+        ask.innerHTML = `<p class="hint">${esc(`Paga ${formatARS(extra)} de más. ¿Guardar y ${bits}?`)}</p><div class="sheet-actions"><button type="button" class="btn" id="pay-over-no">Cancelar</button><button type="button" class="btn primary" id="pay-over-yes">Sí</button></div>`;
+        const dock = form.querySelector(':scope > .sheet-actions');
+        if (dock) form.insertBefore(ask, dock);
+        else form.appendChild(ask);
+        // Igual que en v300b: se ocultan el texto informativo repetido y los botones de abajo mientras se confirma.
+        const overInfo = $('#pay-over');
+        const infoWasHidden = overInfo ? overInfo.hidden : true;
+        if (dock) dock.hidden = true;
+        if (overInfo) overInfo.hidden = true;
+        const yes = await new Promise((resolve) => {
+          const done = (ok) => {
+            form.removeEventListener('input', onEdit, true);
+            form.removeEventListener('change', onEdit, true);
+            ask.remove();
+            if (dock) dock.hidden = false;
+            if (overInfo && !ok) overInfo.hidden = infoWasHidden;
+            resolve(ok);
+          };
+          const onEdit = (event) => { if (event.target !== ask && !ask.contains(event.target)) done(false); };
+          form.addEventListener('input', onEdit, true);
+          form.addEventListener('change', onEdit, true);
+          $('#pay-over-yes').onclick = () => done(true);
+          $('#pay-over-no').onclick = () => done(false);
+        });
+        if (!yes) return;
+        const people = rows.map((row) => row.player);
+        const delta = creditDelta(people, entries);
+        if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, personKey(p, app.players), actor().uid)) {
+          $('#pay-err').textContent = 'No alcanza el saldo a favor.';
+          return;
+        }
+        if (delta && !personKey(p, app.players)) {
+          $('#pay-err').textContent = 'No se puede descontar el crédito sin identificar al jugador.';
+          return;
+        }
+        const moves = mergeCreditMoves([...(delta ? [creditMoveFor(p, delta)] : []), ...grants]);
+        const job = (async () => {
+          await applyPaySave(entries, moves);
+          for (const grant of grants) {
+            await app.store.recordCreditLoad({ match: null, player: { ...p, creditTo: grant.organizerName }, amount: grant.delta, solo: true });
+          }
+        })();
+        leave(run(job, `${summary}. ${notes.map((item) => item.text).join(' ')}`.trim()));
+        return;
+      }
+      finishPay(entries, rows.map((row) => row.player), `${summary}.`.trim());
       return;
     }
     if (splitBox?.checked && guestsOf(m.id, p.id).length) {

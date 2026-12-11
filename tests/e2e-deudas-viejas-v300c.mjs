@@ -77,14 +77,16 @@ try {
   check('Tildado, 10.000 (igual a la suma): abajo no hay aviso', (await over()) === '', await over());
   await setCash('12000');
   const t = await over();
-  check('Tildado, 12.000 (más que la suma de 10.000): abajo solo el sobrante real de $2.000', t === 'Sobra $2.000 sin aplicar.', t);
+  check('Tildado, 12.000 (más que la suma de 10.000): abajo dice que $2.000 quedan como saldo a favor (v300d)', t.startsWith('Paga $2.000 de más: $2.000 quedan como saldo a favor con'), t);
   await shot('4-tildado-12000');
   await page.click('#pay-form button[type=submit]');
+  await page.waitForSelector('#pay-over-ask');
+  check('v300d: Guardar con sobrante pide la confirmación del sobrante', (await page.locator('#pay-over-ask').count()) === 1);
+  await page.click('#pay-over-yes');
   await page.waitForTimeout(1200);
-  check('Guardar con sobrante no pide confirmación de sobrante', (await page.locator('#pay-over-ask').count()) === 0);
   const d = await db();
   check('Se guardan $5.000 en cada partido', d.players[s.po].cash === 5000 && d.players[s.pn].cash === 5000, JSON.stringify([d.players[s.po].cash, d.players[s.pn].cash]));
-  check('El sobrante no queda como saldo a favor (coincide con el aviso)', Object.keys(d.credits || {}).length === 0, JSON.stringify(d.credits || {}));
+  check('v300d: el sobrante queda como saldo a favor', JSON.stringify(d.credits || {}).includes('2000'), JSON.stringify(d.credits || {}));
   await shot('5-guardado');
   check('Sin errores de JS', errors.length === 0, errors.join(' | '));
 } catch (error) {
