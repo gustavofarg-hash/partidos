@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300';
+const APP_VERSION = 'f7c-v300b';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -8787,9 +8787,27 @@ function openPaymentForm(m, p, opts = {}) {
       const dock = form.querySelector(':scope > .sheet-actions');
       if (dock) form.insertBefore(ask, dock);
       else form.appendChild(ask);
+      // v300b: mientras se confirma el sobrante se ocultan el texto informativo repetido y los botones Cancelar/Guardar de abajo.
+      const overDock = form.querySelector(':scope > .sheet-actions');
+      const overInfo = $('#pay-over');
+      const infoWasHidden = overInfo ? overInfo.hidden : true;
+      if (overDock) overDock.hidden = true;
+      if (overInfo) overInfo.hidden = true;
       const yes = await new Promise((resolve) => {
-        $('#pay-over-yes').onclick = () => { ask.remove(); resolve(true); };
-        $('#pay-over-no').onclick = () => { ask.remove(); resolve(false); };
+        const done = (ok) => {
+          form.removeEventListener('input', onEdit, true);
+          form.removeEventListener('change', onEdit, true);
+          ask.remove();
+          if (overDock) overDock.hidden = false;
+          // Al cancelar (o al cambiar un campo) vuelven el texto informativo y los botones.
+          if (overInfo && !ok) overInfo.hidden = infoWasHidden;
+          resolve(ok);
+        };
+        const onEdit = (event) => { if (event.target !== ask && !ask.contains(event.target)) done(false); };
+        form.addEventListener('input', onEdit, true);
+        form.addEventListener('change', onEdit, true);
+        $('#pay-over-yes').onclick = () => done(true);
+        $('#pay-over-no').onclick = () => done(false);
       });
       if (!yes) return;
     }

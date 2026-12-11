@@ -1893,3 +1893,4 @@ html.dark #self-list .self-pay.promo { color: var(--promo-ink); }
 .signup-lock { margin: 2px 0 0; font-size: 0.75rem; color: var(--muted, #667); text-align: left; }
 .signup-lock[hidden] { display: none; }
 .signup-row:has(.signup-lock:not([hidden])) .who .name, .signup-row:has(.signup-lock:not([hidden])) .who .sub { opacity: 0.6; }
+#pay-form > .sheet-actions[hidden] { display: none; } /* v300b: se oculta mientras se confirma el sobrante */
