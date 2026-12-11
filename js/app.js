@@ -12,7 +12,7 @@ import {
   todayISO, weekdayOf, labelDate, numericDate, weekdayDate, matchSwitchLabel, matchTitleLabel, addDays, compensationWhen, shortHour, clockTime, capitalize, relativeLabel, attendanceWhen, toEpoch, transferReminderText, transferReminderWhen,
   DIAS_CORTOS, MESES_CORTOS,
 } from './dates.js';
-import { autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, splitKeptNew, buildReceiptParts, keepPartsOrder, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentCollectorLines, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
+import { partsAfterOldDebt, pendingAfterSettle, autoCreditExcess, autoCreditTake, awaitingItems, awaitingWarningText, awaitingItemText, awaitingText, awaitingWithout, splitKeptNew, buildReceiptParts, keepPartsOrder, canCancelAwaiting, collectedLine, foreignAwaitingAuthors, formatARS, isFreePlay, mineAddedLabel, organizerDayCash, organizerReceipts, parseAmount, payBatchCollectorNames, payBatchAddedPending, payBatchPendingPeers, payBatchSnapshot, findPlayerPayBatch, paymentFailureText, paymentCollectorLines, paymentHeadline, paymentParts, paymentRecord, paymentShares, paymentStatusText, paymentWithoutShare, pendingStatusText, revertPayBatch, samePaySnapshot, hasPaymentDirection, settleOldestDebts, settlementSummary, splitLeftoverCredit, writePaymentsInOrder, annulCreditDeltas } from './payments.js';
 import { moveWaiting, nextWaitOrder, overflowPatches, rosterSplit, sortWaiting } from './waiting.js';
 import {
   attendanceMessage, cancelLinks, confirmPageUrl, confirmStatus, confirmSummary, matchesCrossingReminderWindow, upcomingConfirmSlots,
@@ -27,7 +27,7 @@ import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, LEVEL_OWN_HINT,
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
-import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
+import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
 import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v299c';
+const APP_VERSION = 'f7c-v300';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1268,6 +1268,11 @@ function olderDebts(player, skipIds) {
   }
   rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.id).localeCompare(String(b.id)));
   return rows;
+}
+/** v300: el «Transfiere después» de ese jugador es de otro organizador: no se toca. */
+function otherPending(player) {
+  const to = String(player?.pendingTo || '').trim();
+  return !!to && !sameOrganizerIdentity(to, actor());
 }
 /** v299: ¿es el mismo cobrador? Por uid si se conocen los dos, si no por nombre. */
 function sameCollector(a, b) {
@@ -6435,6 +6440,7 @@ function selfSignupSection(person) {
     if (action === 'join') control = `<button type="button" class="btn primary self-btn" data-self="join" data-match="${esc(match.id)}">Anotarme</button>`;
     else if (action === 'wait') control = `<button type="button" class="btn self-btn" data-self="wait" data-match="${esc(match.id)}">Anotarme en lista de espera</button>`;
     else if (action === 'cancel') control = `<button type="button" class="btn self-btn" data-self="cancel" data-match="${esc(match.id)}" data-player="${esc(player?.id || '')}">${status === 'confirmed' ? 'Bajarme' : 'Cancelar'}</button>`;
+    else if (action === 'blocked') control = '';
     else if (action === 'locked') {
       const phone = organizerDropPhone(match);
       control = phone
@@ -6581,13 +6587,19 @@ function signupRows(person) {
 
 function partidosSection(person) {
   const draft = signupDraft(person);
-  const rows = signupRows(person).map(({ match, state }) => {
+  const base = signupRows(person);
+  // v300: a la misma fecha y hora no se anota en dos partidos.
+  const { locked: sameTime, drop: sameTimeDrop } = sameTimeLocks(base, draft.ids);
+  for (const id of sameTimeDrop) draft.ids.delete(id);
+  const rows = base.map(({ match, state }) => {
     const when = `${capitalize(labelDate(match.date))} · ${match.time || '--:--'} hs`;
     const blocked = playerBlockedOn(match, person);
     const why = blocked ? blockedByText(match, person) : '';
     if (blocked && !state.existing) draft.ids.delete(match.id);
     const picked = !state.existing && !blocked && draft.ids.has(match.id);
-    const locked = state.existing ? 'checked disabled' : (blocked ? 'disabled' : (picked ? 'checked' : ''));
+    const timeLock = !state.existing && !blocked && sameTime.has(match.id);
+    const locked = state.existing ? 'checked disabled' : ((blocked || timeLock) ? 'disabled' : (picked ? 'checked' : ''));
+    const court = courtMark(match);
     const cover = why ? `<button type="button" class="signup-block" data-blocked="${esc(why)}" aria-label="${esc(why)}"></button>` : '';
     const player = state.playerId ? app.players.find((item) => item.id === state.playerId) : null;
     const hold = state.tentative === true;
@@ -6601,7 +6613,8 @@ function partidosSection(person) {
       <label class="signup-check"><input type="checkbox" data-signup="${esc(match.id)}" ${locked} aria-label="${esc(when)}">${cover}</label>
       <button type="button" class="who" data-open-match="${esc(match.id)}">
         <div class="name">${esc(capitalize(labelDate(match.date)))}</div>
-        <div class="sub"><span>${esc(match.time || '--:--')} hs</span><span class="${chip}">${esc(state.label)}</span></div>
+        <div class="sub"><span>${esc(match.time || '--:--')} hs</span>${court ? `<span class="signup-court">${esc(court)}</span>` : ''}<span class="${chip}">${esc(state.label)}</span></div>
+        <div class="signup-lock hint" data-lock${timeLock ? '' : ' hidden'}>${esc(SAME_TIME_TEXT)}</div>
       </button>
       ${actions}
     </li>`;
@@ -6633,11 +6646,27 @@ function bindPartidos(person) {
     button.disabled = n === 0;
     button.textContent = signupButtonLabel(n);
   };
+  // v300: al tildar o destildar, los otros partidos a la misma hora se traban o se liberan.
+  const paintLocks = () => {
+    const base = signupRows(person);
+    const { locked } = sameTimeLocks(base, draft.ids);
+    for (const { match, state } of base) {
+      const item = list.querySelector(`li[data-match="${CSS.escape(match.id)}"]`);
+      const input = item?.querySelector('input[data-signup]');
+      if (!input || state.existing || playerBlockedOn(match, person)) continue;
+      const lock = locked.has(match.id);
+      input.disabled = lock;
+      input.checked = !lock && draft.ids.has(match.id);
+      const note = item.querySelector('[data-lock]');
+      if (note) note.hidden = !lock;
+    }
+  };
   list.addEventListener('change', (event) => {
     const input = event.target.closest('input[data-signup]');
     if (!input || input.disabled) return;
     if (input.checked) draft.ids.add(input.dataset.signup);
     else draft.ids.delete(input.dataset.signup);
+    paintLocks();
     paint();
   });
   const tent = $('#signup-tentative');
@@ -6674,6 +6703,7 @@ function bindPartidos(person) {
   });
   button.onclick = async () => {
     const chosen = [];
+    for (const id of sameTimeLocks(signupRows(person), draft.ids).drop) draft.ids.delete(id);
     for (const id of [...draft.ids]) {
       const match = matchById(id);
       const stillUp = match && upcomingMatches(app.matches).some((item) => item.id === id);
@@ -7921,27 +7951,16 @@ function reopenAfterAnnul(player, input) {
 async function annulRecordedPayment(player, share) {
   const fresh = app.players.find((item) => item.id === player.id) || player;
   if (!canAnnulPayment(fresh, share)) return;
-  const grouped = share?.kind === 'pending' ? pendingPeersOf(fresh) : { batch: null, peers: [] };
+  // v300: la X de «Transfiere después» saca solo lo pendiente. Nunca deshace el Guardar entero:
+  // eso borraba también el efectivo o la transferencia cobrados en el mismo pago.
+  const onlyPending = share?.kind === 'pending';
+  const grouped = onlyPending ? pendingPeersOf(fresh) : { batch: null, peers: [] };
   if (grouped.batch && grouped.peers.length) {
-    const names = payBatchCollectorNames(grouped.batch);
-    if (names.some((name) => !sameOrganizerIdentity(name, actor()))) {
+    if (grouped.peers.some((row) => String(row.player.pendingTo || '').trim() && !sameOrganizerIdentity(row.player.pendingTo, actor()))) {
       askNotice('Este pago se cargó junto con un cobro de otro organizador.');
       return;
     }
-    const intact = revertPayBatch(app.players, grouped.batch);
-    if (intact.ok) {
-      if (!(await askConfirm(annulConfirmText(grouped.batch), { danger: true, okText: 'Anular' }))) return;
-      const again = revertPayBatch(app.players, payBatchForShare(app.players.find((item) => item.id === fresh.id) || fresh) || grouped.batch);
-      if (!again.ok) {
-        askNotice('Este pago ya se modificó. No se puede anular.');
-        return;
-      }
-      const logs = again.payments.flatMap((row) => annulLogLines(row.before, row.after).map((entry) => ({ playerId: row.id, entry })));
-      const ok = await finishAnnul(again.credits, again.payments, logs, grouped.batch.id);
-      if (ok) reopenAfterAnnul(fresh, again.payments.find((row) => row.id === fresh.id)?.input);
-      return;
-    }
-    if (!(await askConfirm(annulConfirmText({ payments: grouped.peers.map((row) => ({ playerId: row.player.id })) }), { danger: true, okText: 'Anular' }))) return;
+    if (!(await askConfirm('¿Anular «Transfiere después»? También se saca el de los otros jugadores de ese pago. Lo ya cobrado no se toca.', { danger: true, okText: 'Anular' }))) return;
     const writes = [];
     const logs = [];
     for (const row of grouped.peers) {
@@ -7959,7 +7978,7 @@ async function annulRecordedPayment(player, share) {
     if (ok) reopenAfterAnnul(fresh, writes.find((row) => row.id === fresh.id)?.input);
     return;
   }
-  const batch = payBatchForShare(fresh);
+  const batch = onlyPending ? null : payBatchForShare(fresh);
   if (batch) {
     const names = payBatchCollectorNames(batch);
     if (names.some((name) => !sameOrganizerIdentity(name, actor()))) {
@@ -8690,10 +8709,8 @@ function openPaymentForm(m, p, opts = {}) {
       if (!rows.length) { $('#pay-err').textContent = 'Con ese monto no se cubre ninguna deuda.'; return; }
       const entries = rows.map((row) => {
         const prev = paymentParts(row.player);
-        const cash = roundMoney(prev.cash + row.cash);
-        const transfer = roundMoney(prev.transfer + row.transfer);
-        const pendingAmt = roundMoney(prev.pending + row.pending);
-        const creditAmt = roundMoney(prev.credit + row.credit);
+        // v300: lo que ya «transfiere después» en ese partido baja con lo que se cobra ahora (entero: se limpia; parcial: queda lo que falta).
+        const { cash, transfer, credit: creditAmt, pending: pendingAmt } = partsAfterOldDebt(prev, { ...row, keepPending: otherPending(row.player) });
         const keepParts = row.transfer === 0 && Array.isArray(row.player.transferParts) && row.player.transferParts.length > 1;
         return {
           id: row.player.id,
@@ -8840,22 +8857,37 @@ function openPaymentForm(m, p, opts = {}) {
     }
     const job = (async () => {
       const debtEntries = [];
+      // v300: un partido viejo puede recibir varias partes (efectivo y transferencia): una sola entrada por jugador.
+      const byDebt = new Map();
       for (const item of debtAdds) {
-        const who = app.players.find((player) => player.id === item.id);
+        const list = byDebt.get(item.id) || [];
+        list.push(item);
+        byDebt.set(item.id, list);
+      }
+      for (const [debtId, items] of byDebt) {
+        const who = app.players.find((player) => player.id === debtId);
         if (!who) continue;
         const prev = paymentParts(who);
-        const cash = item.kind === 'cash' ? roundMoney(prev.cash + item.amount) : prev.cash;
-        const transfer = item.kind === 'transfer' ? roundMoney(prev.transfer + item.amount) : prev.transfer;
-        const credit = item.kind === 'credit' ? roundMoney(prev.credit + item.amount) : prev.credit;
+        let cash = prev.cash; let transfer = prev.transfer; let credit = prev.credit;
+        let cashTo = who.cashTo; let transferTo = who.transferTo; let creditTo = who.creditTo;
+        let settled = 0;
+        for (const item of items) {
+          settled = roundMoney(settled + item.amount);
+          if (item.kind === 'cash') { cash = roundMoney(cash + item.amount); cashTo = item.name; }
+          else if (item.kind === 'transfer') { transfer = roundMoney(transfer + item.amount); transferTo = item.name; }
+          else { credit = roundMoney(credit + item.amount); creditTo = item.name; }
+        }
+        const owedBefore = amountOwed(who, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+        const pending = otherPending(who) ? prev.pending : pendingAfterSettle({ prevPending: prev.pending, owed: owedBefore, settled });
         debtEntries.push({
           id: who.id,
           input: {
             paid: true, split: true, freePlay: false,
-            cash, transfer, pendingTransfer: prev.pending, fromCredit: credit,
-            cashTo: cash > 0 ? (item.kind === 'cash' ? item.name : who.cashTo) : null,
-            transferTo: transfer > 0 ? (item.kind === 'transfer' ? item.name : who.transferTo) : null,
-            pendingTo: prev.pending > 0 ? who.pendingTo : null,
-            creditTo: credit > 0 ? (item.kind === 'credit' ? item.name : who.creditTo) : null,
+            cash, transfer, pendingTransfer: pending, fromCredit: credit,
+            cashTo: cash > 0 ? cashTo : null,
+            transferTo: transfer > 0 ? transferTo : null,
+            pendingTo: pending > 0 ? who.pendingTo : null,
+            creditTo: credit > 0 ? creditTo : null,
           },
         });
       }

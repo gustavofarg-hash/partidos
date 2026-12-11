@@ -1888,3 +1888,8 @@ html.dark #self-list .self-pay.promo { color: var(--promo-ink); }
 /* v299c: el bloque arranca alineado con el nombre y las etiquetas (28px del círculo del número + 10px de separación),
    no debajo del círculo. La línea punteada de arriba sigue de lado a lado. */
 #slots .card-prev-debt .debt-stack { padding-left: 38px; }
+/* v300: cancha y aviso de misma hora en «Próximos partidos» */
+.signup-court { font-weight: 600; }
+.signup-lock { margin: 2px 0 0; font-size: 0.75rem; color: var(--muted, #667); text-align: left; }
+.signup-lock[hidden] { display: none; }
+.signup-row:has(.signup-lock:not([hidden])) .who .name, .signup-row:has(.signup-lock:not([hidden])) .who .sub { opacity: 0.6; }

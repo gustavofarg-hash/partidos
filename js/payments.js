@@ -102,6 +102,37 @@ export function settleOldestDebts({ cash = 0, transfer = 0, pending = 0, credit 
 }
 
 /**
+ * v300: lo que queda de «Transfiere después» en un partido viejo después de cobrarle algo.
+ * Lo cobrado (efectivo, transferencia, crédito) y lo nuevo que se promete bajan la deuda;
+ * el pendiente de antes no puede ser más que lo que todavía falta. owed es lo que faltaba cobrar
+ * antes de este pago (el pendiente no cuenta como cobrado). Cobrar todo lo limpia; cobrar 3.000 de
+ * 5.000 lo deja en 2.000.
+ */
+export function pendingAfterSettle({ prevPending = 0, owed = 0, settled = 0 } = {}) {
+  const prev = Math.max(0, roundARS(Number(prevPending) || 0));
+  const left = Math.max(0, roundARS((Number(owed) || 0) - (Number(settled) || 0)));
+  return Math.min(prev, left);
+}
+
+/**
+ * v300: las partes de un partido viejo después de «Cancelar primero las deudas más viejas».
+ * prev: paymentParts de antes. row: lo que le tocó ({ cash, transfer, pending, credit, owed }).
+ * Lo cobrado se suma; el «Transfiere después» de antes baja (entero: se limpia; parcial: queda lo que falta).
+ */
+export function partsAfterOldDebt(prev, row) {
+  const cash = roundARS((prev?.cash || 0) + (row?.cash || 0));
+  const transfer = roundARS((prev?.transfer || 0) + (row?.transfer || 0));
+  const credit = roundARS((prev?.credit || 0) + (row?.credit || 0));
+  // Si el pendiente de antes es de otro organizador, no se toca (sameCollector lo decide en la app).
+  const kept = row?.keepPending === true ? roundARS(prev?.pending || 0) : pendingAfterSettle({
+    prevPending: prev?.pending || 0,
+    owed: row?.owed || 0,
+    settled: roundARS((row?.cash || 0) + (row?.transfer || 0) + (row?.credit || 0) + (row?.pending || 0)),
+  });
+  return { cash, transfer, credit, pending: roundARS(kept + (row?.pending || 0)) };
+}
+
+/**
  * Lo que sobra de un pago dividido (efectivo y transferencia ya cobrados)
  * queda como saldo a favor de quien paga, con el organizador que lo recibió.
  */

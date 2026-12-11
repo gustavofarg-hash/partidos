@@ -3,6 +3,7 @@
 // La espera entra directo. Sacarse de un pendiente o de la espera no resta puntos.
 // v248: un confirmado que anula solo el día del partido resta 0,5 (selfDropPenalty).
 import { toEpoch, todayISO } from './dates.js';
+import { matchStart } from './match-time.js';
 import { personKey, rosterHolderIds } from './roster.js';
 import { organizerFirstName, pendingConfirmLabel } from './share.js';
 
@@ -115,6 +116,9 @@ export function signedUpWithFieldLabel(player) {
  * Qué muestra la fila. join = Anotarme, wait = Lista de espera,
  * cancel = Anular, locked = ya no se puede bajar solo.
  */
+/** v300: texto del Autoservicio cuando a esa hora ya está anotado en otro partido. */
+export const SELF_SAME_TIME_TEXT = 'A esa hora ya estás anotado';
+
 export function selfRowAction({ player, full, kickoff, now = Date.now(), organizerName = '' } = {}) {
   if (isSelfPending(player)) return { action: 'cancel', status: 'pending', note: pendingConfirmLabel(organizerName) };
   if (player?.waiting === true) return { action: 'cancel', status: 'wait', note: 'En lista de espera' };
@@ -451,7 +455,7 @@ export function selfSignupRows({ person, matches, players, now = Date.now(), org
       return String(match.date || '') >= iso && toEpoch(match.date, match.time || '00:00') > now - 2 * 3600e3;
     })
     .sort((a, b) => toEpoch(a.date, a.time) - toEpoch(b.date, b.time) || String(a.id).localeCompare(String(b.id)))
-    .map((match) => {
+    .map((match, _i, all) => {
       const player = playerOnMatch(person, match, players);
       const cap = Number(match.capacity) > 0 ? Number(match.capacity) : 14;
       const listed = (players || []).filter((item) => item?.matchId === match.id && occupiesSpot(item)).length;
@@ -459,6 +463,14 @@ export function selfSignupRows({ person, matches, players, now = Date.now(), org
       const taken = Number.isFinite(stored) ? Math.max(listed, Math.trunc(stored)) : listed;
       const kickoff = toEpoch(match.date, match.time);
       const action = selfRowAction({ player, full: taken >= cap, kickoff, now, organizerName: label });
+      // v300: no se anota a dos partidos a la misma fecha y hora: si en ese horario ya está
+      // anotado (titular o pendiente) en otro, este no ofrece anotarse. La espera no cuenta.
+      if (action.action === 'join' || action.action === 'wait') {
+        const at = matchStart(match);
+        const same = Number.isFinite(at) && all.some((other) => other.id !== match.id && matchStart(other) === at
+          && occupiesSpot(playerOnMatch(person, other, players)));
+        if (same) return { match, player, taken, cap, action: 'blocked', note: '', lock: SELF_SAME_TIME_TEXT };
+      }
       return { match, player, taken, cap, ...action };
     });
 }

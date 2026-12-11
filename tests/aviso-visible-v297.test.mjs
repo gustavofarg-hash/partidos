@@ -178,14 +178,14 @@ test('3: Aceptar con el jugador ya confirmado dice «Nombre ya estaba confirmado
   assert.equal(badJson.shown[0].note.body, 'No se pudo. Abrí Jugadores a confirmar.');
 });
 
-test('A: la app engancha el mensaje del worker; versión f7c-v299c sin cambios de reglas', () => {
+test('A: la app engancha el mensaje del worker; versión f7c-v300 sin cambios de reglas', () => {
   // v297: aviso del sistema y, además, el cartel adentro de la app con el mismo texto.
   const hook = appSource.slice(appSource.indexOf("navigator.serviceWorker.addEventListener('message'"), appSource.indexOf('function bindTabSwipe'));
   assert.match(hook, /const push = foregroundPushPayload\(event\.data\);/);
   assert.match(hook, /showForegroundPush\(event\.data\)\.catch/);
   assert.match(hook, /const text = foregroundPushText\(push\);\s*if \(text\) toast\(text, 4500\);/);
-  assert.match(swSource, /const VERSION = 'f7c-v299c';/);
-  assert.match(appSource, /const APP_VERSION = 'f7c-v299c';/);
+  assert.match(swSource, /const VERSION = 'f7c-v300';/);
+  assert.match(appSource, /const APP_VERSION = 'f7c-v300';/);
   assert.match(swSource, /msg\.type !== 'f7c-show-push'/);
 });
 
