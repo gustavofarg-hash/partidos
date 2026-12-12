@@ -77,7 +77,8 @@ try {
   check('Tildado, 10.000 (igual a la suma): abajo no hay aviso', (await over()) === '', await over());
   await setCash('12000');
   const t = await over();
-  check('Tildado, 12.000 (más que la suma de 10.000): abajo dice que $2.000 quedan como saldo a favor (v300d)', t.startsWith('Paga $2.000 de más: $2.000 quedan como saldo a favor con'), t);
+  const greenRow = (await page.locator('#pay-form .pay-split-preview li.pay-credit-row').allInnerTexts()).join('|').replace(/\s+/g, ' ');
+  check('Tildado, 12.000 (más que la suma de 10.000): abajo no hay aviso y arriba una fila verde «Saldo a favor con … $2.000» (v300e)', t === '' && /^Saldo a favor con \S+ \$2\.000$/.test(greenRow), t + ' / ' + greenRow);
   await shot('4-tildado-12000');
   await page.click('#pay-form button[type=submit]');
   await page.waitForSelector('#pay-over-ask');

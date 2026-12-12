@@ -30,7 +30,7 @@ import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReaso
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { anotoOrganizer, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300d';
+const APP_VERSION = 'f7c-v300e';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -439,6 +439,27 @@ function collectorIdentity(name) {
   const found = people.find((item) => sameOrganizerIdentity(item, raw));
   if (found) return { uid: found.uid, name: found.name };
   return { uid: '', name: raw };
+}
+
+/**
+ * v300e: con quién queda el saldo a favor de un sobrante. Siempre con el organizador que anotó al jugador
+ * («Se anotó con»; si falta, «Agregó»; Autoservicio sin organizador, el dueño del enlace; si ninguno lo dice, quien está
+ * logueado), sin importar quién cobró (Efectivo / Transferencia) ni quién carga el cobro.
+ */
+function creditRecipient(player, match = null) {
+  const owner = anotoOrganizer(player, match || knownMatches().find((item) => item.id === player?.matchId) || null);
+  if (owner.uid) {
+    const user = staffUsers(app.users).find((item) => String(item?.uid || '') === owner.uid);
+    if (user?.name) return { uid: owner.uid, name: String(user.name) };
+    if (owner.name) {
+      const byName = collectorIdentity(owner.name);
+      return { uid: owner.uid, name: byName.name || owner.name };
+    }
+    const me = actor();
+    return { uid: owner.uid, name: owner.uid === me.uid ? me.name : '' };
+  }
+  if (owner.name) return collectorIdentity(owner.name);
+  return collectorIdentity('');
 }
 
 function organizerUidByName(name) {
@@ -1295,7 +1316,7 @@ function overpayText(rows) {
   const pending = [];
   for (const row of rows || []) {
     for (const item of row.projected?.settlements || []) settlements.push(item);
-    for (const item of row.projected?.credits || []) credits.push(item);
+    for (const item of row.projected?.credits || []) credits.push({ ...item, name: creditRecipient(row.player, row.match).name || item.name });
     for (const item of row.pending || []) pending.push(item);
   }
   const extra = roundMoney(settlements.reduce((sum, item) => sum + item.amount, 0) + credits.reduce((sum, item) => sum + item.amount, 0));
@@ -5692,9 +5713,12 @@ async function resolveAwaiting(playerId, ids, accept) {
     awaiting: rest.length ? rest : null,
   }, app.who);
   for (const item of plan.applied.credits || []) {
-    const organizerUid = item.uid || actor().uid;
-    await app.store.adjustCredit({ personKey: personKey(player, app.players), organizerUid, organizerName: item.name, name: player.name, delta: item.amount }, app.who);
-    await app.store.recordCreditLoad({ match: null, player: { ...player, creditTo: item.name }, amount: item.amount, solo: true });
+    // v300e: el saldo a favor es con el organizador que anotó al jugador, no con quien confirma el cobro.
+    const owner = creditRecipient(player);
+    const organizerUid = owner.uid || item.uid || actor().uid;
+    const organizerName = owner.uid ? owner.name : item.name;
+    await app.store.adjustCredit({ personKey: personKey(player, app.players), organizerUid, organizerName, name: player.name, delta: item.amount }, app.who);
+    await app.store.recordCreditLoad({ match: null, player: { ...player, creditTo: organizerName }, amount: item.amount, solo: true });
   }
   for (const item of plan.applied.settlements || []) {
     const who = app.players.find((row) => row.id === item.id);
@@ -8409,18 +8433,17 @@ function openPaymentForm(m, p, opts = {}) {
     });
     return planned.map((item, i) => ({ ...item, player: group[i].player, match: group[i].match || m, pendingTransfer: shares[i].pending, fromCredit: shares[i].credit }));
   };
+  // v300e: el saldo a favor de un sobrante es siempre con el organizador que anotó al jugador (no con quien cobró).
+  const leftoverNotes = (plan) => {
+    const to = creditRecipient(p, m).name;
+    return splitLeftoverCredit({ playerName: shownName(p), cashLeft: plan.cashLeft, cashTo: to, transferLeft: plan.transferLeft, transferTo: to });
+  };
   const paintOverpay = () => {
     const box = $('#pay-over');
     if (!box) return;
     if (splitBox?.checked && guestsOf(m.id, p.id).length) {
       const plan = guestSplit();
-      const notes = plan ? splitLeftoverCredit({
-        playerName: shownName(p),
-        cashLeft: plan.cashLeft,
-        cashTo: form.cashTo.value,
-        transferLeft: plan.transferLeft,
-        transferTo: form.transferTo.value,
-      }) : [];
+      const notes = plan ? leftoverNotes(plan) : [];
       const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
       box.hidden = !(extra > 0);
       box.textContent = extra > 0
@@ -8428,16 +8451,11 @@ function openPaymentForm(m, p, opts = {}) {
         : '';
       return;
     }
-    // v300c/v300d: con «Cancelar primero las deudas más viejas» el reparto se ve arriba. Abajo solo el sobrante real
-    // (lo que pasa la suma de todas las deudas), que v300d guarda como saldo a favor.
+    // v300e: con «Cancelar primero las deudas más viejas» el sobrante que queda como saldo a favor se ve como una fila
+    // verde al final de la lista de arriba («Saldo a favor con …»); abajo no se repite.
     if (oldestBox?.checked && debtsOf().length >= 2) {
-      const plan = oldestPlan();
-      const notes = oldestLeftoverNotes(plan);
-      const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
-      box.hidden = !(extra > 0);
-      box.textContent = extra > 0
-        ? `Paga ${formatARS(extra)} de más: ${notes.map((item) => `${formatARS(item.amount)} quedan como saldo a favor con ${item.name}`).join(', ')}.`
-        : '';
+      box.hidden = true;
+      box.textContent = '';
       return;
     }
     const note = overpayText(paymentPlan() || []);
@@ -8489,13 +8507,7 @@ function openPaymentForm(m, p, opts = {}) {
   };
   // v300d: con «Cancelar primero las deudas más viejas», el efectivo y la transferencia que sobran después de
   // cubrir todas las deudas quedan como saldo a favor del jugador con quien los cobró (igual que el pago dividido).
-  const oldestLeftoverNotes = (plan) => (plan ? splitLeftoverCredit({
-    playerName: shownName(p),
-    cashLeft: plan.cashLeft,
-    cashTo: form.cashTo.value,
-    transferLeft: plan.transferLeft,
-    transferTo: form.transferTo.value,
-  }) : []);
+  const oldestLeftoverNotes = (plan) => (plan ? leftoverNotes(plan) : []);
   const paintOldest = () => {
     const debts = debtsOf();
     if (oldestLine) oldestLine.hidden = debts.length < 2;
@@ -8504,8 +8516,14 @@ function openPaymentForm(m, p, opts = {}) {
     if (!oldestBox?.checked || debts.length < 2) { preview.hidden = true; preview.innerHTML = ''; return; }
     const plan = oldestPlan();
     if (!plan) { preview.hidden = true; return; }
-    const lines = plan.rows.map((row) => `<li><span>${esc(row.label)}</span><b>${esc(formatARS(row.applied))}</b></li>`).join('');
-    const extra = plan.left > 0 ? `<p class="hint">Sobra ${esc(formatARS(plan.left))}: no entra en estas deudas.</p>` : '';
+    // v300e: el efectivo y la transferencia que sobran quedan como saldo a favor con el organizador que anotó al jugador:
+    // fila verde al final de la lista. «Sobra … no entra» queda solo para lo que no puede ser saldo (transfiere después, crédito).
+    const savedNotes = oldestLeftoverNotes(plan);
+    const saved = roundMoney(savedNotes.reduce((sum, item) => sum + item.amount, 0));
+    const creditRow = saved > 0 ? `<li class="pay-credit-row"><span>Saldo a favor con ${esc(savedNotes[0].name)}</span><b>${esc(formatARS(saved))}</b></li>` : '';
+    const lines = plan.rows.map((row) => `<li><span>${esc(row.label)}</span><b>${esc(formatARS(row.applied))}</b></li>`).join('') + creditRow;
+    const notSaved = roundMoney((plan.pendingLeft || 0) + (plan.creditLeft || 0));
+    const extra = notSaved > 0 ? `<p class="hint">Sobra ${esc(formatARS(notSaved))}: no entra en estas deudas.</p>` : '';
     const empty = plan.rows.length ? '' : '<p class="hint">Con ese monto no se cubre ninguna deuda.</p>';
     preview.hidden = false;
     preview.innerHTML = `<p class="hint">Primero los partidos más viejos.</p><ul class="pay-split-preview">${lines}</ul>${empty}${extra}`;
@@ -8546,13 +8564,7 @@ function openPaymentForm(m, p, opts = {}) {
       const money = bits.length ? bits.join(' · ') : 'sin pago';
       return `<li><span class="${suspendedClass(row.person).trim()}">${suspendedName(row.person, shownName(row.person))}</span><b>${esc(money)}</b></li>`;
     }).join('');
-    const notes = splitLeftoverCredit({
-      playerName: shownName(p),
-      cashLeft: plan.cashLeft,
-      cashTo: form.cashTo.value,
-      transferLeft: plan.transferLeft,
-      transferTo: form.transferTo.value,
-    });
+    const notes = leftoverNotes(plan);
     const extra = notes.map((item, i) => `<p class="hint"${i === 0 ? ' id="pay-leftover"' : ''}>${esc(item.text)}</p>`).join('');
     const pendingNote = plan.pendingLeft > 0 ? `<p class="hint">Sobra ${esc(formatARS(plan.pendingLeft))} de transfiere después: no queda como saldo porque todavía no se cobró.</p>` : '';
     const unusedCredit = plan.creditLeft > 0 ? `<p class="hint">Sobra ${esc(formatARS(plan.creditLeft))} de crédito: no se descuenta.</p>` : '';
@@ -8755,8 +8767,8 @@ function openPaymentForm(m, p, opts = {}) {
       const notes = oldestLeftoverNotes(plan);
       const grants = [];
       for (const item of notes) {
-        const found = collectorIdentity(item.name);
-        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que cobró lo que sobra.'; return; }
+        const found = creditRecipient(p, m);
+        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
         grants.push({
           personKey: personKey(p, app.players),
           organizerUid: found.uid,
@@ -8835,17 +8847,11 @@ function openPaymentForm(m, p, opts = {}) {
         }
       }
       if (!entries.length) { $('#pay-err').textContent = 'Con ese monto no le toca a nadie.'; return; }
-      const notes = splitLeftoverCredit({
-        playerName: shownName(p),
-        cashLeft: plan.cashLeft,
-        cashTo: form.cashTo.value,
-        transferLeft: plan.transferLeft,
-        transferTo: form.transferTo.value,
-      });
+      const notes = leftoverNotes(plan);
       const grants = [];
       for (const item of notes) {
-        const found = collectorIdentity(item.name);
-        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que cobró lo que sobra.'; return; }
+        const found = creditRecipient(p, m);
+        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
         grants.push({
           personKey: personKey(p, app.players),
           organizerUid: found.uid,
@@ -8954,8 +8960,8 @@ function openPaymentForm(m, p, opts = {}) {
       }
       for (const item of row.applied?.settlements || []) debtAdds.push(item);
       for (const item of row.applied?.credits || []) {
-        const found = item.uid ? { uid: item.uid, name: collectorIdentity(item.name).name || item.name } : collectorIdentity(item.name);
-        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que cobró lo que sobra.'; return; }
+        const found = creditRecipient(row.player, row.match);
+        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
         grants.push({ personKey: personKey(p, app.players), organizerUid: found.uid, organizerName: found.name, name: p.name, delta: item.amount });
       }
     }

@@ -87,7 +87,9 @@ try {
   // 2) pago > suma: aviso, confirmación, Cancelar
   await openPay();
   await set('cash', '12000');
-  check('Pago 12.000: abajo «Paga $2.000 de más: $2.000 quedan como saldo a favor con …»', (await over()) === `Paga $2.000 de más: $2.000 quedan como saldo a favor con ${s.me}.`, await over());
+  check('Pago 12.000: abajo no hay aviso «Paga … de más» ni arriba «Sobra … no entra» (v300e)', (await over()) === '' && !(await page.locator('#pay-form .pay-split-preview').innerText()).includes('Sobra'), await over());
+  const lastLi = (await page.locator('#pay-form .pay-split-preview li').last().innerText()).replace(/\s+/g, ' ');
+  check('Pago 12.000: última fila verde «Saldo a favor con … $2.000» debajo del último partido (v300e)', (await page.locator('#pay-form .pay-split-preview li.pay-credit-row').count()) === 1 && lastLi === `Saldo a favor con ${s.me} $2.000`, lastLi);
   await shot('2-aviso-12000');
   await submit();
   if (process.env.LOOSE && !(await page.locator('#pay-over-ask').count())) {
@@ -101,10 +103,10 @@ try {
   await page.waitForSelector('#pay-over-ask');
   const askText = (await page.locator('#pay-over-ask').innerText()).replace(/\s+/g, ' ');
   check('Guardar abre la confirmación del sobrante', askText.includes('Paga $2.000 de más. ¿Guardar y $2.000 quedan como saldo a favor con'), askText);
-  check('Se ocultan el texto repetido y los botones de abajo', !(await vis('#pay-over')) && !(await vis(dock)));
+  check('Se ocultan los botones de abajo y no aparece el texto repetido', !(await vis('#pay-over')) && !(await vis(dock)));
   await shot('3-confirmacion');
   await page.click('#pay-over-no'); await page.waitForTimeout(300);
-  check('Cancelar cierra la confirmación y vuelven texto y botones', (await page.locator('#pay-over-ask').count()) === 0 && (await vis('#pay-over')) && (await vis(dock)));
+  check('Cancelar cierra la confirmación y vuelven los botones (sin texto repetido abajo)', (await page.locator('#pay-over-ask').count()) === 0 && !(await vis('#pay-over')) && (await vis(dock)));
   d = await db();
   check('Cancelar no guarda nada', !(d.players[s.po].cash > 0) && !(d.players[s.pn].cash > 0) && Object.keys(d.credits || {}).length === 0);
   await shot('4-despues-de-cancelar');
@@ -140,7 +142,8 @@ try {
     await page.locator('#pay-form [name=transferTo]').dispatchEvent('change');
     await page.waitForTimeout(300);
     const t = await over();
-    check('Sobrante dividido: $1.000 en efectivo y $2.000 en transferencia, cada cobrador por separado', t === `Paga $3.000 de más: $1.000 quedan como saldo a favor con ${s.me}, $2.000 quedan como saldo a favor con ${s.other}.`, t);
+    const greenRow = (await page.locator('#pay-form .pay-split-preview li.pay-credit-row').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ')).join('|');
+    check('Sobrante dividido (cobra otro organizador): una sola fila verde con quien anotó al jugador, $3.000 (v300e)', greenRow === `Saldo a favor con ${s.me} $3.000` && t === '', greenRow + ' / ' + t);
     await shot('6-sobrante-dividido');
     await submit();
     await page.waitForSelector('#pay-over-ask');
@@ -149,7 +152,7 @@ try {
     await page.waitForTimeout(800);
     d = await db();
     const list = Object.values(d.credits || {}).map((c) => [c.organizerName, Number(c.balance ?? c.amount)]).sort();
-    check('Sobrante dividido: saldo a favor con cada cobrador', JSON.stringify(list) === JSON.stringify([[s.me, 1000], [s.other, 2000]].sort()), JSON.stringify(list));
+    check('Sobrante dividido: todo el saldo a favor queda con quien anotó al jugador, no con quien cobró (v300e)', JSON.stringify(list) === JSON.stringify([[s.me, 3000]]), JSON.stringify(list));
     check('Sobrante dividido: pagos de las deudas guardados', (d.players[s.po].cash || 0) + (d.players[s.po].transfer || 0) === 5000 && (d.players[s.pn].cash || 0) + (d.players[s.pn].transfer || 0) === 5000, JSON.stringify([d.players[s.po].cash, d.players[s.po].transfer, d.players[s.pn].cash, d.players[s.pn].transfer]));
   } else check('Hay otro organizador demo', false);
   check('Sin errores de JS', errors.length === 0, errors.join(' | '));

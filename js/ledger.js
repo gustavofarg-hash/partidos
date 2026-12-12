@@ -343,6 +343,22 @@ export function orphanSelfSignupOwner(player, match = null, tokens = null) {
   return creator ? { uid: creator, name: '', token: '' } : null;
 }
 
+/**
+ * v300e: el organizador a quien se le anotó el jugador: el destinatario final de su deuda y de su saldo a favor.
+ * «Se anotó con»; si falta (jugadores viejos), el que lo agregó; un Autoservicio sin organizador, el dueño del enlace.
+ * Devuelve { uid, name }; vacío si la fila no dice (quien llama usa el organizador logueado).
+ */
+export function anotoOrganizer(player, match = null, tokens = null) {
+  if (orphanSelfSignup(player)) {
+    const owner = orphanSelfSignupOwner(player, match, tokens);
+    return owner ? { uid: owner.uid || '', name: owner.name || '' } : { uid: '', name: '' };
+  }
+  const uid = String(player?.signedUpWith || '').trim();
+  const name = String(player?.signedUpWithName || '').trim();
+  if (uid || name) return { uid, name };
+  return { uid: String(player?.addedByUid || '').trim(), name: String(player?.addedBy || '').trim() };
+}
+
 /** Lo anotó este organizador: el uid con el que entró, o el nombre de Agregó. */
 export function addedByOrganizer(player, organizer) {
   const who = organizerOf(organizer);

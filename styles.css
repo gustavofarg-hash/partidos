@@ -1894,3 +1894,6 @@ html.dark #self-list .self-pay.promo { color: var(--promo-ink); }
 .signup-lock[hidden] { display: none; }
 .signup-row:has(.signup-lock:not([hidden])) .who .name, .signup-row:has(.signup-lock:not([hidden])) .who .sub { opacity: 0.6; }
 #pay-form > .sheet-actions[hidden] { display: none; } /* v300b: se oculta mientras se confirma el sobrante */
+/* v300e: fila «Saldo a favor con …» al final de la lista de deudas más viejas */
+.pay-split-preview .pay-credit-row { color: #0f7a3d; } /* verde fijo: el tema actual redefine --green en azul */
+html.dark .pay-split-preview .pay-credit-row { color: #4ade80; }
