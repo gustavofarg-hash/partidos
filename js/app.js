@@ -23,14 +23,14 @@ import { PRIVATE_WA_TEXT } from './privacy.js';
 import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
-import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, LEVEL_OWN_HINT, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
+import { ROSTER_DENIED_WRITE, ROSTER_NICK_DENIED, NICK_OWN_HINT, LEVEL_OWN_HINT, SUSPENDED_TEXT, activeSuspensions, blockingSuspensions, canonicalPhone, capitalizeWords, cleanShortName, displayName, foldText, fullNameBehind, givenName, nickOf, isRosterDenied, personKey, personKeys, sharePersonKey, playersSeenBy, rosterSeenBy, phoneIdentity, playerMatchesPerson, rosterByIdentity, rosterByPhone, rosterForOrganizer, rosterHeldBy, rosterIdForSuspension, searchRoster, suspensionHistoryOf, visibleRosterHits, visibleRosterPhone, withPendingRoster } from './roster.js';
 import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isDuplicateText, firstDuplicate, guestFormConflict, guestGroupError, guestListedName, guestMatchConflict, guestSuggestionTaken, guestSuggestionTakenLabel, GUEST_FORM_DUP, groupByInviter, inviteBlock, isAutoGuestName, isGuest, normName, placeGroup, resolveFriendNames, rootInviterId, sameDayPromoGuestRenames, sameGuestName, waitWarning } from './guests.js';
 import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { anotoOrganizer, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { anotoOrganizer, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300e';
+const APP_VERSION = 'f7c-v300f';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -717,10 +717,24 @@ async function runRetroactiveAutoCredit() {
   }
 }
 
+/**
+ * v300f: la clave de saldo de la persona con un organizador. La de la fila (personKey), salvo que el saldo con ese
+ * organizador esté guardado bajo otra clave de la misma persona (teléfono o ficha): entonces esa, para no partirlo.
+ */
+function creditKeyFor(player, uid) {
+  const own = personKey(player, app.players);
+  if (!player || !uid) return own;
+  if (creditBalance(app.credits, own, uid) > 0) return own;
+  for (const key of personKeys(player, app.players, app.roster)) {
+    if (creditBalance(app.credits, key, uid) > 0) return key;
+  }
+  return own;
+}
+
 function creditMoveFor(player, delta) {
   const me = actor();
   return {
-    personKey: personKey(player, app.players),
+    personKey: creditKeyFor(player, me.uid),
     organizerUid: me.uid,
     organizerName: me.name,
     name: player.name || '',
@@ -1269,13 +1283,15 @@ function bindConfirmTop() {
   });
 }
 function olderDebts(player, skipIds) {
-  const key = personKey(player, app.players);
+  // v300f: la misma persona por teléfono (p:) o por ficha de Jugadores (r:), sea cual sea la fila desde la que se abre.
+  const keys = personKeys(player, app.players, app.roster);
   const skip = new Set(skipIds || []);
   const rows = [];
   for (const other of app.players) {
-    if (!other || skip.has(other.id) || personKey(other, app.players) !== key) continue;
+    if (!other || skip.has(other.id)) continue;
     const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
     if (!(owed > 0)) continue;
+    if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);
     if (!match) continue;
     rows.push({
@@ -5717,7 +5733,7 @@ async function resolveAwaiting(playerId, ids, accept) {
     const owner = creditRecipient(player);
     const organizerUid = owner.uid || item.uid || actor().uid;
     const organizerName = owner.uid ? owner.name : item.name;
-    await app.store.adjustCredit({ personKey: personKey(player, app.players), organizerUid, organizerName, name: player.name, delta: item.amount }, app.who);
+    await app.store.adjustCredit({ personKey: creditKeyFor(player, organizerUid), organizerUid, organizerName, name: player.name, delta: item.amount }, app.who);
     await app.store.recordCreditLoad({ match: null, player: { ...player, creditTo: organizerName }, amount: item.amount, solo: true });
   }
   for (const item of plan.applied.settlements || []) {
@@ -8132,7 +8148,7 @@ function openPaymentForm(m, p, opts = {}) {
   const transferStart = known ? moneyText(parts.transfer) : '';
   const pendingStart = known ? moneyText(parts.pending) : '';
   const creditStart = known ? moneyText(parts.credit) : '';
-  const creditNow = creditBalance(app.credits, personKey(p, app.players), actor().uid);
+  const creditNow = creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid);
   const partsHint = Array.isArray(p.transferParts) && p.transferParts.length > 1
     ? `<p class="hint" id="pay-parts">Transferencia repartida: ${p.transferParts.map((part) => `${esc(part.to)} ${esc(formatARS(part.amount))}`).join(' · ')}. Si cambiás el monto, queda en un solo organizador.</p>`
     : '';
@@ -8470,13 +8486,15 @@ function openPaymentForm(m, p, opts = {}) {
   const oldestBox = $('#pay-oldest');
   const oldestLine = $('#pay-oldest-line');
   const debtsOf = () => {
-    const key = personKey(p, app.players);
+    // v300f: junta las deudas de la misma persona por teléfono (p:) y por ficha (r:), abras el pago desde la fila que abras.
+    const keys = personKeys(p, app.players, app.roster);
     const me = actor();
     const rows = [];
     for (const other of app.players) {
-      if (!key || personKey(other, app.players) !== key || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
+      if (!keys.length || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
       const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
       if (!(owed > 0)) continue;
+      if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
       const match = knownMatches().find((item) => item.id === other.matchId);
       if (!match || match.cancelled === true) continue;
       rows.push({
@@ -8728,7 +8746,7 @@ function openPaymentForm(m, p, opts = {}) {
     });
     const finishPay = (entries, people, okMsg) => {
       const delta = creditDelta(people, entries);
-      if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, personKey(p, app.players), actor().uid)) {
+      if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
         $('#pay-err').textContent = 'No alcanza el saldo a favor.';
         return;
       }
@@ -8770,7 +8788,7 @@ function openPaymentForm(m, p, opts = {}) {
         const found = creditRecipient(p, m);
         if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
         grants.push({
-          personKey: personKey(p, app.players),
+          personKey: creditKeyFor(p, found.uid),
           organizerUid: found.uid,
           organizerName: found.name,
           name: p.name,
@@ -8813,7 +8831,7 @@ function openPaymentForm(m, p, opts = {}) {
         if (!yes) return;
         const people = rows.map((row) => row.player);
         const delta = creditDelta(people, entries);
-        if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, personKey(p, app.players), actor().uid)) {
+        if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
           $('#pay-err').textContent = 'No alcanza el saldo a favor.';
           return;
         }
@@ -8853,7 +8871,7 @@ function openPaymentForm(m, p, opts = {}) {
         const found = creditRecipient(p, m);
         if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
         grants.push({
-          personKey: personKey(p, app.players),
+          personKey: creditKeyFor(p, found.uid),
           organizerUid: found.uid,
           organizerName: found.name,
           name: p.name,
@@ -8863,7 +8881,7 @@ function openPaymentForm(m, p, opts = {}) {
       const touched = entries.map((entry) => app.players.find((item) => item.id === entry.id)).filter(Boolean);
       const moves = mergeCreditMoves([creditMoveFor(p, creditDelta(touched, entries)), ...grants]);
       const mine = moves.find((move) => move.organizerUid === actor().uid);
-      if (mine && mine.delta < 0 && roundMoney(-mine.delta) > creditBalance(app.credits, personKey(p, app.players), actor().uid)) {
+      if (mine && mine.delta < 0 && roundMoney(-mine.delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
         $('#pay-err').textContent = 'No alcanza el saldo a favor.';
         return;
       }
@@ -8962,13 +8980,13 @@ function openPaymentForm(m, p, opts = {}) {
       for (const item of row.applied?.credits || []) {
         const found = creditRecipient(row.player, row.match);
         if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
-        grants.push({ personKey: personKey(p, app.players), organizerUid: found.uid, organizerName: found.name, name: p.name, delta: item.amount });
+        grants.push({ personKey: creditKeyFor(p, found.uid), organizerUid: found.uid, organizerName: found.name, name: p.name, delta: item.amount });
       }
     }
     if (!entries.length && !grants.length) { $('#pay-err').textContent = 'Poné un monto.'; return; }
     const people = planned.map((row) => row.player);
     const delta = creditDelta(people, entries);
-    if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, personKey(p, app.players), actor().uid)) {
+    if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
       $('#pay-err').textContent = 'No alcanza el saldo a favor.';
       return;
     }
@@ -9057,7 +9075,7 @@ function creditKeysOf(player, person) {
     const clean = String(key || '').trim();
     if (clean && !keys.includes(clean)) keys.push(clean);
   };
-  if (player) add(personKey(player, app.players));
+  if (player) for (const key of personKeys(player, app.players, app.roster)) add(key);
   if (person) {
     for (const row of app.players) {
       if (playerMatchesPerson(row, person)) add(personKey(row, app.players));
@@ -9189,7 +9207,7 @@ function previousDebtIndexFor(match) {
 
 function previousDebtCardHtml(player, index) {
   if (!player || !index) return '';
-  const debt = index.get(personKey(player, app.players));
+  const debt = previousDebtFor(index, player, app.players, app.roster);
   if (!debt || !(debt.total > 0)) return '';
   const rows = debt.rows.map((row) => `<li><a class="debt-jump" href="#/partido/${encodeURIComponent(row.matchId)}" data-debt-go="${esc(row.matchId)}">${esc(row.text)}</a></li>`).join('');
   return `<div class="card-prev-debt" data-prev-debt="${esc(player.id)}"><div class="debt-stack"><p class="debt-total">${esc(debt.text)}</p><ul class="ledger-list">${rows}</ul></div></div>`;
@@ -9216,6 +9234,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
       matches: knownMatches(),
       prices: livePrices(),
       key: debtKey || '',
+      keys: debtKey && player ? personKeys(player, app.players, app.roster) : null,
       organizer: me.uid ? me : null,
       ...rosterGate(),
     });
@@ -9335,10 +9354,10 @@ function creditDebtsFor(player, person) {
   const keys = new Set(creditKeysOf(player, person));
   const rows = [];
   for (const other of app.players) {
-    const key = personKey(other, app.players);
-    if (!key || !keys.has(key) || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
+    if (!owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
     const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
     if (!(owed > 0)) continue;
+    if (!sharePersonKey(personKeys(other, app.players, app.roster), [...keys])) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);
     if (!match || match.cancelled === true) continue;
     rows.push({

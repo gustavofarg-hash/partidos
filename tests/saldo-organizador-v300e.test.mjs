@@ -57,6 +57,6 @@ test("v300e: la versión anterior ya no queda en app.js", () => {
 });
 
 test('v300e: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v300e'/);
-  assert.match(app, /APP_VERSION = 'f7c-v300e'/);
+  assert.match(sw, /const VERSION = 'f7c-v300f'/);
+  assert.match(app, /APP_VERSION = 'f7c-v300f'/);
 });

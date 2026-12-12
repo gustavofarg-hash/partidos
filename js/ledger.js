@@ -5,7 +5,7 @@ import { formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './
 import { priceOfMatch, promoForPlayer } from './prices.js';
 import { dayMoneyReady } from './roster-load.js';
 import { UNSPECIFIED, sameOrganizerIdentity } from './organizers.js';
-import { foldText, isNamedGuest, personKey, phoneIdentity, playerMatchesPerson } from './roster.js';
+import { foldText, isNamedGuest, personKey, personKeys, phoneIdentity, playerMatchesPerson, sharePersonKey } from './roster.js';
 export function receiverLabel(player) {
   const name = String(player?.receivedBy || '').trim();
   return name || UNSPECIFIED;
@@ -444,12 +444,16 @@ export function matchDebtCounts(match, now = Date.now()) {
  * playedOnly: solo partidos ya jugados (para recordar el cobro).
  * beforeDate (v299, 'AAAA-MM-DD'): solo partidos de días anteriores a esa fecha.
  */
-export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', playedOnly = false, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
+export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', keys = null, playedOnly = false, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
   const wanted = String(key || '').trim();
+  const wantedKeys = Array.isArray(keys) && keys.length ? keys : null;
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   const rows = [];
   for (const player of players || []) {
-    const same = wanted ? personKey(player, players) === wanted : playerMatchesPerson(player, person);
+    // v300f: con `keys` (todas las claves de la persona: teléfono y ficha) cuenta toda fila que comparta alguna.
+    const same = (wanted || wantedKeys)
+      ? ((wanted && personKey(player, players) === wanted) || (wantedKeys && sharePersonKey(personKeys(player, players, roster), wantedKeys)))
+      : playerMatchesPerson(player, person);
     if (!same) continue;
     if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
     const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
@@ -481,7 +485,16 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
  */
 export function previousDebtIndex({ players, matches, prices, roster, organizer = null, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
   const byId = new Map((matches || []).map((match) => [match.id, match]));
-  const index = new Map();
+  // v300f: las filas de una misma persona (teléfono o ficha) se juntan en un solo grupo (unión de claves).
+  const parent = new Map();
+  const find = (key) => {
+    let root = key;
+    while (parent.get(root) !== root) root = parent.get(root);
+    let node = key;
+    while (parent.get(node) !== root) { const next = parent.get(node); parent.set(node, root); node = next; }
+    return root;
+  };
+  const owedRows = [];
   for (const player of players || []) {
     if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
     const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
@@ -489,19 +502,38 @@ export function previousDebtIndex({ players, matches, prices, roster, organizer 
     const match = byId.get(player.matchId);
     if (!match) continue;
     if (beforeDate && !(String(match.date || '') < beforeDate)) continue;
-    const key = personKey(player, players);
-    if (!key) continue;
+    const keys = personKeys(player, players, roster);
+    if (!keys.length) continue;
+    for (const key of keys) if (!parent.has(key)) parent.set(key, key);
+    for (const key of keys.slice(1)) parent.set(find(key), find(keys[0]));
     const when = [numericDate(match.date), shortHour(match.time)].filter(Boolean).join(' · ');
-    const row = { matchId: match.id, playerId: player.id || '', date: match.date || '', time: match.time || '', owed, text: `${when} · ${formatARS(owed)}` };
-    if (!index.has(key)) index.set(key, { total: 0, rows: [], text: '' });
-    index.get(key).rows.push(row);
+    owedRows.push({ first: keys[0], row: { matchId: match.id, playerId: player.id || '', date: match.date || '', time: match.time || '', owed, text: `${when} · ${formatARS(owed)}` } });
   }
-  for (const debt of index.values()) {
+  const groups = new Map();
+  for (const item of owedRows) {
+    const root = find(item.first);
+    if (!groups.has(root)) groups.set(root, { total: 0, rows: [], text: '' });
+    groups.get(root).rows.push(item.row);
+  }
+  for (const debt of groups.values()) {
     debt.rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.matchId).localeCompare(String(b.matchId)));
     debt.total = roundARS(debt.rows.reduce((sum, row) => sum + row.owed, 0));
     debt.text = debt.total > 0 ? `Debe en total: ${formatARS(debt.total)}` : '';
   }
+  // Mapa: cada clave de la persona -> su deuda (todas las claves del grupo apuntan a la misma).
+  const index = new Map();
+  for (const key of parent.keys()) index.set(key, groups.get(find(key)));
   return index;
+}
+
+/** v300f: la deuda anterior de una persona en ese mapa, por cualquiera de sus claves (teléfono o ficha). */
+export function previousDebtFor(index, player, players, roster) {
+  if (!index || !player) return null;
+  for (const key of personKeys(player, players, roster)) {
+    const debt = index.get(key);
+    if (debt) return debt;
+  }
+  return null;
 }
 
 /** true si hay un pago sin cobrador o un alta sin "Agregó", para mostrar el filtro. */

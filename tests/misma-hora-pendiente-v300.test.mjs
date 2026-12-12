@@ -157,6 +157,6 @@ test('la X de «Transfiere después» saca solo el pendiente: el efectivo cobrad
 });
 
 test('v300: versión y reglas', () => {
-  assert.match(sw, /f7c-v300e/);
-  assert.match(app, /APP_VERSION = 'f7c-v300e'/);
+  assert.match(sw, /f7c-v300f/);
+  assert.match(app, /APP_VERSION = 'f7c-v300f'/);
 });

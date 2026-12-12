@@ -37,6 +37,6 @@ test('v300d: el aviso de abajo y el guardado usan el sobrante como saldo a favor
 });
 
 test('v300d: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v300e'/);
-  assert.match(app, /APP_VERSION = 'f7c-v300e'/);
+  assert.match(sw, /const VERSION = 'f7c-v300f'/);
+  assert.match(app, /APP_VERSION = 'f7c-v300f'/);
 });

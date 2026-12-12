@@ -35,6 +35,6 @@ test('v300c: tildar o destildar la casilla actualiza el aviso de abajo', () => {
 });
 
 test('v300c: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v300e'/);
-  assert.match(app, /APP_VERSION = 'f7c-v300e'/);
+  assert.match(sw, /const VERSION = 'f7c-v300f'/);
+  assert.match(app, /APP_VERSION = 'f7c-v300f'/);
 });
