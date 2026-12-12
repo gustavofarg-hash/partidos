@@ -612,6 +612,39 @@ export function personKey(player, players, depth = 0) {
   return `n:${name}`;
 }
 
+/**
+ * v300f: todas las claves con las que se conoce a una misma persona: la del teléfono (p:), la de la ficha de
+ * Jugadores (r:) y, si la ficha tiene teléfono, también esa. Un Autoservicio viejo sin phoneKey (r:) y las filas con
+ * teléfono (p:) de la misma ficha comparten al menos una clave. La primera es siempre personKey de la fila.
+ */
+export function personKeys(player, players, roster = []) {
+  const keys = [];
+  const add = (key) => {
+    const clean = String(key || '').trim();
+    if (clean && !keys.includes(clean)) keys.push(clean);
+  };
+  add(personKey(player, players));
+  const phone = phoneIdentity(player);
+  const rosterId = String(player?.rosterId || '').trim();
+  if (phone) add(`p:${phone}`);
+  if (rosterId) add(`r:${rosterId}`);
+  const list = Array.isArray(roster) ? roster : [];
+  const ficha = (rosterId && list.find((item) => item?.id === rosterId))
+    || (phone ? list.find((item) => phoneIdentity(item) === phone) : null);
+  if (ficha?.id) {
+    add(`r:${ficha.id}`);
+    const fichaPhone = phoneIdentity(ficha);
+    if (fichaPhone) add(`p:${fichaPhone}`);
+  }
+  return keys;
+}
+
+/** v300f: dos filas son la misma persona si comparten alguna clave (teléfono o ficha). */
+export function sharePersonKey(keysA, keysB) {
+  const set = new Set(keysA || []);
+  return (keysB || []).some((key) => set.has(key));
+}
+
 /** Invitado que solo se conoce por el nombre (sin teléfono ni ficha). */
 export function isNamedGuest(player) {
   return !!String(player?.invitedBy || '').trim() && !phoneIdentity(player) && !String(player?.rosterId || '').trim();

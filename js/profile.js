@@ -10,6 +10,7 @@ import { alreadyInMatch } from './guests.js';
 import { isPendingHold, occupiesSpot, PENDING_HOLD_LABEL, signedUpAutoMark } from './self-signup.js';
 import { priceOfMatch } from './prices.js';
 import { courtLabel, venueLabel } from './venues.js';
+import { matchStart } from './match-time.js';
 
 export const POSITIONS = ['Arquero', 'Defensa', 'Mediocampo', 'Ataque'];
 export const MAX_NOTES = 20;
@@ -758,6 +759,41 @@ export function keptSignupIds(selected, rows) {
     keep.push(id);
   }
   return keep;
+}
+
+/** v300: texto cuando otro partido a la misma hora ya tiene a la persona (o está tildado). */
+export const SAME_TIME_TEXT = 'A esa hora ya está anotado';
+
+/**
+ * v300: una persona no se anota en dos partidos a la MISMA fecha y hora.
+ * rows: { id, match, state } de los partidos que ve quien mira; selected: ids tildados.
+ * Si en ese horario ya está anotada (titular o pendiente de confirmación) o ya hay uno tildado,
+ * los demás de ese horario quedan trabados. La espera no cuenta (como en overlapConflict).
+ * Devuelve { locked: Set de ids trabados, drop: Set de ids tildados que sobran }.
+ */
+export function sameTimeLocks(rows, selected) {
+  const picked = selected instanceof Set ? selected : new Set(selected || []);
+  const groups = new Map();
+  for (const row of rows || []) {
+    const at = matchStart(row?.match);
+    if (!Number.isFinite(at)) continue;
+    if (!groups.has(at)) groups.set(at, []);
+    groups.get(at).push(row);
+  }
+  const locked = new Set();
+  const drop = new Set();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const taken = group.some((row) => row.state?.existing && row.state.state !== 'espera');
+    const open = group.filter((row) => !row.state?.existing);
+    const first = taken ? null : open.find((row) => picked.has(row.id));
+    for (const row of open) {
+      if (first && row.id === first.id) continue;
+      if (taken || first) locked.add(row.id);
+      if (picked.has(row.id)) drop.add(row.id);
+    }
+  }
+  return { locked, drop };
 }
 
 export function noteWhen(note, matches) {
