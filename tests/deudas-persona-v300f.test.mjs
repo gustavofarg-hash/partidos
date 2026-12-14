@@ -122,6 +122,6 @@ test('v300f: app.js usa la identidad unificada en el modal, olderDebts, la tarje
 });
 
 test('v300f: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v300f'/);
-  assert.match(app, /APP_VERSION = 'f7c-v300f'/);
+  assert.match(sw, /const VERSION = 'f7c-v301'/);
+  assert.match(app, /APP_VERSION = 'f7c-v301'/);
 });

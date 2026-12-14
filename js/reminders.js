@@ -2,7 +2,7 @@
 // confirmar.html y las pruebas. No abre WhatsApp ni escribe en Firestore.
 import { attendanceWhen, clockTime, confirmScheduleText, confirmSlotLabel, labelDate, todayISO, toEpoch } from './dates.js';
 import { sameOrganizer } from './organizers.js';
-import { givenName, nickOf, ownRosterEntry, personKey, rosterBase, rosterHolderIds, rosterNameFor, visibleRosterPhone } from './roster.js';
+import { givenName, nickOf, ownRosterEntry, personKey, personKeys, sharePersonKey, rosterBase, rosterHolderIds, rosterNameFor, visibleRosterPhone } from './roster.js';
 import { playerAccess } from './access.js';
 import { waSendUrl } from './phone.js';
 import { PRODUCTION_ORIGIN, publicAppOrigin } from './trial.js';
@@ -138,10 +138,12 @@ const CONFIRM_ALSO_MAX = 12;
  * Partidos de la misma fecha que el que se confirma, en los que esta persona
  * está anotada. Otro día no entra. La espera tampoco.
  */
-export function upcomingConfirmSlots({ players, matches, player, now = new Date() } = {}) {
+export function upcomingConfirmSlots({ players, matches, player, roster = [], now = new Date() } = {}) {
   const today = todayISO(now);
   const key = personKey(player, players);
   if (!key) return [];
+  // v301: la misma persona por teléfono (p:) o por ficha (r:, Autoservicio sin teléfono) cuenta como una sola.
+  const mine = personKeys(player, players, roster);
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   const anchor = byId.get(player?.matchId);
   const day = String(anchor?.date || player?.matchDate || '');
@@ -151,7 +153,7 @@ export function upcomingConfirmSlots({ players, matches, player, now = new Date(
     const token = String(other?.confirmToken || '');
     if (token.length < 16 || !other?.id) continue;
     if (other.waiting === true || other.noPlay === true) continue;
-    if (personKey(other, players) !== key) continue;
+    if (other.id !== player?.id && !sharePersonKey(personKeys(other, players, roster), mine)) continue;
     const match = byId.get(other.matchId);
     if (!match || match.cancelled === true) continue;
     if (match.date !== day) continue;
@@ -403,7 +405,7 @@ export function reminderLinks({ match, players, venue, origin, choice, android, 
     // fila del otro partido (anotada por Autoservicio, sin huella) y quedaba un solo horario.
     const stored = (pool || []).find((row) => row?.id === p.id);
     const who = stored ? { ...stored, confirmToken: token, waiting: p.waiting } : p;
-    const slots = upcomingConfirmSlots({ players: pool, matches: calendar, player: who, now });
+    const slots = upcomingConfirmSlots({ players: pool, matches: calendar, player: who, roster, now });
     const text = reminderMessage({ player: p, match, confirmUrl, roster, now, slots });
     // v258: las otras filas del día donde juega: también quedan «Enviado».
     const alsoIds = slots.map((slot) => slot.playerId).filter((id) => id && id !== p.id);
