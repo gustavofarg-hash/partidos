@@ -436,6 +436,7 @@ html.dark .points-step input.up { color: #4ade80; }
   color: var(--warn-text);
   border-radius: 16px;
   padding: 10px 6px 10px 14px;
+  gap: 12px;
 }
 .pay-recorded li.pay-pending-row span {
   font-size: 1rem;
@@ -524,7 +525,6 @@ html.dark #self-list .self-check { color: #4ade80; }
 .self-note { font-size: 0.75rem; line-height: 1.1; color: var(--muted, #667); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .self-btn { min-height: 32px; padding: 0 10px; font-size: 0.8125rem; flex: none; white-space: nowrap; }
 .self-wa { font-size: 0.8125rem; font-weight: 700; white-space: nowrap; }
-#self-wait-notice { margin: 8px 0; font-size: 0.875rem; }
 .pay-btn {
   width: 46px; height: 46px; border: 0; border-radius: 12px; padding: 0;
   background: var(--promo-bg); color: var(--pay-ink);
@@ -626,7 +626,7 @@ dialog.sheet[open] > .tabbar {
 .pending-when { font-weight: 700; }
 .pending-place .self-bit { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
 .pending-place .self-bit span { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
-.pending-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.pending-actions { display: flex; flex: none; align-items: center; gap: 10px; }
 .pending-icon {
   width: 40px; height: 40px; padding: 0; border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--warn-text) 30%, var(--line));
@@ -1745,7 +1745,7 @@ html.dark .tag.hold {
   min-width: 0; max-width: 100%;
 }
 #signup-list .pending-actions { flex: none; align-self: center; }
-#slots .hold-line .pending-actions { flex: none; gap: 4px; }
+#slots .hold-line .pending-actions { flex: none; gap: 8px; }
 #slots .hold-line .pending-icon {
   width: 32px; height: 32px; min-width: 32px; min-height: 32px;
   font-size: 1rem; border-radius: 10px;
@@ -1804,7 +1804,7 @@ html.dark .merge-set { border-color: var(--line); }
 .confirm-row .checkline { flex: none; margin: 0; padding: 10px 6px 10px 2px; align-items: center; }
 .confirm-row .checkline input { margin: 0; width: 1.25rem; height: 1.25rem; accent-color: var(--green); }
 .confirm-row .confirm-text { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 0.875rem; line-height: 1.3; overflow-wrap: anywhere; }
-.confirm-row .slot-actions { display: flex; flex-direction: row; align-items: center; gap: 0; flex: none; }
+.confirm-row .slot-actions { display: flex; flex-direction: row; align-items: center; gap: 6px; flex: none; }
 .pay-mark {
   width: 44px; height: 44px; flex: 0 0 44px; border: 0; border-radius: 8px; padding: 0;
   background: transparent; font-size: 1.35rem; line-height: 1; display: grid; place-items: center;
@@ -1897,3 +1897,7 @@ html.dark #self-list .self-pay.promo { color: var(--promo-ink); }
 /* v300e: fila «Saldo a favor con …» al final de la lista de deudas más viejas */
 .pay-split-preview .pay-credit-row { color: #0f7a3d; } /* verde fijo: el tema actual redefine --green en azul */
 html.dark .pay-split-preview .pay-credit-row { color: #4ade80; }
+
+/* v301: aviso «se anotó en la lista de espera» en Jugadores a confirmar: ❎ verde para quitarlo (verde fijo: el tema redefine --green) */
+.pending-wait-row .pending-dismiss { border-color: #0f7a3d; background: rgba(15, 122, 61, .14); }
+html.dark .pending-wait-row .pending-dismiss { border-color: #4ade80; background: rgba(74, 222, 128, .16); }

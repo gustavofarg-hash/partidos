@@ -19,6 +19,11 @@ export function isSelfPending(player) {
   return player?.selfSignup === true && player?.tentative === true && player?.waiting !== true;
 }
 
+/** v301: se anotó por Autoservicio en la lista de espera (no hay nada que aprobar: solo se avisa). */
+export function isSelfWaiting(player) {
+  return player?.selfSignup === true && player?.waiting === true;
+}
+
 /** Lugar pendiente de confirmación: Autoservicio o reserva del organizador. */
 export function isPendingHold(player) {
   return !!player && player.tentative === true && player.waiting !== true && player.noPlay !== true;
@@ -506,10 +511,11 @@ export function isForeignPendingSignup(player, uid) {
  * Pendientes de este organizador, el más nuevo primero. Sin dueño, lo ve cualquiera.
  * v260: las del link de otro organizador no las ve nadie más, tampoco el admin.
  */
-export function pendingSelfSignups({ players, matches, uid, admin = false } = {}) {
+export function pendingSelfSignups({ players, matches, uid, admin = false, waiting = false } = {}) {
   const byId = new Map((matches || []).filter((match) => match?.id).map((match) => [match.id, match]));
   return (players || [])
-    .filter((player) => isSelfPending(player))
+    // v301: waiting = las anotaciones del Autoservicio en lista de espera (solo aviso, sin aprobar), mismo destinatario.
+    .filter((player) => (waiting ? isSelfWaiting(player) : isSelfPending(player)))
     .map((player) => ({ player, match: byId.get(player.matchId) || null }))
     .filter(({ player, match }) => {
       if (!match || match.cancelled === true) return false;
