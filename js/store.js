@@ -115,7 +115,7 @@ import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess
 import { overlapConflict, overlapError } from './overlap.js';
 import { duePatches, selfPayShowFrom, selfPayShowRecord } from './self-pay.js';
 import { playerTokenRecord } from './player-notify.js';
-import { fichaPhonePatch, ownRosterEntry, rosterBase, rosterLevelPlan, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
+import { fichaPhonePatch, ownRosterEntry, personKeys, sharePersonKey, rosterBase, rosterLevelPlan, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
 import { mergeRosterPlan, overlapMatches } from './merge-roster.js';
 import { ROSTER_DENIED_READ, SUSPENDED_TEXT, blockingSuspensions, capitalizeWords, cleanShortName, cleanSuspensionHistory, cleanSuspensionNote, isRosterDenied, legacyNoteOwnerUid, liftedSuspensionEvent, personKey, phoneIdentity, rosterHeldBy, rosterHolderIds, rosterIdForSuspension, rosterNoteDocId, rosterPhoneAction, suspensionDocId, withHolder } from './roster.js';
 import { PRIVATE_WA_TEXT, attachPhone, canonicalWa, contactForRoster, phoneKey } from './privacy.js';
@@ -949,7 +949,7 @@ class LocalStore {
         roster,
         senderUid: prev.sentByUid || '',
       });
-      const slots = upcomingConfirmSlots({ players, matches, player, now });
+      const slots = upcomingConfirmSlots({ players, matches, player, roster, now });
       if (slots.length >= 2 && slots.some((slot) => slot.token === player.confirmToken)) next.also = slots;
       db.confirmations[player.confirmToken] = next;
     }
@@ -2500,6 +2500,11 @@ class LocalStore {
     localStorage.setItem(this.key, JSON.stringify(db));
     this._emit();
   }
+}
+
+/** v301: el aviso al organizador (signupPings) es de mejor esfuerzo, pero un fallo queda en la consola. */
+function warnPingFailed(kind, error) {
+  console.warn(`No se pudo guardar el aviso (signupPings, ${kind}):`, error?.code || error?.message || error);
 }
 
 function assertRosterDeletable(store, person, players, matches, credits, prices) {
@@ -4718,7 +4723,7 @@ export class FirebaseStore {
     const card = (this.state.confirmations || []).find((row) => row?.id === token);
     if (card?.sentByUid === uid) return;
     const match = (this.state.matches || []).find((row) => row.id === player.matchId) || null;
-    const slots = upcomingConfirmSlots({ players: this.state.players || [], matches: this.state.matches || [], player });
+    const slots = upcomingConfirmSlots({ players: this.state.players || [], matches: this.state.matches || [], player, roster: this.state.roster || [] });
     await this._putConfirmation(token, playerId, player, match, slots, uid);
   }
   async _syncConfirmGroup(focusId, player, matchHint, { skipId = '' } = {}) {
@@ -4741,8 +4746,9 @@ export class FirebaseStore {
       const pool = players.some((row) => row.id === current.id) ? players : [...players, current];
       const key = personKey(current, pool);
       if (!key) return;
-      const slots = upcomingConfirmSlots({ players: pool, matches, player: current });
-      const related = players.filter((row) => row.confirmToken && personKey(row, pool) === key);
+      const slots = upcomingConfirmSlots({ players: pool, matches, player: current, roster: this.state.roster || [] });
+      const mineKeys = personKeys(current, pool, this.state.roster || []);
+      const related = players.filter((row) => row.confirmToken && (personKey(row, pool) === key || sharePersonKey(personKeys(row, pool, this.state.roster || []), mineKeys)));
       // v257: solo las filas cuyo partido está cargado (y la propia). Un partido viejo
       // que no está cargado no se toca: su tarjeta saldría sin hora y las reglas la niegan.
       for (const row of confirmSyncRows(related, matches, current.id)) {
@@ -5307,7 +5313,8 @@ export class FirebaseStore {
       guest: !mine,
       shareToken: org?.token || '',
     })]);
-    await this._writeSignupPing(waiting ? 'espera' : 'alta', player, match, org);
+    try { await this._writeSignupPing(waiting ? 'espera' : 'alta', player, match, org); }
+    catch (error) { warnPingFailed(waiting ? 'espera' : 'alta', error); }
     return playerId;
   }
   async _writeSignupPing(kind, player, match, organizer) {
@@ -5471,7 +5478,7 @@ export class FirebaseStore {
       })]);
     } catch { /* sin la regla nueva la anotación igual queda */ }
     try { await this._writeSignupPing(onWait ? 'espera' : 'alta', { id, ...player }, match, org); }
-    catch { /* sin funciones el aviso no sale, y la anotación queda */ }
+    catch (error) { warnPingFailed(onWait ? 'espera' : 'alta', error); } // v301: la anotación queda, pero el error ya no se pierde
     return id;
   }
   async _guestSelfCancel(playerId, now = Date.now()) {

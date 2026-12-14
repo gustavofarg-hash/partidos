@@ -117,7 +117,7 @@ test('suspendido: rojo y «(suspendido)» en toda la app, lo haya suspendido qui
   // Equipos, la lista a confirmar, la espera, el aviso de cancelación, invitados y la compensación.
   assert.match(app, /class="team-name\$\{suspendedClass\(player\)\}"/);
   assert.match(app, /<p class="pending-name\$\{suspendedClass\(player\)\}">\$\{suspendedName\(player, shownName\(player\)\)\}<\/p>/);
-  assert.match(app, /\$\{playerNameHtml\(player, shownName\(player\)\)\} se anotó en la lista de espera/);
+  assert.match(app, /\$\{suspendedName\(player, shownName\(player\)\)\} se anotó en la lista de espera/); // v301: ahora en «Jugadores a confirmar»
   assert.match(app, /<h3>Invitados de \$\{playerNameHtml\(host, host\.name\)\}<\/h3>/);
   // Estadísticas: Jugador usa la ficha con la marca.
   assert.match(app, /id="stats-player">\$\{fichaName\(person, person\.name\)\}/);

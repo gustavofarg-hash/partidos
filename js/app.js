@@ -47,7 +47,7 @@ import { compensationFingerprint, dayCompensation, reconcileTransfers, splitMode
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
 import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
+import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -61,7 +61,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v300f';
+const APP_VERSION = 'f7c-v301';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1959,6 +1959,13 @@ function renderHome(focusPending = false) {
       const player = app.players.find((item) => item.id === reject.dataset.reject);
       return rejectPendingSpot(player);
     }
+    const dismiss = event.target.closest('[data-dismiss-wait]');
+    if (dismiss) {
+      const player = app.players.find((item) => item.id === dismiss.dataset.dismissWait);
+      if (player) dismissWait(player);
+      dismiss.closest('li')?.remove();
+      if (!pending.querySelector('li')) document.getElementById('jugadores-a-confirmar')?.remove();
+    }
   };
   if (focusPending) requestAnimationFrame(() => {
     const box = document.getElementById('jugadores-a-confirmar');
@@ -2736,7 +2743,6 @@ function renderMatch(id) {
     ${readOnly || m.cancelled ? '' : '<button type="button" class="btn block remind-open" id="btn-remind">Enviar recordatorios</button>'}
     <h2 class="section">Jugadores</h2>
     <ul class="slots" id="slots">${slots.join('')}</ul>
-    ${selfWaitNotices(m)}
     ${waitingSection(m, everyone.length >= cap, readOnly)}
     ${noPlaySection(m, readOnly)}
     ${usualSection(m)}
@@ -2846,7 +2852,7 @@ function placeLine(m) {
   return court ? `${placeOf(m)} (${court})` : placeOf(m);
 }
 function waMessage(m, p) {
-  const slots = upcomingConfirmSlots({ players: app.players, matches: app.matches, player: p });
+  const slots = upcomingConfirmSlots({ players: app.players, matches: app.matches, player: p, roster: app.roster });
   return attendanceMessage({
     player: p,
     roster: app.roster,
@@ -6565,9 +6571,43 @@ function myPendingSignups() {
   return pendingSelfSignups({ players: app.players, matches: knownMatches(), uid: actor().uid, admin: app.role === 'admin' });
 }
 
+/** v301: avisos de «se anotó en la lista de espera» que este organizador ya descartó (por fila, en este dispositivo). */
+const waitDismissKey = (uid) => `f7c-wait-dismissed:${uid || ''}`;
+const waitDismissId = (player) => `${player.id}:${player.createdAt || 0}`;
+function dismissedWaits() {
+  try { return new Set(JSON.parse(localStorage.getItem(waitDismissKey(actor().uid)) || '[]')); }
+  catch { return new Set(); }
+}
+function dismissWait(player) {
+  const set = dismissedWaits();
+  set.add(waitDismissId(player));
+  try { localStorage.setItem(waitDismissKey(actor().uid), JSON.stringify([...set].slice(-300))); }
+  catch { /* modo privado: el aviso vuelve la próxima vez */ }
+}
+function myWaitingNotices() {
+  const gone = dismissedWaits();
+  return pendingSelfSignups({ players: app.players, matches: knownMatches(), uid: actor().uid, admin: app.role === 'admin', waiting: true })
+    .filter(({ player, match }) => !matchAlreadyPlayed(match) && !gone.has(waitDismissId(player)));
+}
+function pendingWaitRowHtml({ player, match }) {
+  const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
+  return `<li class="pending-row pending-wait-row" data-player="${esc(player.id)}">
+      <div class="pending-main">
+        <p class="pending-name${suspendedClass(player)}">${suspendedName(player, shownName(player))} se anotó en la lista de espera</p>
+        <p class="pending-when">${esc(when)}</p>
+        <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
+      </div>
+      <div class="pending-actions">
+        <button type="button" class="pending-icon pending-dismiss" data-dismiss-wait="${esc(player.id)}" aria-label="Quitar este aviso" title="Quitar este aviso">❎</button>
+      </div>
+    </li>`;
+}
+
 function pendingSignupBlock() {
   const rows = myPendingSignups();
-  if (!rows.length) return '';
+  const waits = myWaitingNotices();
+  if (!rows.length && !waits.length) return '';
+  const waitItems = waits.map(pendingWaitRowHtml).join('');
   const items = rows.map(({ player, match }) => {
     const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
     return `<li class="pending-row" data-player="${esc(player.id)}">
@@ -6584,7 +6624,7 @@ function pendingSignupBlock() {
   }).join('');
   return `<section id="jugadores-a-confirmar" class="pending-card" tabindex="-1">
     <h2 class="section">Jugadores a confirmar</h2>
-    <ul id="pending-signups">${items}</ul>
+    <ul id="pending-signups">${items}${waitItems}</ul>
   </section>`;
 }
 
@@ -6594,12 +6634,6 @@ function armOrganizerPush() {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   pushArmStarted = true;
   registerOrganizerPush(app.store).catch(() => { pushArmStarted = false; });
-}
-
-function selfWaitNotices(match) {
-  const rows = app.players.filter((player) => player.matchId === match.id && player.waiting === true && player.selfSignup === true);
-  if (!rows.length) return '';
-  return `<div id="self-wait-notice">${rows.map((player) => `<p>${playerNameHtml(player, shownName(player))} se anotó en la lista de espera.</p>`).join('')}</div>`;
 }
 
 function signupDraft(person) {
