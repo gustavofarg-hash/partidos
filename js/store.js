@@ -3153,7 +3153,128 @@ export class FirebaseStore {
     console.error(e);
     if (this._onError) this._onError(e);
   }
+  _listenSuspensionHistory() {
+    if (!this.fs) return;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const watch = (name, ref, opts, onNext, onErr) => {
+      const un = onSnapshot(ref, (snap) => { this._lazySeen ||= new Set(); this._lazySeen.add(name); onNext(snap); }, (e) => this._onListenError(e, onErr));
+      this._swap(name, un);
+    };
+    watch('suspension-history', collection(this.db, 'suspensionHistory'), null, (snap) => {
+    this.state.suspensionHistory = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    this._emit();
+  }, () => {
+    this.state.suspensionHistory = [];
+    this._emit();
+  });
+  }
+  _listenBehavior() {
+    if (!this.fs) return;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const watch = (name, ref, opts, onNext, onErr) => {
+      const un = onSnapshot(ref, (snap) => { this._lazySeen ||= new Set(); this._lazySeen.add(name); onNext(snap); }, (e) => this._onListenError(e, onErr));
+      this._swap(name, un);
+    };
+    watch('behavior', collection(this.db, 'behavior'), null, (snap) => {
+    this.state.behavior = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    this._emit();
+  }, () => {
+    this.state.behavior = [];
+    this._emit();
+  });
+  }
+  _listenRosterNotes() {
+    if (!this.fs || !(this.actor && this.actor.uid)) return;
+    const uid = this.actor.uid;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const watch = (name, ref, opts, onNext, onErr) => {
+      const un = onSnapshot(ref, (snap) => { this._lazySeen ||= new Set(); this._lazySeen.add(name); onNext(snap); }, (e) => this._onListenError(e, onErr));
+      this._swap(name, un);
+    };
+    watch('roster-notes', query(collection(this.db, 'rosterNotes'), where('ownerUid', '==', uid)), null, (snap) => {
+      const map = {};
+      const playerNotes = {};
+      snap.docs.forEach((item) => {
+        const data = item.data() || {};
+        if (!data.rosterId) return;
+        map[data.rosterId] = data.notes || [];
+        const text = cleanPlayerNote(data.playerNote);
+        if (text) playerNotes[data.rosterId] = text;
+      });
+      this.state.rosterNotes = map;
+      this.state.rosterPlayerNotes = playerNotes;
+      this._emit();
+      this._rehomeOwnAfterMerge();
+    }, () => {
+      this.state.rosterNotes = {};
+      this.state.rosterPlayerNotes = {};
+      this._emit();
+    });
+  }
+  _listenExpenses() {
+    if (!this.fs || !(this.actor && this.actor.uid)) return;
+    const uid = this.actor.uid;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const watch = (name, ref, opts, onNext, onErr) => {
+      const un = onSnapshot(ref, (snap) => { this._lazySeen ||= new Set(); this._lazySeen.add(name); onNext(snap); }, (e) => this._onListenError(e, onErr));
+      this._swap(name, un);
+    };
+    watch('expenses', query(collection(this.db, 'expenses'), where('uid', '==', uid)), null, (snap) => {
+      this.state.expenses = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      this.state.expensesError = null;
+      this._emit();
+    }, (e) => {
+      this.state.expenses = [];
+      this.state.expensesError = e?.code === 'permission-denied'
+        ? 'No se pueden leer los gastos. Hay que publicar las reglas de Firestore para expenses.'
+        : ('No se pudieron leer los gastos: ' + (e?.message || e?.code || e));
+      this._emit();
+    });
+  }
+  /**
+   * v304: datos que no se ven en Próximos. Se piden al entrar a su pantalla (o antes de usarlos)
+   * y quedan escuchando igual que antes. Si nadie los pide, arrancan solos poco después del
+   * primer dibujo, así el mantenimiento en segundo plano (notas, reacomodo tras unir fichas) sigue igual.
+   */
+  ensureData(kind) {
+    this._lazyWanted ||= new Set();
+    this._lazyWanted.add(kind);
+    if (!this.fs || !this._listening) return;
+    const named = this._named || {};
+    if (kind === 'log' && !named.log) this._listenLog();
+    if (kind === 'compensations' && !named.compensations) this._listenCompensations();
+    if (kind === 'expenses' && !named.expenses) this._listenExpenses();
+    if (kind === 'profile') {
+      if (!named['suspension-history']) this._listenSuspensionHistory();
+      if (!named.behavior) this._listenBehavior();
+      if (!named['roster-notes']) this._listenRosterNotes();
+    }
+  }
+  /** Espera la primera respuesta de esos datos (para unir fichas, que mueve comportamiento, suspensiones y notas). */
+  async ensureDataReady(kinds, timeoutMs = 8000) {
+    for (const kind of kinds) this.ensureData(kind);
+    if (!this.fs) return true;
+    const names = { profile: ['suspension-history', 'behavior', 'roster-notes'], expenses: ['expenses'], log: ['log'], compensations: ['compensations'] };
+    const need = kinds.flatMap((k) => names[k] || []).filter((n) => n !== 'roster-notes' || (this.actor && this.actor.uid));
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      if (need.every((n) => this._lazySeen && this._lazySeen.has(n))) return true;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return false;
+  }
+  _armLazyFallback() {
+    if (this._lazyTimer) clearTimeout(this._lazyTimer);
+    this._lazyTimer = setTimeout(() => {
+      this._lazyTimer = 0;
+      for (const kind of ['compensations', 'log', 'profile', 'expenses']) this.ensureData(kind);
+    }, 2500);
+  }
+
   _stop() {
+    this._listening = false;
+    if (this._lazyTimer) { clearTimeout(this._lazyTimer); this._lazyTimer = 0; }
+    this._lazySeen = new Set();
     if (this._deferTimer) {
       clearTimeout(this._deferTimer);
       this._deferTimer = 0;
@@ -3324,11 +3445,19 @@ export class FirebaseStore {
       const stamp = key + '|' + JSON.stringify(mirror);
       seen[id] = { key, person: mirror };
       if (stored.map[id] === stamp) continue;
+      // v304: se anota antes de mandarla (la confirmación espera al servidor; si la app se cierra antes o la
+      // escritura queda pendiente, antes se reescribía en cada apertura).
+      stored.map[id] = stamp;
+      stored.save();
       try {
         await setDoc(doc(this.db, 'rosterLinks', id, 'k', key), mirror);
-        stored.map[id] = stamp;
-        dirty = true;
-      } catch (error) { console.error(error?.code || 'sin-codigo', error); delete seen[id]; }
+      } catch (error) {
+        console.error(error?.code || 'sin-codigo', error);
+        if (error?.code !== 'permission-denied') {
+          delete seen[id];
+          if (stored.map[id] === stamp) { delete stored.map[id]; stored.save(); }
+        }
+      }
     }
     if (dirty) stored.save();
   }
@@ -3921,6 +4050,7 @@ export class FirebaseStore {
       limit(LOG_LIMIT),
     );
     const un = onSnapshot(q, (snap) => {
+      this._lazySeen ||= new Set(); this._lazySeen.add('log');
       const rows = snap.docs.map((item) => ({ id: item.id, ...item.data() }));
       this.state.log = rows.filter((row) => canSeeLog(row, uid, this.state.matches));
       this.state.logError = '';
@@ -4321,6 +4451,7 @@ export class FirebaseStore {
       ? query(collection(this.db, 'compensations'), where('date', '>=', cutoff), orderBy('date', 'desc'), limit(COMP_LISTEN))
       : query(collection(this.db, 'compensations'), orderBy('date', 'desc'), limit(COMP_LISTEN));
     const un = onSnapshot(ref, (snap) => {
+      this._lazySeen ||= new Set(); this._lazySeen.add('compensations');
       this._compNarrow = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       this._publishCompensations();
     }, () => {
@@ -4416,6 +4547,8 @@ export class FirebaseStore {
   }
   _listen() {
     this._stop();
+    this._listening = true;
+    this._lazyWanted ||= new Set();
     this._buckets = { matches: {}, players: {}, confirmations: {} };
     this._contactBuckets = { playerOwner: [], playerShared: [], rosterOwner: [], rosterShared: [], rosterReaders: [] };
     // Próximos: date >= hoy, todos. Historial: date < hoy con límite 30, o el
@@ -4441,8 +4574,10 @@ export class FirebaseStore {
     this._listenDated('confirmations', 'date');
     const deferListen = () => {
       this._listenHistory();
-      this._listenLog();
-      this._listenCompensations();
+      // v304: Registro y compensaciones se escuchan al entrar a su pantalla (ensureData) o poco después del arranque.
+      if (this._lazyWanted.has('log')) this._listenLog();
+      if (this._lazyWanted.has('compensations')) this._listenCompensations();
+      this._armLazyFallback();
       this._listenUsage();
     };
     if (typeof setTimeout === 'function') this._deferTimer = setTimeout(deferListen, 0);
@@ -4455,20 +4590,8 @@ export class FirebaseStore {
       this.state.suspensions = [];
       this._emit();
     });
-    watch('suspension-history', collection(this.db, 'suspensionHistory'), null, (snap) => {
-      this.state.suspensionHistory = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      this._emit();
-    }, () => {
-      this.state.suspensionHistory = [];
-      this._emit();
-    });
-    watch('behavior', collection(this.db, 'behavior'), null, (snap) => {
-      this.state.behavior = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      this._emit();
-    }, () => {
-      this.state.behavior = [];
-      this._emit();
-    });
+    // v304: historial de suspensiones y comportamiento: solo la ficha los muestra.
+    if (this._lazyWanted.has('profile')) { this._listenSuspensionHistory(); this._listenBehavior(); }
     // v303: los Guardar (payBatches) ya no se escuchan enteros al abrir: solo se usan al anular o
     // recibir un «Transfiere después», y ahí se leen los de ese jugador (loadPayBatchesFor).
     this.state.payBatches = [];
@@ -4513,41 +4636,12 @@ export class FirebaseStore {
     }, () => {
       this.state.rosterLocks = {};
     });
-    if (uid) {
-      watch('roster-notes', query(collection(this.db, 'rosterNotes'), where('ownerUid', '==', uid)), null, (snap) => {
-        const map = {};
-        const playerNotes = {};
-        snap.docs.forEach((item) => {
-          const data = item.data() || {};
-          if (!data.rosterId) return;
-          map[data.rosterId] = data.notes || [];
-          const text = cleanPlayerNote(data.playerNote);
-          if (text) playerNotes[data.rosterId] = text;
-        });
-        this.state.rosterNotes = map;
-        this.state.rosterPlayerNotes = playerNotes;
-        this._emit();
-        this._rehomeOwnAfterMerge();
-      }, () => {
-        this.state.rosterNotes = {};
-        this.state.rosterPlayerNotes = {};
-        this._emit();
-      });
-    }
+    // v304: las notas siguen escuchándose desde el arranque (112 docs; las usa el reacomodo tras unir fichas).
+    if (uid) this._listenRosterNotes();
 
-    if (uid) {
-      watch('expenses', query(collection(this.db, 'expenses'), where('uid', '==', uid)), null, (snap) => {
-        this.state.expenses = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        this.state.expensesError = null;
-        this._emit();
-      }, (e) => {
-        this.state.expenses = [];
-        this.state.expensesError = e?.code === 'permission-denied'
-          ? 'No se pueden leer los gastos. Hay que publicar las reglas de Firestore para expenses.'
-          : ('No se pudieron leer los gastos: ' + (e?.message || e?.code || e));
-        this._emit();
-      });
-    }
+    // v304: gastos: solo Estadísticas los muestra; se escuchan al entrar ahí (ensureData).
+    if (uid && this._lazyWanted.has('expenses')) this._listenExpenses();
+
     watch('organizers', collection(this.db, 'organizers'), null, (snap) => {
       this.state.organizers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       this.state.organizersError = null;
@@ -4931,6 +5025,8 @@ export class FirebaseStore {
     const next = range?.from && range?.to ? { from: range.from, to: range.to } : weekRange();
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
+    this._lazyWanted ||= new Set();
+    this._lazyWanted.add('log');
     if (this.fs) this._listenLog();
   }
   async _appendLogs(entries) {
@@ -6718,16 +6814,26 @@ export class FirebaseStore {
       const flagId = suspendFlagId(row.rosterId, uid);
       if (!flagId || this._flagsSynced.has(flagId)) continue;
       this._flagsSynced.add(flagId);
+      // v304: se anota ANTES de mandarla. Firestore confirma recién cuando el servidor responde; si la app se
+      // cierra antes (o la escritura queda pendiente/rechazada), antes se volvía a escribir en cada apertura.
+      wrote += 1;
+      try {
+        globalThis.localStorage?.setItem(key, JSON.stringify([...this._flagsSynced]));
+      } catch { /* sin guardar */ }
       try {
         await setDoc(doc(this.db, 'suspendFlags', flagId), { ownerUid: uid, rosterId: row.rosterId, at: Date.now() });
-        wrote += 1;
       } catch (error) {
-        this._flagsSynced.delete(flagId);
+        // Solo un fallo pasajero (sin conexión, etc.) se vuelve a intentar; un rechazo de la regla no.
+        if (error?.code !== 'permission-denied') {
+          this._flagsSynced.delete(flagId);
+          try { globalThis.localStorage?.setItem(key, JSON.stringify([...this._flagsSynced])); } catch { /* sin guardar */ }
+        }
         console.error(error?.code || 'sin-codigo', error);
       }
     }
     if (wrote) {
-      try { globalThis.localStorage?.setItem(key, JSON.stringify([...this._flagsSynced].slice(-200))); } catch { /* sin guardar: la próxima sesión vuelve a escribir */ }
+      // v304: se guardan todas (antes solo las últimas 200: con más, las primeras se reescribían en cada apertura).
+      try { globalThis.localStorage?.setItem(key, JSON.stringify([...this._flagsSynced])); } catch { /* sin guardar: la próxima sesión vuelve a escribir */ }
     }
     return wrote;
   }

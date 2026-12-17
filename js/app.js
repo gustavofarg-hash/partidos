@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v303';
+const APP_VERSION = 'f7c-v304';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1637,6 +1637,13 @@ function render() {
   if (r.name !== 'profile') app.signupDraft = null;
   if (!app.loaded) return;
   claimReveal();
+  // v304: datos que no se ven en Próximos: se piden al entrar a su pantalla (si ya llegaron, no cambia nada).
+  if (typeof app.store?.ensureData === 'function' && !app.guestPlayer) {
+    if (r.name === 'history' || r.name === 'stats' || r.name === 'match') app.store.ensureData('compensations');
+    if (r.name === 'registro') app.store.ensureData('log');
+    if (r.name === 'stats') app.store.ensureData('expenses');
+    if (r.name === 'profile') app.store.ensureData('profile');
+  }
   if (r.name === 'match') renderMatch(r.id);
   else if (r.name === 'teams') renderTeams(r.id);
   else if (r.name === 'history') renderHistory();
@@ -5987,6 +5994,8 @@ function rosterLockFlag(id) {
 
 async function runMergeRoster(keep, drop, payload, err) {
   try {
+    // v304: unir fichas mueve comportamiento, historial de suspensiones y notas: se esperan si todavía no llegaron.
+    if (typeof app.store.ensureDataReady === 'function') await app.store.ensureDataReady(['profile']);
     await app.store.mergeRoster(keep.id, drop.id, payload);
     closeSheet();
     toast(`Se unieron ${drop.name} y ${keep.name}`);
@@ -11138,7 +11147,13 @@ async function boot() {
     if (!app.guestPlayer && pricesError && pricesError !== app.pricesError) showError(adminOnlyDetail(pricesError, isAdminUser()));
     app.pricesError = pricesError || null;
     app.loaded = true;
-    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    // v304: Jugadores (~3400 fichas) ya no se convierte entero a texto en cada aviso del store.
+    // La vista de Jugadores es la misma lista mientras no cambie ninguna ficha ni su contacto, así que
+    // alcanza con comparar la referencia (solo en Firebase; el demo rearma la lista); si hay un alta pendiente, se compara el contenido.
+    const rosterSame = app.viewRosterRef === app.roster;
+    app.viewRosterRef = app.roster;
+    const rosterStamp = rosterSame ? 0 : (app.store?.mode === 'firebase' && !app.rosterPending ? 1 : app.roster);
+    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, rosterStamp, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = stamp !== app.viewStamp;
     app.viewStamp = stamp;
     scheduleRetroactiveAutoCredit();

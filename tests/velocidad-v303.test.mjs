@@ -117,10 +117,10 @@ test('v303: Jugadores se muestra de a 60 y suma más sola al llegar al final, co
   assert.match(app, /window\.addEventListener\('scroll', \(\) => rosterNearEnd\(\), \{ passive: true \}\);/);
 });
 
-test('v303: versión f7c-v303', () => {
-  assert.match(read('sw.js'), /f7c-v303/);
+test('v303: versión f7c-v304', () => {
+  assert.match(read('sw.js'), /f7c-v304/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v303/, page);
+    assert.match(read(page), /f7c-v304/, page);
     assert.doesNotMatch(read(page), /f7c-v302/, page);
   }
 });
