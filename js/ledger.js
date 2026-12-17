@@ -2,10 +2,10 @@
 // Puro: las pruebas no necesitan Firebase. Un pago sin receivedBy cuenta como "Sin especificar".
 import { MESES_CORTOS, numericDate, shortHour, todayISO, toEpoch } from './dates.js';
 import { formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
-import { priceOfMatch, promoForPlayer } from './prices.js';
+import { matchById, priceOfMatch, promoForPlayer } from './prices.js';
 import { dayMoneyReady } from './roster-load.js';
 import { UNSPECIFIED, sameOrganizerIdentity } from './organizers.js';
-import { foldText, isNamedGuest, personKey, personKeys, phoneIdentity, playerMatchesPerson, sharePersonKey } from './roster.js';
+import { foldText, isNamedGuest, personKey, personKeyOf, personKeys, personKeysOf, phoneIdentity, playerMatchesPerson, rowsOfPerson, sharePersonKey } from './roster.js';
 export function receiverLabel(player) {
   const name = String(player?.receivedBy || '').trim();
   return name || UNSPECIFIED;
@@ -397,7 +397,7 @@ export function owesOrganizer(player, organizer, match = null) {
 export function amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates } = {}) {
   if (!player || player.waiting === true || isFreePlay(player)) return 0;
   const list = Array.isArray(matches) ? matches : [];
-  const match = list.find((item) => item.id === player.matchId);
+  const match = matchById(list, player.matchId);
   if (!match || match.cancelled === true) return 0;
   if (watch instanceof Set && watch.has(match.date)) {
     if (!dayMoneyReady(match.date, list, covered instanceof Set ? covered : new Set(), settledDates instanceof Set ? settledDates : new Set())) return 0;
@@ -449,10 +449,12 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
   const wantedKeys = Array.isArray(keys) && keys.length ? keys : null;
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   const rows = [];
-  for (const player of players || []) {
+  // v302: sin clave, solo las filas de esa persona (índice por tarea) en vez de recorrer todas.
+  const pool = (wanted || wantedKeys) ? (players || []) : rowsOfPerson(players, person);
+  for (const player of pool) {
     // v300f: con `keys` (todas las claves de la persona: teléfono y ficha) cuenta toda fila que comparta alguna.
     const same = (wanted || wantedKeys)
-      ? ((wanted && personKey(player, players) === wanted) || (wantedKeys && sharePersonKey(personKeys(player, players, roster), wantedKeys)))
+      ? ((wanted && personKeyOf(player, players) === wanted) || (wantedKeys && sharePersonKey(personKeysOf(player, players, roster), wantedKeys)))
       : playerMatchesPerson(player, person);
     if (!same) continue;
     if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;

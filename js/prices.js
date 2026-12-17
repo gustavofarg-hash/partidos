@@ -2,7 +2,7 @@
 // settings/prices y, si todavía no existe, usa estos defaults.
 import { toEpoch } from './dates.js';
 import { allocateAcrossDebts, formatARS, isFreePlay, paymentParts, paymentShares, roundARS } from './payments.js';
-import { personKey, phoneIdentity } from './roster.js';
+import { personKey, phoneIdentity, rowById, tickIndex } from './roster.js';
 import { matchesOverlap } from './match-time.js';
 
 export const DEFAULT_PRICES = { matchPrice: 5000, promo2Price: 9000, promo3Price: 12000 };
@@ -90,7 +90,9 @@ function promoKeyWith(player, players, ficha) {
  * personKey (créditos, deudas) no cambia: solo la promo mira el teléfono de la ficha.
  */
 export function playerPromoKey(player, players = [], roster = []) {
-  return promoKeyWith(player, players, fichaPhones(players, roster));
+  // v302: con el índice por tarea (antes armaba el mapa de fichas en cada llamada).
+  const index = promoDayIndex(players, roster);
+  return index.keyOf.has(player) ? index.keyOf.get(player) : promoKeyWith(player, players, index.ficha);
 }
 
 function whenOf(match) {
@@ -100,18 +102,43 @@ function whenOf(match) {
   return 0;
 }
 
+/** v302: el partido con ese id (como find), con un índice por tarea. */
+export function matchById(matches, id) {
+  return rowById(Array.isArray(matches) ? matches : [], id);
+}
+
+/**
+ * v302: la clave de promo de cada fila y las filas de cada clave, armadas una vez por tarea
+ * (antes se recalculaban todas las filas en cada jugador: lento con mucho historial).
+ */
+function promoDayIndex(players, roster) {
+  const list = Array.isArray(players) ? players : [];
+  return tickIndex('promoDay', list, () => {
+    const ficha = fichaPhones(list, roster);
+    const keyOf = new Map();
+    const byKey = new Map();
+    for (const other of list) {
+      const key = promoKeyWith(other, list, ficha);
+      keyOf.set(other, key);
+      const rows = byKey.get(key);
+      if (rows) rows.push(other);
+      else byKey.set(key, [other]);
+    }
+    return { ficha, keyOf, byKey };
+  }, [roster, Array.isArray(roster) ? roster.length : 0]);
+}
+
 function personDayRows(player, players, matches, roster) {
-  const ficha = fichaPhones(players, roster);
-  const key = promoKeyWith(player, players, ficha);
+  const index = promoDayIndex(players, roster);
+  const key = index.keyOf.has(player) ? index.keyOf.get(player) : promoKeyWith(player, players, index.ficha);
   if (!key || player?.waiting === true || isFreePlay(player)) return [];
-  const own = (matches || []).find((match) => match.id === player.matchId);
+  const own = matchById(matches, player.matchId);
   const date = own?.date || player.matchDate;
   if (!date) return [];
   const byMatch = new Map();
-  for (const other of players || []) {
+  for (const other of index.byKey.get(key) || []) {
     if (other?.waiting === true || isFreePlay(other)) continue;
-    if (promoKeyWith(other, players, ficha) !== key) continue;
-    const match = (matches || []).find((item) => item.id === other.matchId);
+    const match = matchById(matches, other.matchId);
     const day = match?.date || other.matchDate;
     if (day !== date) continue;
     if (!other.matchId || byMatch.has(other.matchId)) continue;
@@ -143,7 +170,7 @@ function soloOwner(match) {
  * v296: dos partidos que se pisan en el horario no se juntan nunca.
  */
 export function sameDayTitulars({ player, players, matches, roster }) {
-  const own = (matches || []).find((match) => match.id === player?.matchId);
+  const own = matchById(matches, player?.matchId);
   if (own?.cancelled === true) return [];
   const all = personDayRows(player, players, matches, roster).filter((row) => row.match?.cancelled !== true);
   // v296: dos partidos que se pisan (misma hora) nunca van juntos en la promo. Por hora, el

@@ -56,16 +56,17 @@ test('solo el mes actual, ya jugados, lista principal, no cancelados', () => {
   assert.equal(out.title, 'Este mes jugó 5 partidos que organizaste:');
   assert.deepEqual(out.rows.map((row) => row.matchId), ['a', 'b', 'c', 'd', 'e']);
   assert.equal(out.rows[0].when, 'Domingo 29/11 · 18:30');
-  assert.equal(out.rows[0].meta, 'Cancha Central · $5.000');
+  // v302: a y b son del mismo día (promo 2 por $9.000): cada uno muestra su parte de la promo.
+  assert.equal(out.rows[0].meta, 'Cancha Central · $4.500');
   assert.equal(out.rows[0].label, 'Gus');
   assert.equal(out.rows[1].label, 'Gus (auto)');
   assert.equal(out.rows[2].label, 'Martín');
   assert.equal(out.rows[4].label, 'Martín (auto)');
   assert.deepEqual(out.totals.map((row) => row.text), [
-    'Con Gus: 3 partidos $15.000',
+    'Con Gus: 3 partidos $14.000',
     'Con Martín: 2 partidos $10.000',
   ]);
-  assert.equal(out.totalText, 'Total general: 5 partidos $25.000');
+  assert.equal(out.totalText, 'Total general: 5 partidos $24.000');
 });
 
 test('un partido de hoy ya empezado entra; uno que todavía no, no', () => {

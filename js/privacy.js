@@ -67,9 +67,17 @@ export function canonicalWa(phone) {
 }
 
 /** Hash del teléfono canónico. Vacío si no hay número. */
+// v302: el hash se calcula una vez por número (es SHA-256 en JS y se pide miles de veces por pantalla).
+const phoneKeyMemo = new Map();
 export function phoneKey(phone) {
+  const raw = String(phone ?? '');
+  const hit = phoneKeyMemo.get(raw);
+  if (hit !== undefined) return hit;
   const canon = canonicalWa(phone);
-  return canon ? sha256Hex(canon) : '';
+  const key = canon ? sha256Hex(canon) : '';
+  if (phoneKeyMemo.size >= 5000) phoneKeyMemo.clear();
+  phoneKeyMemo.set(raw, key);
+  return key;
 }
 
 /** El uid ve el número si es el dueño, si lo comparte la ficha, o si el dueño lo marcó visible. El admin no es excepción. */

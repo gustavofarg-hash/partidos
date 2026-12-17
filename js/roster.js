@@ -5,6 +5,44 @@ import { normalizePhone } from './phone.js';
 import { phoneKey } from './privacy.js';
 
 export const SUSPENDED_TEXT = 'Está suspendido.';
+
+/**
+ * v302: índices de una lista (id → fila, claves de promo…) que se arman una sola vez por tarea.
+ * Se descartan al terminar la tarea sincrónica actual (microtarea): una pantalla entera usa el
+ * mismo índice y un cambio posterior en la lista nunca ve uno viejo. Si la lista (o lo que se
+ * pasa en extra) cambió de largo o de identidad en el medio, se vuelve a armar.
+ */
+const tickCaches = new Map();
+function sameTickExtra(a, b) {
+  if (a.length !== b.length) return false;
+  const blank = (x) => x == null || (Array.isArray(x) && x.length === 0);
+  return a.every((item, i) => item === b[i] || (blank(item) && blank(b[i])));
+}
+export function tickIndex(name, list, build, extra = []) {
+  if (!Array.isArray(list)) return build();
+  let cache = tickCaches.get(name);
+  if (!cache) { cache = new WeakMap(); tickCaches.set(name, cache); }
+  const hit = cache.get(list);
+  if (hit && hit.length === list.length && sameTickExtra(hit.extra, extra)) return hit.value;
+  const value = build();
+  cache.set(list, { length: list.length, extra, value });
+  if (!hit) queueMicrotask(() => cache.delete(list));
+  return value;
+}
+
+/** v302: la primera fila con ese id (como find), con un índice por tarea. */
+export function rowById(list, id) {
+  if (!Array.isArray(list)) return (list || []).find?.((item) => item?.id === id) || null;
+  const map = tickIndex('rowById', list, () => {
+    const byId = new Map();
+    for (const item of list) {
+      const key = item?.id;
+      if (key !== undefined && !byId.has(key)) byId.set(key, item);
+    }
+    return byId;
+  });
+  return map.get(id) || null;
+}
 export const SUSPENSION_NOTE_MAX = 300;
 
 export function cleanSuspensionNote(value) {
@@ -653,8 +691,61 @@ export function isNamedGuest(player) {
 /** Identidad de quien invita. Si no está en la lista, el id del jugador que invita (solo vale en ese partido). */
 export function guestHostKey(player, players, depth = 0) {
   const hostId = String(player?.invitedBy || '').trim();
-  const host = depth < 2 ? (players || []).find((item) => item?.id === hostId) : null;
+  const host = depth < 2 ? rowById(players, hostId) : null;
   return (host && personKey(host, players, depth + 1)) || `id:${hostId}`;
+}
+
+/** v302: personKey de una fila, guardada por tarea (las listas largas la piden muchas veces). */
+export function personKeyOf(player, players) {
+  if (!Array.isArray(players) || !player || typeof player !== 'object') return personKey(player, players);
+  const memo = tickIndex('personKeyOf', players, () => new Map());
+  if (!memo.has(player)) memo.set(player, personKey(player, players));
+  return memo.get(player);
+}
+
+/** v302: personKeys de una fila, guardadas por tarea. */
+export function personKeysOf(player, players, roster = []) {
+  if (!Array.isArray(players) || !player || typeof player !== 'object') return personKeys(player, players, roster);
+  const memo = tickIndex('personKeysOf', players, () => new Map(), [roster, Array.isArray(roster) ? roster.length : 0]);
+  if (!memo.has(player)) memo.set(player, personKeys(player, players, roster));
+  return memo.get(player);
+}
+
+/**
+ * v302: las filas de players que son esta persona (lo mismo que filtrar con playerMatchesPerson),
+ * en el orden de la lista, buscando en un índice por tarea en vez de recorrer todo para cada ficha.
+ */
+export function rowsOfPerson(players, person) {
+  if (!person) return [];
+  if (!Array.isArray(players)) return (players || []).filter?.((row) => playerMatchesPerson(row, person)) || [];
+  const index = tickIndex('rowsOfPerson', players, () => {
+    const byPhone = new Map();
+    const byRoster = new Map();
+    const byName = new Map();
+    const pos = new Map();
+    const push = (map, key, row) => { const list = map.get(key); if (list) list.push(row); else map.set(key, [row]); };
+    players.forEach((row, i) => {
+      if (!row) return;
+      pos.set(row, i);
+      const phone = phoneIdentity(row);
+      if (phone) push(byPhone, phone, row);
+      if (row.rosterId) push(byRoster, row.rosterId, row);
+      if (!phone && !row.rosterId && !isNamedGuest(row)) {
+        const name = foldText(row.name);
+        if (name) push(byName, name, row);
+      }
+    });
+    return { byPhone, byRoster, byName, pos };
+  });
+  const found = new Set();
+  const phone = phoneIdentity(person);
+  if (phone) for (const row of index.byPhone.get(phone) || []) found.add(row);
+  if (person.id) for (const row of index.byRoster.get(person.id) || []) found.add(row);
+  if (!phone) {
+    const name = foldText(person.name);
+    if (name) for (const row of index.byName.get(name) || []) found.add(row);
+  }
+  return [...found].filter((row) => playerMatchesPerson(row, person)).sort((a, b) => index.pos.get(a) - index.pos.get(b));
 }
 
 export function playerMatchesPerson(player, person) {
