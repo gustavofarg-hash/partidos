@@ -8,7 +8,7 @@ import { foldText, personKey, phoneIdentity, playerMatchesPerson } from './roste
 import { playerDebt } from './ledger.js';
 import { alreadyInMatch } from './guests.js';
 import { isPendingHold, occupiesSpot, PENDING_HOLD_LABEL, signedUpAutoMark } from './self-signup.js';
-import { priceOfMatch } from './prices.js';
+import { priceOfMatch, promoForPlayer } from './prices.js';
 import { courtLabel, venueLabel } from './venues.js';
 import { matchStart } from './match-time.js';
 
@@ -339,7 +339,7 @@ function monthPlayedVenue(match, venues) {
  * lista principal, no cancelados. Puro para las pruebas.
  */
 export function monthPlayedStats({
-  phone, phoneKey, rosterId, name, players, matches, prices, venues, staff = [], now = Date.now(),
+  phone, phoneKey, rosterId, name, players, matches, prices, venues, staff = [], roster = [], now = Date.now(),
 } = {}) {
   const month = todayISO(new Date(now)).slice(0, 7);
   const person = { phone: phone || '', phoneKey: phoneKey || '', id: rosterId || '', name: name || '' };
@@ -357,7 +357,9 @@ export function monthPlayedStats({
     const resolved = { uid: staffHit?.uid || who.uid || '', name: who.name || staffHit?.name || '' };
     const display = String(who.name || staffHit?.name || '').trim() || UNSPECIFIED;
     const venue = monthPlayedVenue(match, venues);
-    const price = priceOfMatch(match, prices);
+    // v302: con promo del día, el precio real de ese partido (su parte de la promo) y el cartel de la promo.
+    const promo = promoForPlayer({ player, players, matches, prices, roster });
+    const price = promo ? Number(promo.share) : priceOfMatch(match, prices);
     rows.push({
       matchId: match.id,
       date: match.date,
@@ -367,6 +369,7 @@ export function monthPlayedStats({
       venue,
       price,
       meta: `${venue} · ${formatARS(price)}`,
+      promo: promo ? promo.label : '',
       organizerName: display,
       organizer: resolved,
       auto: player.selfSignup === true,

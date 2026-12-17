@@ -31,6 +31,7 @@ import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping,
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
 import { anotoOrganizer, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
@@ -61,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v301';
+const APP_VERSION = 'f7c-v302';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1829,12 +1830,28 @@ function rosterGate() {
   };
 }
 
+/**
+ * v302: en Firebase, el historial muestra los partidos de arriba que ya tienen sus jugadores (y la plata del día
+ * lista), hasta el primero que todavía falta. Lo que termina de cargar se suma abajo y la lista no se corre
+ * mientras carga (antes un partido aparecía en el medio y un toque caía en otra tarjeta). Si la carga de
+ * jugadores falló, muestra los que llegaron, como antes.
+ */
 function historyShown(matches) {
   if (app.store?.mode !== 'firebase') return matches || [];
   const watch = new Set(app.rosterWatch || []);
   if (!watch.size) return [];
   const covered = new Set(app.rosterCovered || []);
-  return (matches || []).filter((match) => covered.has(match.id));
+  const list = matches || [];
+  if (app.rosterError) return list.filter((match) => covered.has(match.id));
+  const settled = new Set(app.rosterDates || []);
+  const all = knownMatches();
+  const shown = [];
+  for (const match of list) {
+    if (!covered.has(match.id)) break;
+    if (watch.has(match.date) && !dayMoneyReady(match.date, all, covered, settled)) break;
+    shown.push(match);
+  }
+  return shown;
 }
 
 function historyNearEnd() {
@@ -1851,6 +1868,47 @@ function pastRosterPending(match) {
   return !(app.rosterCovered || []).includes(match.id);
 }
 
+/**
+ * v302: en «Faltan pagar (que anoté yo)» el invitado va con su nombre y «(Inv. de X)»
+ * («Invitado 1 (Inv. de X)»; el automático «Invitado 1 (X)» no repite a X). Un solo renglón: lo largo se corta con «…».
+ */
+function oweName(player) {
+  const base = shownName(player);
+  if (!isGuest(player)) return base;
+  const host = friendHostLabel(player);
+  if (!host) return base;
+  const plain = isAutoGuestName(base) ? base.replace(/\s\(.+\)$/, '') : base;
+  return guestListedName(plain, host);
+}
+/**
+ * v302: cada invitado va justo debajo de quien lo invitó si esa persona también está en la lista
+ * (su anfitrión directo o, si no, el que lo trajo primero). Si no está (pagó), el invitado queda en su lugar.
+ */
+function oweRowsOrdered(rows, matchId) {
+  const list = rows || [];
+  const ids = new Set(list.map((row) => row.id));
+  const byId = playerIndex(matchId);
+  const hostOf = new Map();
+  for (const row of list) {
+    const player = byId.get(row.id);
+    if (!player || !isGuest(player)) continue;
+    const direct = String(player.invitedBy || '');
+    const root = rootInviterId(player, byId);
+    const host = [direct, root].find((id) => id && id !== row.id && ids.has(id));
+    if (host) hostOf.set(row.id, host);
+  }
+  const out = [];
+  const placed = new Set();
+  const place = (row) => {
+    if (placed.has(row.id)) return;
+    placed.add(row.id);
+    out.push(row);
+    for (const guest of list) if (hostOf.get(guest.id) === row.id) place(guest);
+  };
+  for (const row of list) if (!hostOf.has(row.id)) place(row);
+  for (const row of list) place(row);
+  return out;
+}
 function oweBox(m) {
   const debt = organizerMatchDebt({
     match: m,
@@ -1862,9 +1920,9 @@ function oweBox(m) {
   });
   if (!(debt.total > 0)) return '';
   const open = app.oweOpen?.has(m.id) === true;
-  const rows = debt.rows.map((row) => {
+  const rows = oweRowsOrdered(debt.rows, m.id).map((row) => {
     const player = app.players.find((item) => item.id === row.id);
-    const name = player ? shownName(player) : row.name;
+    const name = player ? oweName(player) : row.name;
     // v296: «transf. después» antes del monto, en el ámbar de «Transfiere después»; el nombre largo se corta con «…».
     const later = player && paymentParts(player).pending > 0 ? '<i class="owe-mark">transf. después</i>' : '';
     return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b></button></li>`;
@@ -2486,10 +2544,10 @@ function renderHistory() {
     <button type="button" class="btn block" id="btn-hist-import">Importar partidos desde texto</button>
     ${app.historyError ? `<div class="banner error" id="hist-error">${esc(app.historyError)}</div>` : ''}
     ${app.rosterError ? `<div class="banner error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
-    ${rosterWait ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : ''}
     ${past.length ? `<ul class="match-list" id="list-history">${historyWithCompensation(past)}</ul>` : (rosterWait ? '' : (app.historyReady === false ? loadingHtml('hist-wait') : `
       <div class="empty" id="list-history"><div class="big">📅</div><p><b>${esc(emptyLead)}</b></p>
       <p class="small">${active ? 'Limpiar vuelve a los últimos 30.' : 'Cuando pase el día, el partido sale de Próximos partidos y queda acá.'}</p></div>`))}
+    ${rosterWait ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : ''}
     ${app.historyHasMore ? `<button type="button" class="btn block" id="hist-more"${app.historyLoading ? ' disabled' : ''}>${app.historyLoading ? 'Cargando…' : 'Cargar más'}</button>` : ''}`)) return;
   $('#history-filter').onsubmit = (e) => {
     e.preventDefault();
@@ -4996,12 +5054,14 @@ function monthPlayedSection(person) {
     prices: livePrices(),
     venues: app.venues,
     staff: staffUsers(app.users).map((user) => ({ uid: user.uid || user.id || '', name: user.name || '' })),
+    roster: app.roster,
   });
   const list = stats.rows.length
     ? `<ul class="played-list" id="month-played-list">${stats.rows.map((row) => `<li class="played-item">
         <div class="played-main">
           <div class="played-when">${esc(row.when)}</div>
           <div class="played-meta">${esc(row.meta)}</div>
+          ${row.promo ? `<div class="promo-badge played-promo">${esc(row.promo)}</div>` : ''}
         </div>
         <span class="org org-${esc(row.tone)}">${esc(row.label)}</span>
       </li>`).join('')}</ul>`
@@ -8342,7 +8402,9 @@ function openPaymentForm(m, p, opts = {}) {
       if (fillPrice) {
         const current = readMoney(input.value);
         if (current.ok && current.amount === 0) {
-          const price = typeof amountFor === 'function' ? amountFor() : priceOfMatch(m, livePrices());
+          const price = typeof amountFor === 'function' ? amountFor(input) : priceOfMatch(m, livePrices());
+          // v302: sin monto para proponer (ya está todo en los otros campos), el campo queda vacío.
+          if (price == null) return;
           input.value = moneyText(price) || '0';
           arm();
           if (typeof onFilled === 'function') onFilled();
@@ -8420,7 +8482,27 @@ function openPaymentForm(m, p, opts = {}) {
     input.addEventListener('keydown', drop);
     input.addEventListener('input', drop);
   };
-  const suggestedAmount = () => {
+  // v302: con «Dividir el pago entre él y sus invitados», tocar Efectivo o Transferencia vacío propone la suma del
+  // precio real (con promo) de él y de sus invitados que todavía deben, menos lo que ya está en los otros campos.
+  // Si no falta nada, el campo queda vacío (null).
+  const guestSplitDefault = (input) => {
+    const matches = knownMatches();
+    const prices = livePrices();
+    const opts = { players: app.players, roster: app.roster, matches, prices, ...rosterGate() };
+    const realPrice = (person) => {
+      const promo = promoForPlayer({ player: person, players: app.players, matches, prices, roster: app.roster });
+      if (promo) return Number(promo.share) || 0;
+      return priceOfMatch(matches.find((item) => item.id === person.matchId) || m, prices);
+    };
+    const owed = roundMoney(guestPayees().reduce((sum, person) => sum + (amountOwed(person, opts) > 0 ? realPrice(person) : 0), 0));
+    const others = roundMoney([form.cash, form.transfer, form.pending, form.fromCredit]
+      .filter((field) => field && field !== input)
+      .reduce((sum, field) => { const read = readMoney(field.value); return sum + (read.ok ? read.amount : 0); }, 0));
+    const left = roundMoney(owed - others);
+    return left > 0 ? left : null;
+  };
+  const suggestedAmount = (input) => {
+    if ((input === form.cash || input === form.transfer) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
     const promo = promoOf(p);
     if (promo?.total > 0) return promo.total;
     return priceOfMatch(m, livePrices());
@@ -11148,8 +11230,15 @@ async function fixOverflow() {
   if (fixingOverflow || !app.store) return;
   if (app.pendingWrites || app.fromCache) return;
   const patches = [];
+  // v302: las filas de cada partido se agrupan una sola vez (antes, un filtro de todos los jugadores por partido).
+  const byMatch = new Map();
+  for (const p of app.players) {
+    const list = byMatch.get(p.matchId);
+    if (list) list.push(p);
+    else byMatch.set(p.matchId, [p]);
+  }
   for (const m of app.matches) {
-    const all = app.players.filter((p) => p.matchId === m.id);
+    const all = byMatch.get(m.id) || [];
     const expected = Number.isInteger(m.playerCount) ? m.playerCount : all.length;
     patches.push(...overflowPatches(all, capOf(m), { expectedCount: expected }));
   }

@@ -2,7 +2,7 @@
 // muestra el Autoservicio. El Autoservicio no lee los precios de Ajustes: usa dueAmount de la
 // fila (o el precio guardado en el partido, en las filas de antes). Puro.
 import { awaitingItems, formatARS, isFreePlay, paymentParts, roundARS } from './payments.js';
-import { playerPromoKey, priceOfMatch, promoForPlayer, sameDayTitulars } from './prices.js';
+import { matchById, playerPromoKey, priceOfMatch, promoForPlayer, sameDayTitulars } from './prices.js';
 import { isSelfPending, occupiesSpot } from './self-signup.js';
 
 /** «Promo 2x9000»: cantidad de partidos por el total de la promo. */
@@ -35,10 +35,10 @@ export function duePatches({ player, players, matches, roster, prices, excludeId
   const remaining = (players || []).filter((row) => row && !skip.has(String(row.id)));
   // Si el jugador ya no es titular (baja o espera), se parte de un compañero del mismo día.
   const key = playerPromoKey(player, players, roster);
-  const date = (matches || []).find((item) => item.id === player.matchId)?.date || player.matchDate;
+  const date = matchById(matches, player.matchId)?.date || player.matchDate;
   const seed = remaining.find((row) => {
     if (playerPromoKey(row, remaining, roster) !== key) return false;
-    const day = (matches || []).find((item) => item.id === row.matchId)?.date || row.matchDate;
+    const day = matchById(matches, row.matchId)?.date || row.matchDate;
     return day === date && confirmedTitular(row);
   }) || remaining.find((row) => row.id === player.id);
   if (!seed) return [];
