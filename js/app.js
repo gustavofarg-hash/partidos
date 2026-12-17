@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v302';
+const APP_VERSION = 'f7c-v304';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1637,6 +1637,13 @@ function render() {
   if (r.name !== 'profile') app.signupDraft = null;
   if (!app.loaded) return;
   claimReveal();
+  // v304: datos que no se ven en Próximos: se piden al entrar a su pantalla (si ya llegaron, no cambia nada).
+  if (typeof app.store?.ensureData === 'function' && !app.guestPlayer) {
+    if (r.name === 'history' || r.name === 'stats' || r.name === 'match') app.store.ensureData('compensations');
+    if (r.name === 'registro') app.store.ensureData('log');
+    if (r.name === 'stats') app.store.ensureData('expenses');
+    if (r.name === 'profile') app.store.ensureData('profile');
+  }
   if (r.name === 'match') renderMatch(r.id);
   else if (r.name === 'teams') renderTeams(r.id);
   else if (r.name === 'history') renderHistory();
@@ -4649,13 +4656,49 @@ function rosterMatches() {
   return { q, debtOn, base, people };
 }
 
+/**
+ * v303: Jugadores muestra de a ROSTER_PAGE fichas, como Historial: al llegar al final se suman más solas
+ * y el botón «Cargar más» queda por si no se cargan. Cambiar la búsqueda o el filtro vuelve al principio.
+ */
+const ROSTER_PAGE = 60;
+function rosterShownCount(people, q, debtOn) {
+  const key = `${String(q || '').trim()}|${debtOn ? 1 : 0}`;
+  if (app.rosterShownKey !== key) {
+    app.rosterShownKey = key;
+    app.rosterShown = ROSTER_PAGE;
+  }
+  let count = Math.max(ROSTER_PAGE, Number(app.rosterShown) || ROSTER_PAGE);
+  const id = app.rosterRevealId;
+  if (id && Date.now() < (app.rosterRevealUntil || 0)) {
+    const at = people.findIndex((person) => person.id === id);
+    if (at >= count) count = at + 1;
+  }
+  return count;
+}
+
 function rosterBodyHtml() {
   const { q, debtOn, people } = rosterMatches();
   const empty = q
     ? 'Nadie coincide con esa búsqueda.'
     : (debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.');
   if (!people.length && app.rosterReady === false) return `<div class="loading" id="roster-list">Cargando…</div>`;
-  return people.length ? `<ul class="slots" id="roster-list">${rosterRowsHtml(people)}</ul>` : `<p class="empty-wait" id="roster-list">${esc(empty)}</p>`;
+  if (!people.length) return `<p class="empty-wait" id="roster-list">${esc(empty)}</p>`;
+  const count = rosterShownCount(people, q, debtOn);
+  const more = people.length > count ? '<button type="button" class="btn block" id="roster-more">Cargar más</button>' : '';
+  return `<ul class="slots" id="roster-list">${rosterRowsHtml(people.slice(0, count))}</ul>${more}`;
+}
+
+function showMoreRoster() {
+  if (!$('#roster-more')) return;
+  app.rosterShown = (Number(app.rosterShown) || ROSTER_PAGE) + ROSTER_PAGE;
+  paintRosterBody();
+}
+
+function rosterNearEnd() {
+  if (route().name !== 'roster' || !$('#roster-more')) return;
+  const scroller = document.scrollingElement || document.documentElement;
+  const remain = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  if (remain < 800) showMoreRoster();
 }
 
 let rosterRevealJustScrolled = false;
@@ -4705,6 +4748,13 @@ function stageNewRoster(id, fields) {
 }
 
 function bindRosterList() {
+  const moreBtn = $('#roster-more');
+  if (moreBtn) moreBtn.onclick = () => showMoreRoster();
+  if (!app.rosterScrollBound) {
+    app.rosterScrollBound = true;
+    window.addEventListener('scroll', () => rosterNearEnd(), { passive: true });
+  }
+  requestAnimationFrame(() => rosterNearEnd());
   const list = $('#roster-list');
   if (list) list.onclick = (e) => {
     const toggle = e.target.closest('[data-roster-debt-toggle]');
@@ -5944,6 +5994,8 @@ function rosterLockFlag(id) {
 
 async function runMergeRoster(keep, drop, payload, err) {
   try {
+    // v304: unir fichas mueve comportamiento, historial de suspensiones y notas: se esperan si todavía no llegaron.
+    if (typeof app.store.ensureDataReady === 'function') await app.store.ensureDataReady(['profile']);
     await app.store.mergeRoster(keep.id, drop.id, payload);
     closeSheet();
     toast(`Se unieron ${drop.name} y ${keep.name}`);
@@ -8023,6 +8075,13 @@ function payBatchForShare(player) {
   return findPlayerPayBatch(app.payBatches, player);
 }
 
+/** v303: los Guardar no se escuchan al abrir la app. Antes de anular o recibir se leen los de este jugador. */
+async function loadPayBatchesFor(player) {
+  if (!player || typeof app.store?.loadPayBatchesFor !== 'function') return;
+  const rows = await app.store.loadPayBatchesFor(player);
+  if (Array.isArray(rows)) app.payBatches = rows;
+}
+
 function pendingPeersOf(player) {
   const fresh = app.players.find((item) => item.id === player?.id) || player;
   const batch = payBatchForShare(fresh);
@@ -8088,6 +8147,7 @@ async function annulRecordedPayment(player, share) {
   // v300: la X de «Transfiere después» saca solo lo pendiente. Nunca deshace el Guardar entero:
   // eso borraba también el efectivo o la transferencia cobrados en el mismo pago.
   const onlyPending = share?.kind === 'pending';
+  await loadPayBatchesFor(fresh);
   const grouped = onlyPending ? pendingPeersOf(fresh) : { batch: null, peers: [] };
   if (grouped.batch && grouped.peers.length) {
     if (grouped.peers.some((row) => String(row.player.pendingTo || '').trim() && !sameOrganizerIdentity(row.player.pendingTo, actor()))) {
@@ -8327,6 +8387,7 @@ function openPaymentForm(m, p, opts = {}) {
     if (receive) receive.onclick = () => {
       const job = (async () => {
         const current = app.players.find((item) => item.id === fresh.id) || fresh;
+        await loadPayBatchesFor(current);
         const peers = pendingPeersOf(current).peers;
         const ids = peers.length ? peers.map((row) => row.player.id) : [current.id];
         if (current.id !== ids[0]) ids.sort((a, b) => (a === current.id ? -1 : b === current.id ? 1 : 0));
@@ -11086,7 +11147,13 @@ async function boot() {
     if (!app.guestPlayer && pricesError && pricesError !== app.pricesError) showError(adminOnlyDetail(pricesError, isAdminUser()));
     app.pricesError = pricesError || null;
     app.loaded = true;
-    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    // v304: Jugadores (~3400 fichas) ya no se convierte entero a texto en cada aviso del store.
+    // La vista de Jugadores es la misma lista mientras no cambie ninguna ficha ni su contacto, así que
+    // alcanza con comparar la referencia (solo en Firebase; el demo rearma la lista); si hay un alta pendiente, se compara el contenido.
+    const rosterSame = app.viewRosterRef === app.roster;
+    app.viewRosterRef = app.roster;
+    const rosterStamp = rosterSame ? 0 : (app.store?.mode === 'firebase' && !app.rosterPending ? 1 : app.roster);
+    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, rosterStamp, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = stamp !== app.viewStamp;
     app.viewStamp = stamp;
     scheduleRetroactiveAutoCredit();

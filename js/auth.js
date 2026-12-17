@@ -173,9 +173,21 @@ class FirebaseSession {
     if (this.auth.currentUser) await this._adopt(this.auth.currentUser);
   }
   async _adopt(account, preferredName) {
-    const { doc, getDoc, setDoc } = this.fb.fs;
+    const { doc, getDoc, getDocFromCache, setDoc } = this.fb.fs;
     const ref = doc(this.fb.db, 'users', account.uid);
-    let snap = await getDoc(ref);
+    // v304: al volver a abrir, la ficha de usuario guardada en el teléfono alcanza para entrar.
+    // getDoc espera al servidor y, si el servidor tarda, la espera frenaba todo el arranque
+    // («Cargando…» de varios segundos). Con la copia guardada se entra enseguida y se revisa
+    // con el servidor en segundo plano: si cambió el rol o la cuenta se desactivó, se aplica igual.
+    let snap = null;
+    let fromLocal = false;
+    if (typeof getDocFromCache === 'function') {
+      try {
+        const cached = await getDocFromCache(ref);
+        if (cached.exists()) { snap = cached; fromLocal = true; }
+      } catch { snap = null; }
+    }
+    if (!snap) snap = await getDoc(ref);
     if (!snap.exists()) {
       if (!sameAdminEmail(account.email)) {
         const { signOut } = await import(`${FB}/firebase-auth.js`);
@@ -204,6 +216,31 @@ class FirebaseSession {
     this.error = '';
     this._watch();
     this._emit();
+    if (fromLocal) void this._recheckUser(account, ref);
+  }
+  /** v304: después de entrar con la copia guardada, confirma con el servidor (mismo resultado que esperar antes). */
+  async _recheckUser(account, ref) {
+    const { getDocFromServer } = this.fb.fs;
+    if (typeof getDocFromServer !== 'function') return;
+    let snap;
+    try { snap = await getDocFromServer(ref); } catch { return; }
+    if (this.auth?.currentUser?.uid !== account.uid || !this.user) return;
+    const data = snap.exists() ? (snap.data() || {}) : null;
+    const denied = !data || data.active === false || (data.role !== 'admin' && data.role !== 'organizer');
+    if (denied) {
+      const { signOut } = await import(`${FB}/firebase-auth.js`);
+      try { await signOut(this.auth); } catch { /* ya salió */ }
+      this.user = null;
+      this.error = snap.exists() || sameAdminEmail(account.email) ? 'Esta cuenta está desactivada.' : 'Esa cuenta no está habilitada. Pedile al administrador que te cree un usuario.';
+      this._emit();
+      location.reload();
+      return;
+    }
+    const next = publicUser(account.uid, data);
+    if (JSON.stringify(next) !== JSON.stringify(this.user)) {
+      this.user = next;
+      this._emit();
+    }
   }
   _watch() {
     if (this._unwatch) this._unwatch();

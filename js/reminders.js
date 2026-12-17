@@ -2,7 +2,7 @@
 // confirmar.html y las pruebas. No abre WhatsApp ni escribe en Firestore.
 import { attendanceWhen, clockTime, confirmScheduleText, confirmSlotLabel, labelDate, todayISO, toEpoch } from './dates.js';
 import { sameOrganizer } from './organizers.js';
-import { givenName, nickOf, ownRosterEntry, personKey, personKeys, sharePersonKey, rosterBase, rosterHolderIds, rosterNameFor, visibleRosterPhone } from './roster.js';
+import { givenName, nickOf, ownRosterEntry, personKey, personKeys, sharePersonKey, rosterBase, rosterHolderIds, rosterNameFor, rowById, visibleRosterPhone } from './roster.js';
 import { playerAccess } from './access.js';
 import { waSendUrl } from './phone.js';
 import { PRODUCTION_ORIGIN, publicAppOrigin } from './trial.js';
@@ -305,7 +305,7 @@ function selfLinkRowHeldBy(player, roster, uid) {
   const rosterId = String(player?.rosterId || '').trim();
   if (!rosterId || String(player?.signedUpWith || '').trim()) return false;
   if (!sameOrganizer(player?.addedBy, player?.name)) return false;
-  const person = roster.find((item) => item?.id === rosterId);
+  const person = rowById(roster, rosterId);
   return !!person && rosterHolderIds(person).includes(uid);
 }
 
