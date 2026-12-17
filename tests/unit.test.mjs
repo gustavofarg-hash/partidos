@@ -3490,9 +3490,9 @@ test('con jugadores no se borra, el contador sigue y las notas quedan en la fich
   assert.equal(JSON.parse(mem.get('f7c-test-cancel')).matches[empty].playerCount, 0);
   await store.deleteMatch(empty);
   assert.equal(JSON.parse(mem.get('f7c-test-cancel')).matches[empty], undefined);
-  const mid = await store.addMatch({ date: '2026-11-20', time: '21:00', note: '' }, 'Gustavo');
-  const main = await store.addPlayer({ id: mid, date: '2026-11-20', capacity: 14 }, { name: 'Teo', phone: '5491166662222' }, 'Gustavo');
-  await store.addPlayer({ id: mid, date: '2026-11-20', capacity: 14 }, { name: 'Espera', phone: '' }, 'Gustavo', { waiting: true });
+  const mid = await store.addMatch({ date: '2099-11-20', time: '21:00', note: '' }, 'Gustavo');
+  const main = await store.addPlayer({ id: mid, date: '2099-11-20', capacity: 14 }, { name: 'Teo', phone: '5491166662222' }, 'Gustavo');
+  await store.addPlayer({ id: mid, date: '2099-11-20', capacity: 14 }, { name: 'Espera', phone: '' }, 'Gustavo', { waiting: true });
   let db = JSON.parse(mem.get('f7c-test-cancel'));
   assert.equal(db.matches[mid].playerCount, 2);
   await assert.rejects(() => store.deleteMatch(mid), (err) => err.code === 'has-players');
@@ -3757,7 +3757,7 @@ test('no se cancela un partido que ya entró al historial', async () => {
   };
   const store = createDemoStore();
   const played = await store.addMatch({ date: '2026-10-11', time: '19:00', note: 'Viejo' }, 'Gustavo');
-  const ahead = await store.addMatch({ date: '2026-11-20', time: '21:00', note: 'Futuro' }, 'Gustavo');
+  const ahead = await store.addMatch({ date: '2099-11-20', time: '21:00', note: 'Futuro' }, 'Gustavo');
   await assert.rejects(() => store.updateMatch(played, { cancelled: true, notes: 'Se suspendió' }, 'Gustavo'), /ya se jugó/);
   await store.updateMatch(played, { notes: 'Se puede anotar' }, 'Gustavo');
   await store.updateMatch(ahead, { cancelled: true, notes: 'Lluvia' }, 'Gustavo');
@@ -4056,7 +4056,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v301');
+  assert.equal(version, 'f7c-v302');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);

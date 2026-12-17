@@ -145,7 +145,7 @@ test('la app: formulario con aviso, nota por organizador, validación al guardar
 });
 
 test('versión: v294 deja el worker sin CACHE_REV; las reglas no se tocaron para v293b', () => {
-  assert.match(sw, /const VERSION = 'f7c-v301';/);
+  assert.match(sw, /const VERSION = 'f7c-v302';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
   assert.doesNotMatch(rules, /v293b/);
 });
