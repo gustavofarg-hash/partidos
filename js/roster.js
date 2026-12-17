@@ -30,6 +30,31 @@ export function tickIndex(name, list, build, extra = []) {
   return value;
 }
 
+// v303: la primera ficha con esa identidad de teléfono (como find), con un índice por tarea.
+// Con miles de fichas, buscar por teléfono recorriendo la lista por cada jugador era lo más lento.
+const PHONE_ROW_FILTERS = {
+  any: () => true,
+  id: (item) => !!item?.id,
+  visible: (item) => !!item?.id && (item.ownView === true || item.ownName === true),
+  own: (item) => !!item?.id && item.ownView === true,
+};
+export function rowByPhone(list, key, kind = 'any') {
+  const wanted = String(key || '');
+  if (!wanted) return null;
+  const ok = PHONE_ROW_FILTERS[kind] || PHONE_ROW_FILTERS.any;
+  if (!Array.isArray(list)) return (list || []).find?.((item) => item && ok(item) && phoneIdentity(item) === wanted) || null;
+  const map = tickIndex('rowByPhone:' + kind, list, () => {
+    const byKey = new Map();
+    for (const item of list) {
+      if (!item || !ok(item)) continue;
+      const found = phoneIdentity(item);
+      if (found && !byKey.has(found)) byKey.set(found, item);
+    }
+    return byKey;
+  });
+  return map.get(wanted) || null;
+}
+
 /** v302: la primera fila con ese id (como find), con un índice por tarea. */
 export function rowById(list, id) {
   if (!Array.isArray(list)) return (list || []).find?.((item) => item?.id === id) || null;
@@ -301,12 +326,12 @@ export function visibleRosterOf(player, roster) {
   const list = roster || [];
   const id = String(player?.rosterId || '').trim();
   if (id) {
-    const byId = list.find((item) => item?.id === id);
+    const byId = rowById(list, id);
     if (byId && (byId.ownView === true || byId.ownName === true)) return byId;
   }
   const key = phoneIdentity(player);
   if (!key) return null;
-  return list.find((item) => item?.id && (item.ownView === true || item.ownName === true) && phoneIdentity(item) === key) || null;
+  return rowByPhone(list, key, 'visible');
 }
 
 /** La ficha que este organizador tiene en su agenda para ese jugador del partido. */
@@ -314,12 +339,12 @@ export function ownRosterOf(player, roster) {
   const list = roster || [];
   const id = String(player?.rosterId || '').trim();
   if (id) {
-    const byId = list.find((item) => item?.id === id);
+    const byId = rowById(list, id);
     if (byId) return byId.ownView === true ? byId : null;
   }
   const key = phoneIdentity(player);
   if (!key) return null;
-  return list.find((item) => item?.id && item.ownView === true && phoneIdentity(item) === key) || null;
+  return rowByPhone(list, key, 'own');
 }
 
 /**
@@ -359,10 +384,10 @@ export function nickOf(player, roster) {
   const own = cleanShortName(player?.shortName);
   if (own) return own;
   const list = roster || [];
-  const person = player?.rosterId ? list.find((item) => item?.id === player.rosterId) : null;
+  const person = player?.rosterId ? rowById(list, player.rosterId) : null;
   if (person) return cleanShortName(person.shortName);
   const key = phoneIdentity(player);
-  const same = key ? list.find((item) => item?.id && phoneIdentity(item) === key) : null;
+  const same = key ? rowByPhone(list, key, 'id') : null;
   return cleanShortName(same?.shortName);
 }
 
@@ -381,7 +406,7 @@ export function givenName(player, roster) {
   if (nick) return nick;
   const list = roster || [];
   const id = String(player?.rosterId || '').trim();
-  const person = visibleRosterOf(player, list) || (id ? list.find((item) => item?.id === id) : null);
+  const person = visibleRosterOf(player, list) || (id ? rowById(list, id) : null);
   const source = String(person?.name || player?.name || '').trim().replace(/\s+/g, ' ');
   return source.split(' ').filter(Boolean)[0] || '';
 }
@@ -485,7 +510,11 @@ export function withHolder(person, uid) {
 }
 
 export function rosterForOrganizer(roster, actor) {
-  return (roster || []).filter((person) => rosterHeldBy(person, actor));
+  const list = roster || [];
+  if (!Array.isArray(list)) return list.filter((person) => rosterHeldBy(person, actor));
+  // v303: una vez por tarea (se pedía por cada jugador de cada partido en pantalla).
+  return tickIndex('rosterForOrganizer', list, () => list.filter((person) => rosterHeldBy(person, actor)),
+    [String(actor?.uid || ''), String(actor?.name || '')]);
 }
 
 /**
@@ -552,7 +581,7 @@ export function rosterIdForSuspension(roster, source) {
   if (!source?.matchId && source?.id && (roster || []).some((item) => item?.id === source.id)) return source.id;
   const key = phoneIdentity(source);
   if (!key) return listed;
-  return (roster || []).find((item) => phoneIdentity(item) === key)?.id || listed;
+  return rowByPhone(roster || [], key)?.id || listed;
 }
 
 export function activeSuspensions(suspensions, rosterId) {
@@ -583,13 +612,13 @@ export function blockingSuspensions(suspensions, match, rosterId) {
 export function rosterByPhone(roster, phone) {
   const key = phoneIdentity({ phone });
   if (!key) return null;
-  return (roster || []).find((person) => phoneIdentity(person) === key) || null;
+  return rowByPhone(roster || [], key);
 }
 
 export function rosterByIdentity(roster, key) {
   const id = String(key || '').trim();
   if (!id) return null;
-  return (roster || []).find((person) => phoneIdentity(person) === id) || null;
+  return rowByPhone(roster || [], id);
 }
 
 /**
@@ -601,12 +630,12 @@ export function visibleRosterPhone(player, roster, actor) {
   const mine = rosterForOrganizer(roster, actor);
   const id = String(player?.rosterId || '').trim();
   if (id) {
-    const byId = mine.find((person) => person.id === id);
+    const byId = rowById(mine, id);
     if (byId) return String(byId.phone || '').trim();
   }
   const key = phoneIdentity(player);
   if (!key) return '';
-  const byPhone = mine.find((person) => phoneIdentity(person) === key);
+  const byPhone = rowByPhone(mine, key);
   return String(byPhone?.phone || '').trim();
 }
 
