@@ -111,14 +111,43 @@ export function followRosterRedirect(id, redirects) {
  * Contacto de esta ficha para este organizador.
  * Si el suyo quedó en el id del duplicado (redirigido), usa ese: no ve el número del otro.
  */
+// v303: índice de contactos por ficha final (después de seguir rosterRedirects). Se arma una vez por
+// lista de contactos y redirecciones, no una vez por ficha (eran Jugadores × contactos vueltas).
+const contactIndexMemo = new WeakMap();
+function contactIndex(contacts, redirects) {
+  const hit = contactIndexMemo.get(contacts);
+  if (hit && hit.redirects === redirects) return hit;
+  const order = new Map();
+  const byInto = new Map();
+  let at = 0;
+  for (const [id, contact] of Object.entries(contacts)) {
+    order.set(id, at++);
+    if (!contact) continue;
+    const into = followRosterRedirect(id, redirects) || id;
+    let list = byInto.get(into);
+    if (!list) byInto.set(into, (list = []));
+    list.push(id);
+  }
+  const built = { redirects, order, byInto };
+  contactIndexMemo.set(contacts, built);
+  return built;
+}
+
 export function contactForRoster(rosterId, contacts, redirects, uid) {
   const target = followRosterRedirect(rosterId, redirects) || String(rosterId || '');
   const mapped = [];
-  for (const [id, contact] of Object.entries(contacts || {})) {
-    if (!contact) continue;
-    const into = followRosterRedirect(id, redirects) || id;
-    if (id !== rosterId && id !== target && into !== target) continue;
-    mapped.push({ id, contact, exact: id === rosterId || id === target });
+  if (contacts && typeof contacts === 'object') {
+    const index = contactIndex(contacts, redirects);
+    const ids = new Set(index.byInto.get(target) || []);
+    for (const id of [rosterId, target]) if (typeof id === 'string' && index.order.has(id)) ids.add(id);
+    const ordered = [...ids].sort((a, b) => index.order.get(a) - index.order.get(b));
+    for (const id of ordered) {
+      const contact = contacts[id];
+      if (!contact) continue;
+      const into = followRosterRedirect(id, redirects) || id;
+      if (id !== rosterId && id !== target && into !== target) continue;
+      mapped.push({ id, contact, exact: id === rosterId || id === target });
+    }
   }
   const pick = (rows) => (rows.find((row) => row.exact) || rows[0])?.contact || null;
   const mine = (row) => uid && (row.contact.ownerUid === uid

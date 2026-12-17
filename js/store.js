@@ -96,6 +96,8 @@ import { blocksProductionFirebase, isTrialPage } from './trial.js';
 import { toEpoch, todayISO } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
+// v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
+const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
 import { creditDocId, nextCredit } from './credit.js';
@@ -806,6 +808,27 @@ function withBehaviorFlight(store, key, job) {
 function actorRecord(user) {
   const role = user?.role === 'admin' ? 'admin' : (user?.role === 'organizer' ? 'organizer' : '');
   return { uid: user?.uid || '', name: user?.name || '', role };
+}
+
+/** v303: copias de link ya escritas desde este teléfono (por organizador). */
+function mirrorStore(uid) {
+  const key = 'f7c-link-mirrors:' + String(uid || '');
+  let map = {};
+  try { map = JSON.parse(globalThis.localStorage?.getItem(key) || '{}') || {}; } catch { map = {}; }
+  if (!map || typeof map !== 'object' || Array.isArray(map)) map = {};
+  return {
+    map,
+    save() {
+      try { globalThis.localStorage?.setItem(key, JSON.stringify(map)); } catch { /* sin guardar: la próxima vez se reescriben */ }
+    },
+  };
+}
+
+/** v303: desde cuándo puede haber un Guardar con este jugador: su alta, menos un día de margen. */
+export function payBatchFloor(player) {
+  const stamps = [player?.createdAt, player?.rosterAt].map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  if (!stamps.length) return 0;
+  return Math.max(0, Math.min(...stamps) - 864e5);
 }
 
 function presentPayBatch(id, row) {
@@ -3142,6 +3165,14 @@ export class FirebaseStore {
     this._named = {};
     this._dropRoster();
     this._rosterKey = '';
+    if (this._pcTimer) clearTimeout(this._pcTimer);
+    if (this._pcPublish) clearTimeout(this._pcPublish);
+    if (this._pcWait) clearTimeout(this._pcWait);
+    this._pcWait = 0;
+    this._pcTimer = 0;
+    this._pcPublish = 0;
+    this._pcIds = null;
+    this._pcChunks = [];
   }
   _swap(name, un) {
     const prev = this._named?.[name];
@@ -3279,15 +3310,27 @@ export class FirebaseStore {
     const locks = this.state.rosterLocks || {};
     const seen = this._mirrorSeen || (this._mirrorSeen = {});
     const { doc, setDoc } = this.fs;
+    // v303: la copia ya escrita (misma clave y mismos datos) se recuerda en el teléfono: al volver a abrir la
+    // app no se reescriben todas. Y la ficha se busca en un índice, no recorriendo Jugadores por cada link.
+    const stored = mirrorStore(this.actor.uid);
+    const byId = new Map((this.state.roster || []).map((row) => [row.id, row]));
+    let dirty = false;
     for (const [id, key] of Object.entries(locks)) {
-      const person = (this.state.roster || []).find((row) => row.id === id);
+      const person = byId.get(id);
       if (!person || !canResetLink(person, this.actor)) continue;
       const last = seen[id];
       if (last && last.key === key && sameMirror(last.person, person)) continue;
-      seen[id] = { key, person: rosterMirror(person) };
-      try { await setDoc(doc(this.db, 'rosterLinks', id, 'k', key), rosterMirror(person)); }
-      catch (error) { console.error(error?.code || 'sin-codigo', error); delete seen[id]; }
+      const mirror = rosterMirror(person);
+      const stamp = key + '|' + JSON.stringify(mirror);
+      seen[id] = { key, person: mirror };
+      if (stored.map[id] === stamp) continue;
+      try {
+        await setDoc(doc(this.db, 'rosterLinks', id, 'k', key), mirror);
+        stored.map[id] = stamp;
+        dirty = true;
+      } catch (error) { console.error(error?.code || 'sin-codigo', error); delete seen[id]; }
     }
+    if (dirty) stored.save();
   }
   shareOrganizer(token) {
     const id = String(token || '').trim();
@@ -3911,7 +3954,10 @@ export class FirebaseStore {
     const priority = kind === 'matches' ? ['opened', 'history', 'upcoming', 'roster'] : ['broad', 'narrow', 'roster'];
     this.state[kind] = mergeDocsById(this._buckets[kind] || {}, priority);
     this._emit();
-    if (kind === 'players') this._migrateContacts();
+    if (kind === 'players') {
+      this._migrateContacts();
+      this._syncPlayerContacts();
+    }
   }
   _dropRosterDocs() {
     for (const un of this._rosterDocUnsubs || []) {
@@ -4423,13 +4469,9 @@ export class FirebaseStore {
       this.state.behavior = [];
       this._emit();
     });
-    watch('pay-batches', collection(this.db, 'payBatches'), null, (snap) => {
-      this.state.payBatches = snap.docs.map((d) => presentPayBatch(d.id, d.data()));
-      this._emit();
-    }, () => {
-      this.state.payBatches = [];
-      this._emit();
-    });
+    // v303: los Guardar (payBatches) ya no se escuchan enteros al abrir: solo se usan al anular o
+    // recibir un «Transfiere después», y ahí se leen los de ese jugador (loadPayBatchesFor).
+    this.state.payBatches = [];
     watch('roster', collection(this.db, 'roster'), null, (snap) => {
       // v249: cada organizador ve su propio nombre y apodo (names.{uid}).
       this.state.roster = snap.docs.map((d) => rosterSeenBy({ id: d.id, ...d.data() }, this.actor));
@@ -4564,38 +4606,142 @@ export class FirebaseStore {
       if (e?.code === 'permission-denied') { this._contactsLive = false; return; }
       console.error(e);
     };
-    if (uid) {
-      const ownerPlayers = onSnapshot(query(collection(this.db, 'playerContacts'), where('ownerUid', '==', uid)), (snap) => {
-        this._contactBuckets.playerOwner = takeMap(snap);
+    // v303: los teléfonos de Jugadores (rosterContacts) en una sola consulta: los míos, los visibles y los
+    // que puedo leer. Antes eran tres y un mismo contacto se leía dos veces.
+    const { or, and, documentId } = this.fs;
+    const canOr = typeof or === 'function' && typeof and === 'function' && typeof documentId === 'function';
+    const legacyRoster = () => {
+      if (uid) {
+        this._swap('contacts-owner-roster', onSnapshot(query(collection(this.db, 'rosterContacts'), where('ownerUid', '==', uid)), (snap) => {
+          this._contactBuckets.rosterOwner = takeMap(snap);
+          mergeContacts();
+        }, contactErr));
+        this._swap('contacts-readers', onSnapshot(query(collection(this.db, 'rosterContacts'), where('readers', 'array-contains', uid)), (snap) => {
+          this._contactBuckets.rosterReaders = takeMap(snap);
+          mergeContacts();
+        }, contactErr));
+      }
+      this._swap('contacts-shared-roster', onSnapshot(query(collection(this.db, 'rosterContacts'), where('visibleToAll', '==', true)), (snap) => {
+        this._contactBuckets.rosterShared = takeMap(snap);
         mergeContacts();
-      }, contactErr);
-      const ownerRoster = onSnapshot(query(collection(this.db, 'rosterContacts'), where('ownerUid', '==', uid)), (snap) => {
-        this._contactBuckets.rosterOwner = takeMap(snap);
-        mergeContacts();
-      }, contactErr);
-      this._swap('contacts-owner-players', ownerPlayers);
-      this._swap('contacts-owner-roster', ownerRoster);
-    }
-    const sharedPlayers = onSnapshot(
-      query(collection(this.db, 'playerContacts'), where('visibleToAll', '==', true), where('viewers', 'array-contains-any', accessIds)),
-      (snap) => { this._contactBuckets.playerShared = takeMap(snap); mergeContacts(); },
-      contactErr,
-    );
-    const sharedRoster = onSnapshot(
-      query(collection(this.db, 'rosterContacts'), where('visibleToAll', '==', true)),
-      (snap) => { this._contactBuckets.rosterShared = takeMap(snap); mergeContacts(); },
-      contactErr,
-    );
-    const readerRoster = uid
-      ? onSnapshot(
-        query(collection(this.db, 'rosterContacts'), where('readers', 'array-contains', uid)),
-        (snap) => { this._contactBuckets.rosterReaders = takeMap(snap); mergeContacts(); },
+      }, contactErr));
+    };
+    const legacyPlayers = () => {
+      // Sin or()/documentId() (SDK viejo) o si la consulta nueva falla: como antes, todos los playerContacts que puedo leer.
+      if (uid) {
+        this._swap('contacts-owner-players', onSnapshot(query(collection(this.db, 'playerContacts'), where('ownerUid', '==', uid)), (snap) => {
+          this._contactBuckets.playerOwner = takeMap(snap);
+          mergeContacts();
+        }, contactErr));
+      }
+      this._swap('contacts-shared-players', onSnapshot(
+        query(collection(this.db, 'playerContacts'), where('visibleToAll', '==', true), where('viewers', 'array-contains-any', accessIds)),
+        (snap) => { this._contactBuckets.playerShared = takeMap(snap); mergeContacts(); },
         contactErr,
-      )
-      : null;
-    this._swap('contacts-shared-players', sharedPlayers);
-    this._swap('contacts-shared-roster', sharedRoster);
-    if (readerRoster) this._swap('contacts-readers', readerRoster);
+      ));
+    };
+    // Si Firestore rechaza una consulta nueva (falta un índice, reglas, etc.), se vuelve a las de antes;
+    // si esas también se rechazan, queda el manejo de siempre (contactErr).
+    const fallsBack = (e) => !!e;
+    if (uid && canOr) {
+      const allRoster = onSnapshot(
+        query(collection(this.db, 'rosterContacts'), or(
+          where('ownerUid', '==', uid),
+          where('visibleToAll', '==', true),
+          where('readers', 'array-contains', uid),
+        )),
+        (snap) => { this._contactBuckets.rosterShared = takeMap(snap); mergeContacts(); },
+        (e) => {
+          if (!fallsBack(e)) { contactErr(e); return; }
+          console.warn('rosterContacts: vuelvo a las consultas de antes', e?.code || e);
+          this._swap('contacts-roster', null);
+          this._contactBuckets.rosterShared = [];
+          legacyRoster();
+        },
+      );
+      this._swap('contacts-roster', allRoster);
+    } else {
+      legacyRoster();
+    }
+    if (!canOr) {
+      legacyPlayers();
+      return;
+    }
+    // v303: los teléfonos de los anotados (playerContacts) ya no se leen enteros: solo los de los jugadores
+    // cargados, de a 30 por consulta (ver _syncPlayerContacts).
+    this._pcMerge = (rows) => { this._contactBuckets.playerOwner = rows; mergeContacts(); };
+    this._pcErr = (e) => {
+      if (!fallsBack(e) || !this._pcIds) { contactErr(e); return; }
+      console.warn('playerContacts: vuelvo a las consultas de antes', e?.code || e);
+      for (let i = 0; i < this._pcChunks.length; i += 1) this._swap('contacts-players-' + i, null);
+      this._pcIds = null;
+      this._pcChunks = [];
+      this._pcMerge = null;
+      this._contactBuckets.playerOwner = [];
+      legacyPlayers();
+    };
+    this._pcIds = new Set();
+    this._pcChunks = [];
+    this._syncPlayerContacts();
+  }
+  /** v303: escucha los playerContacts de los jugadores cargados que todavía no se pidieron. */
+  _syncPlayerContacts() {
+    if (!this.fs || this._guest || !this._pcIds || !this._pcMerge) return;
+    if (this._pcTimer) return;
+    const run = () => {
+      this._pcTimer = 0;
+      if (!this._pcIds) return;
+      // Primero la lista (partidos, anotados y Jugadores); los teléfonos después, sin demorar el primer dibujo.
+      if (!this.state.playersReady || !this.state.matchesReady || !this.state.rosterReady) {
+        if (!this._pcWait) this._pcWait = setTimeout(() => { this._pcWait = 0; this._syncPlayerContacts(); }, 400);
+        return;
+      }
+      const uid = this.actor?.uid || '';
+      // Mío: todos los ids. Ajeno y visible: solo los que el jugador dice que son de otro (phoneOwnerUid),
+      // así un mismo contacto no se lee dos veces. Con viewers '*' o con mi uid, según el partido.
+      const own = [];
+      const star = [];
+      const mine = [];
+      for (const player of this.state.players || []) {
+        const id = String(player?.id || '');
+        if (!id || this._pcIds.has(id) || player.hasPhone === false) continue;
+        this._pcIds.add(id);
+        if (uid) own.push(id);
+        const owner = String(player.phoneOwnerUid || '').trim();
+        if (uid && owner === uid) continue;
+        const viewers = Array.isArray(player.viewers) ? player.viewers : null;
+        if (!viewers || viewers.includes(EVERYONE)) star.push(id);
+        else if (uid && viewers.includes(uid)) mine.push(id);
+        else star.push(id);
+      }
+      if (!own.length && !star.length && !mine.length) return;
+      const { collection, query, where, onSnapshot, documentId } = this.fs;
+      // Varias consultas llegan juntas: un solo aviso por tanda.
+      const publish = () => {
+        if (this._pcPublish) return;
+        this._pcPublish = setTimeout(() => {
+          this._pcPublish = 0;
+          if (this._pcMerge && this._pcIds) this._pcMerge(this._pcChunks.flat());
+        }, 0);
+      };
+      const listen = (ids, ...filters) => {
+        for (const chunk of chunkList(ids, PLAYER_CONTACT_CHUNK)) {
+          const index = this._pcChunks.length;
+          this._pcChunks.push([]);
+          const q = query(collection(this.db, 'playerContacts'), ...filters, where(documentId(), 'in', chunk));
+          const un = onSnapshot(q, (snap) => {
+            this._pcChunks[index] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            publish();
+          }, (e) => { if (this._pcErr) this._pcErr(e); });
+          this._swap('contacts-players-' + index, un);
+        }
+      };
+      if (own.length) listen(own, where('ownerUid', '==', uid));
+      if (star.length) listen(star, where('visibleToAll', '==', true), where('viewers', 'array-contains', EVERYONE));
+      if (mine.length) listen(mine, where('visibleToAll', '==', true), where('viewers', 'array-contains', uid));
+    };
+    if (typeof setTimeout === 'function') this._pcTimer = setTimeout(run, 0);
+    else run();
   }
   _onListenError(e, extra) {
     const plan = listenDeniedPlan({
@@ -4667,12 +4813,30 @@ export class FirebaseStore {
       confirmations = confirmations.filter((card) => ids.has(card.matchId) || (!known.has(card.matchId) && canView({ viewers: card.viewers }, uid)));
     }
     const uidView = uid || '';
-    const shown = players.map((player) => attachPhone(player, this.state.playerContacts?.[player.id], uidView));
-    const roster = (this.state.roster || []).map((person) => {
-      const { notes: _notes, ...rest } = person;
-      const contact = contactForRoster(person.id, this.state.rosterContacts, this.state.rosterRedirects, uidView);
-      return attachPhone(rest, contact, uidView);
+    // v303: la copia con teléfono de cada jugador y de Jugadores se rehace solo si cambió la fila o su
+    // contacto. Antes se rehacía todo en cada aviso del store (decenas por segundo al cargar).
+    const shownMemo = this._shownMemo || (this._shownMemo = new WeakMap());
+    const shown = players.map((player) => {
+      const contact = this.state.playerContacts?.[player.id];
+      const hit = shownMemo.get(player);
+      if (hit && hit.contact === contact && hit.uid === uidView) return hit.out;
+      const out = attachPhone(player, contact, uidView);
+      shownMemo.set(player, { contact, uid: uidView, out });
+      return out;
     });
+    const rosterMemo = this._rosterViewMemo;
+    let roster;
+    if (rosterMemo && rosterMemo.roster === this.state.roster && rosterMemo.contacts === this.state.rosterContacts
+      && rosterMemo.redirects === this.state.rosterRedirects && rosterMemo.uid === uidView) {
+      roster = rosterMemo.out;
+    } else {
+      roster = (this.state.roster || []).map((person) => {
+        const { notes: _notes, ...rest } = person;
+        const contact = contactForRoster(person.id, this.state.rosterContacts, this.state.rosterRedirects, uidView);
+        return attachPhone(rest, contact, uidView);
+      });
+      this._rosterViewMemo = { roster: this.state.roster, contacts: this.state.rosterContacts, redirects: this.state.rosterRedirects, uid: uidView, out: roster };
+    }
     const { playerContacts: _playerContacts, rosterContacts: _rosterContacts, ...rest } = this.state;
     const bounds = this._historyBounds || historyBounds(this._historyFilter);
     const history = (this._buckets.matches?.history || [])
@@ -5803,12 +5967,41 @@ export class FirebaseStore {
     while ((this.state.payBatches || []).some((row) => row.id === idOf(at))) at += 1;
     const id = idOf(at);
     await setDoc(doc(this.db, 'payBatches', id), { ownerUid: uid, at, payload });
+    this._putPayBatches([presentPayBatch(id, { ownerUid: uid, at, payload })]);
     return id;
   }
   async deletePayBatch(id) {
     if (!id) return;
     const { doc, deleteDoc } = this.fs;
     await deleteDoc(doc(this.db, 'payBatches', id));
+    this.state.payBatches = (this.state.payBatches || []).filter((row) => row.id !== id);
+    this._emit();
+  }
+  _putPayBatches(rows) {
+    const byId = new Map((this.state.payBatches || []).map((row) => [row.id, row]));
+    for (const row of rows || []) if (row?.id) byId.set(row.id, row);
+    this.state.payBatches = [...byId.values()];
+    this._emit();
+  }
+  /**
+   * v303: los Guardar que pueden incluir a este jugador. Un Guardar es siempre posterior al alta del jugador,
+   * así que alcanza con leer los de esa fecha en adelante (un día de margen por relojes distintos).
+   */
+  async loadPayBatchesFor(player) {
+    if (!this.fs || this._guest || !this.actor?.uid) return this.state.payBatches || [];
+    const { collection, query, where, getDocs } = this.fs;
+    const floor = payBatchFloor(player);
+    try {
+      const snap = await getDocs(query(collection(this.db, 'payBatches'), where('at', '>=', floor)));
+      // Los que se borraron (anulados) desde la última lectura salen de la lista.
+      const fresh = snap.docs.map((d) => presentPayBatch(d.id, d.data()));
+      const ids = new Set(fresh.map((row) => row.id));
+      this.state.payBatches = (this.state.payBatches || []).filter((row) => !(row.at >= floor) || ids.has(row.id));
+      this._putPayBatches(fresh);
+    } catch (error) {
+      console.error(error?.code || 'sin-codigo', error);
+    }
+    return this.state.payBatches || [];
   }
   async logPlayerPago(playerId, line) {
     const player = this.state.players.find((item) => item.id === playerId);
@@ -6946,7 +7139,15 @@ export class FirebaseStore {
         n += 1;
       }
     }
-    for (const [id, item] of Object.entries(this.state.playerContacts || {})) {
+    // v303: los playerContacts cargados son solo los de los jugadores en pantalla. Los míos con ese número
+    // se leen acá (todos, como antes).
+    const own = { ...(this.state.playerContacts || {}) };
+    if (key && this.fs.getDocs) {
+      const { collection, query, where, getDocs } = this.fs;
+      const snap = await getDocs(query(collection(this.db, 'playerContacts'), where('ownerUid', '==', uid), where('phoneKey', '==', key)));
+      for (const item of snap.docs) own[item.id] = { id: item.id, ...item.data() };
+    }
+    for (const [id, item] of Object.entries(own)) {
       if (item.ownerUid === uid && item.phoneKey === key) {
         batch.update(doc(this.db, 'playerContacts', id), { visibleToAll: want });
         batch.update(doc(this.db, 'players', id), { phoneShared: want, updatedAt: now });
