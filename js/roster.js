@@ -480,11 +480,22 @@ export function rosterHeldBy(person, actor) {
   return owner !== '' && owner === foldText(actor?.name);
 }
 
-/** create, duplicate (el mismo organizador) o link (otro organizador, la misma ficha). */
-export function rosterPhoneAction(existing, actor) {
+/** create, duplicate (el mismo organizador ya ve ese WhatsApp) o link (otro organizador, o ya lo tenía pero lo veía privado). */
+export function rosterPhoneAction(existing, actor, contact = null) {
   if (!existing) return 'create';
-  if (!String(actor?.uid || '').trim()) return 'duplicate';
-  return rosterHeldBy(existing, actor) ? 'duplicate' : 'link';
+  const uid = String(actor?.uid || '').trim();
+  if (!uid) return 'duplicate';
+  if (!rosterHeldBy(existing, actor)) return 'link';
+  // v305: si ya estaba en holders pero el teléfono era de otro y lo veía como privado,
+  // deja vincularlo para sumarse a readers y guardar su propio nombre/apodo.
+  const owner = String(contact?.ownerUid || existing?.phoneOwnerUid || '').trim();
+  const hasVisiblePhone = !!(contact?.phone && (
+    owner === uid
+    || (Array.isArray(contact?.readers) && contact.readers.includes(uid))
+    || contact?.visibleToAll === true
+  )) || (!!String(existing?.phone || '').trim() && existing?.phonePrivate !== true);
+  if (existing?.hasPhone === true && owner && owner !== uid && !hasVisiblePhone) return 'link';
+  return 'duplicate';
 }
 
 /** Notas viejas sin autor: solo el creador de la ficha. Si no hay uid, el único titular. */
