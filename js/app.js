@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v305';
+const APP_VERSION = 'f7c-v306';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -7427,10 +7427,21 @@ function openPhoneForm(person) {
           if (app.profileViaMatchId === person.id) app.profileViaMatchId = kept;
           location.hash = `#/jugador/${encodeURIComponent(kept)}`;
         }
-        for (const player of linked) {
+        // v306: si se unió con una ficha existente y el nombre era el automático del invitado,
+        // el anotado pasa al nombre agendado (no vuelve a «Invitado 1 (…)»).
+        const keptPerson = kept !== person.id ? app.roster.find((row) => row.id === kept) : null;
+        const keptName = keptPerson && isAutoGuestName(name) && !isAutoGuestName(keptPerson.name) ? String(keptPerson.name || '').trim() : '';
+        for (const stale of linked) {
+          const player = app.players.find((row) => row.id === stale.id) || stale;
           if (!canEditPlayer(player, actor())) continue;
-          if (phoneIdentity(player) === phoneIdentity({ phone: parsed.wa }) && player.rosterId === kept) continue;
-          await app.store.updatePlayer(player.id, { phone: parsed.wa, rosterId: kept });
+          const rename = keptName && (isAutoGuestName(player.name) || player.guestAuto === true)
+            ? { name: keptName, guestAuto: false }
+            : {};
+          if (phoneIdentity(player) === phoneIdentity({ phone: parsed.wa }) && player.rosterId === kept) {
+            if (Object.keys(rename).length && String(player.name || '').trim() !== keptName) await app.store.updatePlayer(player.id, rename);
+            continue;
+          }
+          await app.store.updatePlayer(player.id, { phone: parsed.wa, rosterId: kept, ...rename });
         }
       } finally {
         if (app.mergingRosterId === person.id) app.mergingRosterId = '';

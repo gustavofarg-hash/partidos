@@ -369,6 +369,29 @@ function cleanPersonName(value) {
   return capitalizeWords(String(value || '').trim().replace(/\s+/g, ' '));
 }
 
+/**
+ * v306: al unir una ficha con otra que ya tiene ese WhatsApp, un nombre automático de invitado
+ * («Invitado 1 (…)») no pisa el nombre ni el apodo reales de la ficha que queda.
+ * Devuelve los datos a usar para la ficha que queda y el nombre para los anotados que se mudan.
+ */
+function keptMergeData(dup, data, actor) {
+  const typed = cleanPersonName(data?.name ?? '');
+  if (!dup || !typed || !isAutoGuestName(typed)) return { data, name: typed, kept: false };
+  const seen = rosterSeenBy(dup, actor) || dup;
+  const name = cleanPersonName(seen.name || dup.name || '');
+  if (!name || isAutoGuestName(name)) return { data, name: typed, kept: false };
+  const next = { ...(data || {}), name };
+  if ('shortName' in next) next.shortName = cleanShortName(seen.shortName || '');
+  return { data: next, name, kept: true };
+}
+
+/** v306: el anotado que pasa del nombre automático de invitado al nombre agendado deja de ser invitado automático. */
+function guestAutoOffPatch(player, name) {
+  if (!name || isAutoGuestName(name)) return {};
+  if (player?.invitedBy || player?.guestAuto === true || isAutoGuestName(player?.name)) return { guestAuto: false };
+  return {};
+}
+
 function rosterPlayers(db) {
   const contacts = db.contacts?.players || {};
   return Object.entries(db.players || {}).map(([id, row]) => ({
@@ -1880,13 +1903,15 @@ class LocalStore {
   }
   _absorbRoster(db, fromId, intoId, data) {
     if (!db.roster[fromId] || !db.roster[intoId] || fromId === intoId) return intoId;
+    // v306: un nombre automático de invitado no pisa el nombre agendado.
+    data = keptMergeData(db.roster[intoId], data, this.actor).data;
     const name = cleanPersonName(data?.name ?? rosterNameFor(db.roster[intoId], this.actor?.uid).name);
     this._joinRoster(db, intoId, data);
     const now = Date.now();
     for (const player of Object.values(db.players || {})) {
       if (player?.rosterId !== fromId) continue;
       player.rosterId = intoId;
-      if (name) player.name = name;
+      if (name) Object.assign(player, { name }, guestAutoOffPatch(player, name));
       player.updatedAt = now;
     }
     const into = db.roster[intoId];
@@ -6367,7 +6392,8 @@ export class FirebaseStore {
     if (!alreadyHeld) next.holders = withHolder(existing, uid);
     // v249: el nombre y el apodo que escribió quedan como suyos (names.{uid}).
     // name y shortName de la ficha no se tocan: la agenda del otro no cambia.
-    const entry = rosterLinkEntry(existing, uid, data);
+    // v306: «Invitado 1 (…)» no queda como nombre propio: se toma el nombre real de la ficha.
+    const entry = rosterLinkEntry(existing, uid, keptMergeData(existing, data, this.actor).data);
     const name = cleanPersonName(entry.name);
     if (name) next[`names.${uid}`] = { name, shortName: entry.shortName || '' };
     await updateDoc(doc(this.db, 'roster', existing.id), next);
@@ -6389,11 +6415,14 @@ export class FirebaseStore {
     if (!fromId || !intoId || fromId === intoId) return;
     const { doc, updateDoc, writeBatch } = this.fs;
     const now = Date.now();
-    const clean = cleanPersonName(name || '');
+    let clean = cleanPersonName(name || '');
+    // v306: si lo que se mandó es un nombre automático de invitado, los anotados pasan al nombre agendado.
+    const merge = keptMergeData((this.state.roster || []).find((row) => row.id === intoId), { name: clean }, this.actor);
+    if (merge.kept) clean = merge.name;
     for (const player of this.state.players || []) {
       if (player.rosterId !== fromId) continue;
       const patch = { rosterId: intoId, updatedAt: now };
-      if (clean) patch.name = clean;
+      if (clean) Object.assign(patch, { name: clean }, guestAutoOffPatch(player, clean));
       try { await updateDoc(doc(this.db, 'players', player.id), patch); }
       catch (e) { if (e?.code !== 'permission-denied') throw e; }
     }
@@ -6568,13 +6597,15 @@ export class FirebaseStore {
         const kept = dupAction === 'link'
           ? await this._claimRoster(dup, { ...data, phone: canonicalWa(phone) })
           : dup.id;
+        // v306: un nombre automático de invitado no cambia el nombre/apodo de la ficha que queda.
+        const mergeData = keptMergeData(dup, data, this.actor).data;
         if (kept === dup.id && dupAction !== 'link') {
           const { doc, updateDoc, deleteField } = this.fs;
           const next = { updatedAt: Date.now() };
           const change = {};
-          const name = cleanPersonName(data?.name ?? '');
+          const name = cleanPersonName(mergeData?.name ?? '');
           if (name) change.name = name;
-          if ('shortName' in (data || {})) change.shortName = data.shortName;
+          if ('shortName' in (mergeData || {})) change.shortName = mergeData.shortName;
           if (name || 'shortName' in change) firestoreNameFields(rosterNamePlan(dup, this.actor?.uid || '', change, this.actor), next, deleteField, 'shortName' in change);
           await updateDoc(doc(this.db, 'roster', dup.id), next);
         }
