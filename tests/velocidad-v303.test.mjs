@@ -94,10 +94,9 @@ test('v303: al abrir ya no se escuchan enteros payBatches ni playerContacts', ()
   assert.match(store, /if \(!canOr\) \{/);
   // Si una consulta nueva falla en Firestore, vuelve a las consultas de antes (no se pierden teléfonos).
   assert.match(store, /const fallsBack = \(e\) => !!e;/);
-  assert.match(store, /if \(!fallsBack\(e\)\) \{ contactErr\(e\); return; \}[\s\S]*?legacyRoster\(\);/);
   assert.match(store, /this\._pcErr = \(e\) => \{[\s\S]*?legacyPlayers\(\);/);
-  // Los rosterContacts en una sola consulta.
-  assert.match(store, /or\(\s*where\('ownerUid', '==', uid\),\s*where\('visibleToAll', '==', true\),\s*where\('readers', 'array-contains', uid\),?\s*\)/);
+  // v305: rosterContacts usa las 3 consultas directas (ownerUid, readers, visibleToAll).
+  assert.match(store, /legacyRoster\(\);/);
   const app = read('js/app.js');
   assert.match(app, /await loadPayBatchesFor\(fresh\);\n\s*const grouped = onlyPending/);
   assert.match(app, /await loadPayBatchesFor\(current\);\n\s*const peers = pendingPeersOf\(current\)\.peers;/);
@@ -117,10 +116,10 @@ test('v303: Jugadores se muestra de a 60 y suma más sola al llegar al final, co
   assert.match(app, /window\.addEventListener\('scroll', \(\) => rosterNearEnd\(\), \{ passive: true \}\);/);
 });
 
-test('v303: versión f7c-v304', () => {
-  assert.match(read('sw.js'), /f7c-v304/);
+test('v303: versión f7c-v306', () => {
+  assert.match(read('sw.js'), /f7c-v306/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v304/, page);
+    assert.match(read(page), /f7c-v306/, page);
     assert.doesNotMatch(read(page), /f7c-v302/, page);
   }
 });
