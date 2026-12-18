@@ -157,15 +157,16 @@ h2.section:first-child { margin-top: 4px; }
 }
 .owe-toggle .chev { margin-left: auto; width: 16px; height: 16px; flex: none; transition: transform .15s ease; }
 .owe-box.open .chev { transform: rotate(180deg); }
-.owe-list { list-style: none; margin: 0; padding: 0 12px 8px; display: grid; gap: 2px; }
-.owe-list li { font-weight: 700; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+/* v305: minmax(0, 1fr) evita que un nombre largo ensanche toda la columna y empuje «transf. después» y el monto afuera. */
+.owe-list { list-style: none; margin: 0; padding: 0 12px 8px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.owe-list li { min-width: 0; overflow: hidden; font-weight: 700; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 .owe-list .owe-player {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
-  width: 100%; min-height: 32px; padding: 2px 0; border: 0; background: transparent;
+  width: 100%; max-width: 100%; min-width: 0; overflow: hidden; min-height: 32px; padding: 2px 0; border: 0; background: transparent;
   color: inherit; font: inherit; font-weight: 700; font-size: inherit; text-align: left;
 }
-.owe-list b { font-weight: 800; flex: none; }
-/* v296: nombre + «transf. después» + monto en una línea; el nombre largo se corta con «…». */
+.owe-list b { font-weight: 800; flex: none; white-space: nowrap; }
+/* v296/v305: nombre + «transf. después» + monto en una línea; el nombre largo se corta con «…» todo lo que haga falta. */
 .owe-list .owe-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owe-list .owe-name * { white-space: nowrap; }
 .owe-list .owe-mark {

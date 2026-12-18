@@ -2090,8 +2090,10 @@ class LocalStore {
     const db = this._load();
     const phone = data.phone || '';
     const existing = phoneDup(db, 'roster', '', phone);
-    if (existing && rosterPhoneAction(existing, this.actor) === 'duplicate') throw duplicatePhoneError(existing);
-    if (existing && rosterPhoneAction(existing, this.actor) === 'link') {
+    const existingContact = existing ? ensureContacts(db).roster[existing.id] : null;
+    const action = existing ? rosterPhoneAction(existing, this.actor, existingContact) : 'create';
+    if (action === 'duplicate') throw duplicatePhoneError(existing);
+    if (action === 'link') {
       const id = this._joinRoster(db, existing.id, data);
       this._save(db);
       return id;
@@ -4340,17 +4342,31 @@ export class FirebaseStore {
     if (cutoff) constraints.push(where(field, '>=', cutoff));
     constraints.push(orderBy(field, 'desc'), limit(cap));
     const q = query(collection(this.db, kind), ...constraints);
-    const un = onSnapshot(q, (snap) => {
+    // v305: players escucha cambios de metadatos, igual que Próximos. Con caché persistente
+    // caliente, si nada cambió en el servidor no llegaba segundo snapshot y playersReady quedaba
+    // false para siempre (frenando _syncPlayerContacts y los teléfonos del Historial).
+    let had = false;
+    const onNext = (snap) => {
+      const wasReady = this.state.playersReady;
       this._noteSnap(snap);
       if (kind === 'players') {
         const meta = snap.metadata;
         if (meta?.fromCache !== true && meta?.hasPendingWrites !== true) this.state.playersReady = true;
+        if (had && !snap.docChanges().length) {
+          if (!wasReady && this.state.playersReady) {
+            this._emit();
+            this._syncPlayerContacts();
+          }
+          return;
+        }
+        had = true;
       }
       if (!this._buckets[kind]) this._buckets[kind] = {};
       this._buckets[kind].narrow = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       this._buckets[kind].broad = [];
       this._rebuild(kind);
-    }, (e) => {
+    };
+    const onErr = (e) => {
       // Sin índice no se suelta el filtro de fecha: eso leía la colección entera.
       if (e?.code === 'failed-precondition') {
         if (kind === 'players') this.state.playersReady = true;
@@ -4358,7 +4374,10 @@ export class FirebaseStore {
         return;
       }
       this._onListenError(e);
-    });
+    };
+    const un = kind === 'players'
+      ? onSnapshot(q, { includeMetadataChanges: true }, onNext, onErr)
+      : onSnapshot(q, onNext, onErr);
     this._swap(kind, un);
   }
   _listenUsage() {
@@ -4737,26 +4756,10 @@ export class FirebaseStore {
     // Si Firestore rechaza una consulta nueva (falta un índice, reglas, etc.), se vuelve a las de antes;
     // si esas también se rechazan, queda el manejo de siempre (contactErr).
     const fallsBack = (e) => !!e;
-    if (uid && canOr) {
-      const allRoster = onSnapshot(
-        query(collection(this.db, 'rosterContacts'), or(
-          where('ownerUid', '==', uid),
-          where('visibleToAll', '==', true),
-          where('readers', 'array-contains', uid),
-        )),
-        (snap) => { this._contactBuckets.rosterShared = takeMap(snap); mergeContacts(); },
-        (e) => {
-          if (!fallsBack(e)) { contactErr(e); return; }
-          console.warn('rosterContacts: vuelvo a las consultas de antes', e?.code || e);
-          this._swap('contacts-roster', null);
-          this._contactBuckets.rosterShared = [];
-          legacyRoster();
-        },
-      );
-      this._swap('contacts-roster', allRoster);
-    } else {
-      legacyRoster();
-    }
+    // v305: rosterContacts usa las tres consultas directas (ownerUid, readers, visibleToAll),
+    // cada una respaldada por su regla allow list. Con or() + array-contains sobre tres reglas
+    // separadas se perdían teléfonos compartidos por readers en producción.
+    legacyRoster();
     if (!canOr) {
       legacyPlayers();
       return;
@@ -4786,7 +4789,7 @@ export class FirebaseStore {
       this._pcTimer = 0;
       if (!this._pcIds) return;
       // Primero la lista (partidos, anotados y Jugadores); los teléfonos después, sin demorar el primer dibujo.
-      if (!this.state.playersReady || !this.state.matchesReady || !this.state.rosterReady) {
+      if (!this.state.matchesReady || !this.state.rosterReady || (!this.state.playersReady && !(this.state.players || []).length)) {
         if (!this._pcWait) this._pcWait = setTimeout(() => { this._pcWait = 0; this._syncPlayerContacts(); }, 400);
         return;
       }
@@ -6359,7 +6362,9 @@ export class FirebaseStore {
     const { doc, setDoc, updateDoc, deleteDoc } = this.fs;
     const claimId = `${existing.id}_${uid}`;
     await setDoc(doc(this.db, 'rosterClaims', claimId), { phone, rosterId: existing.id });
-    const next = { holders: withHolder(existing, uid), updatedAt: Date.now() };
+    const alreadyHeld = rosterHeldBy(existing, this.actor);
+    const next = { updatedAt: Date.now() };
+    if (!alreadyHeld) next.holders = withHolder(existing, uid);
     // v249: el nombre y el apodo que escribió quedan como suyos (names.{uid}).
     // name y shortName de la ficha no se tocan: la agenda del otro no cambia.
     const entry = rosterLinkEntry(existing, uid, data);
@@ -6526,8 +6531,10 @@ export class FirebaseStore {
   async addRoster(data, who) {
     const phone = canonicalWa(data.phone || '');
     const existing = this._rosterDup(phone, '');
-    if (existing && rosterPhoneAction(existing, this.actor) === 'duplicate') throw duplicatePhoneError(existing);
-    if (existing && rosterPhoneAction(existing, this.actor) === 'link') return this._claimRoster(existing, { ...data, phone });
+    const existingContact = existing ? this.state.rosterContacts?.[existing.id] : null;
+    const action = existing ? rosterPhoneAction(existing, this.actor, existingContact) : 'create';
+    if (action === 'duplicate') throw duplicatePhoneError(existing);
+    if (action === 'link') return this._claimRoster(existing, { ...data, phone });
     const { collection, addDoc, doc, updateDoc, deleteField } = this.fs; const now = Date.now();
     const uid = this.actor?.uid || '';
     const person = {
@@ -6557,10 +6564,11 @@ export class FirebaseStore {
     if ('phone' in (data || {}) && canonicalWa(phone)) {
       const dup = this._rosterDup(phone, id);
       if (dup) {
-        const kept = rosterPhoneAction(dup, this.actor) === 'link'
+        const dupAction = rosterPhoneAction(dup, this.actor, this.state.rosterContacts?.[dup.id]);
+        const kept = dupAction === 'link'
           ? await this._claimRoster(dup, { ...data, phone: canonicalWa(phone) })
           : dup.id;
-        if (kept === dup.id && rosterPhoneAction(dup, this.actor) !== 'link') {
+        if (kept === dup.id && dupAction !== 'link') {
           const { doc, updateDoc, deleteField } = this.fs;
           const next = { updatedAt: Date.now() };
           const change = {};
@@ -6688,7 +6696,7 @@ export class FirebaseStore {
     if ('phone' in patch && canonicalWa(patch.phone)) {
       const dup = this._rosterDup(patch.phone, id);
       if (dup) {
-        const kept = rosterPhoneAction(dup, this.actor) === 'link'
+        const kept = rosterPhoneAction(dup, this.actor, this.state.rosterContacts?.[dup.id]) === 'link'
           ? await this._claimRoster(dup, { ...patch, phone: canonicalWa(patch.phone) })
           : dup.id;
         await this._retargetRoster(id, kept, patch.name);

@@ -308,8 +308,8 @@ test('CDA-43: el ping de partidos nuevos (visibles, desde hoy) y el texto del av
   assert.match(fnIndex, /if \(token && doc\.data\(\)\?\.enabled !== false\) tokens\.push/);
 });
 
-test('versión f7c-v304 y módulos nuevos en el precache', () => {
-  assert.match(sw, /const VERSION = 'f7c-v304';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v304';/);
+test('versión f7c-v305 y módulos nuevos en el precache', () => {
+  assert.match(sw, /const VERSION = 'f7c-v305';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v305';/);
   for (const file of ['js/match-time.js', 'js/overlap.js', 'js/org-colors.js', 'js/self-pay.js', 'js/player-notify.js']) assert.ok(sw.includes(`'${file}'`), file);
 });

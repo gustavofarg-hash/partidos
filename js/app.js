@@ -19,7 +19,7 @@ import {
   needsReminderBanner, playersForOrganizer, promotionMessage, reminderDueAt, reminderLinks, reminderProgress, unconfirmedForReminder,
   withAgendaPhones,
 } from './reminders.js';
-import { PRIVATE_WA_TEXT } from './privacy.js';
+import { PRIVATE_WA_TEXT, followRosterRedirect } from './privacy.js';
 import { playerMoreItems, playerShareTarget } from './player-more.js';
 import { LINK_INVALID_TEXT, canResetLink, linkResetQuestion } from './link-reset.js';
 import { activityNoticeText, activityNotices } from './notify.js';
@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v304';
+const APP_VERSION = 'f7c-v305';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -231,6 +231,8 @@ const app = {
   matches: [],
   players: [],
   roster: [],
+  rosterRedirects: {},
+  mergingRosterId: '',
   rosterError: null,
   organizers: [],
   organizersError: null,
@@ -4968,14 +4970,21 @@ function openRosterForm(person, opts = {}) {
       if (!r.ok) { $('#rf-err').textContent = r.error; return; }
       phone = r.wa;
     }
+    if (person) app.mergingRosterId = person.id;
     const job = person
       ? app.store.updateRoster(person.id, phoneRaw === null ? { name, shortName } : { name, phone, shortName })
       : app.store.addRoster({ name, phone, shortName, phoneShared: $('#wa-share')?.checked === true }, app.who);
     Promise.resolve(job).then((id) => {
       if (!person && id) stageNewRoster(id, { name, phone, shortName });
+      if (person && id && id !== person.id && location.hash.includes(encodeURIComponent(person.id))) {
+        if (app.profileViaMatchId === person.id) app.profileViaMatchId = id;
+        location.hash = `#/jugador/${encodeURIComponent(id)}`;
+      }
       closeSheet();
       toast(person ? 'Jugador actualizado' : 'Guardado en Jugadores');
-    }).catch((err) => rosterFormError(err, 'rf-err'));
+    }).catch((err) => rosterFormError(err, 'rf-err')).finally(() => {
+      if (person && app.mergingRosterId === person.id) app.mergingRosterId = '';
+    });
   };
 }
 
@@ -6185,8 +6194,21 @@ function renderDuplicateSearch() {
 }
 
 function renderProfile(id) {
-  const person = app.roster.find((r) => r.id === id);
-  const fromMatch = app.profileViaMatchId === id;
+  // v305: si la ficha se unió con otra (ej. invitado al que se le carga un WhatsApp ya existente),
+  // sigue rosterRedirects en vez de mostrar un instante «No tenés acceso».
+  const targetId = followRosterRedirect(id, app.rosterRedirects) || id;
+  if (targetId !== id) {
+    if (app.profileViaMatchId === id) app.profileViaMatchId = targetId;
+    if (location.hash === `#/jugador/${encodeURIComponent(id)}` || location.hash === `#/jugador/${id}`) {
+      history.replaceState(null, '', `#/jugador/${encodeURIComponent(targetId)}`);
+    }
+  }
+  const person = app.roster.find((r) => r.id === targetId);
+  if (!person && app.mergingRosterId && (app.mergingRosterId === id || app.mergingRosterId === targetId)) {
+    showGuestLoading();
+    return;
+  }
+  const fromMatch = app.profileViaMatchId === targetId;
   // v252: el link llegó antes que Jugadores: «Cargando…», no «NO TENÉS ACCESO» un instante.
   const linkView = playerLinkView({ person, held: !!person && rosterHeldBy(person, actor()), fromMatch, rosterReady: app.rosterReady });
   if (linkView !== 'profile') {
@@ -7397,15 +7419,21 @@ function openPhoneForm(person) {
     if (!parsed.ok) { $('#phone-err').textContent = parsed.error; return; }
     const linked = app.players.filter((player) => playerMatchesPerson(player, person));
     closeSheet();
+    app.mergingRosterId = person.id;
     run((async () => {
-      const kept = await app.store.updateRoster(person.id, { name, phone: parsed.wa }) || person.id;
-      for (const player of linked) {
-        if (!canEditPlayer(player, actor())) continue;
-        if (phoneIdentity(player) === phoneIdentity({ phone: parsed.wa }) && player.rosterId === kept) continue;
-        await app.store.updatePlayer(player.id, { phone: parsed.wa, rosterId: kept });
-      }
-      if (kept !== person.id && location.hash.includes(encodeURIComponent(person.id))) {
-        location.hash = `#/jugador/${encodeURIComponent(kept)}`;
+      try {
+        const kept = await app.store.updateRoster(person.id, { name, phone: parsed.wa }) || person.id;
+        if (kept !== person.id && location.hash.includes(encodeURIComponent(person.id))) {
+          if (app.profileViaMatchId === person.id) app.profileViaMatchId = kept;
+          location.hash = `#/jugador/${encodeURIComponent(kept)}`;
+        }
+        for (const player of linked) {
+          if (!canEditPlayer(player, actor())) continue;
+          if (phoneIdentity(player) === phoneIdentity({ phone: parsed.wa }) && player.rosterId === kept) continue;
+          await app.store.updatePlayer(player.id, { phone: parsed.wa, rosterId: kept });
+        }
+      } finally {
+        if (app.mergingRosterId === person.id) app.mergingRosterId = '';
       }
     })(), 'WhatsApp guardado');
   };
@@ -11112,6 +11140,7 @@ async function boot() {
     app.payBatches = view.payBatches || [];
     app.behavior = view.behavior || [];
     app.rosterLocks = view.rosterLocks || {};
+    app.rosterRedirects = view.rosterRedirects || {};
     app.organizers = organizers || [];
     app.venues = venues || [];
     app.prices = prices || null;
