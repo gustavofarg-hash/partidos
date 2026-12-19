@@ -1674,7 +1674,7 @@ a.played-item { text-decoration: none; color: inherit; cursor: pointer; }
 .pay-tag.is-free { color: #0f766e; background: #e6fffa; border-color: #5eead4; }
 html.dark .pay-tag.is-paid { color: #4ade80; background: #12301f; border-color: #3d8f5a; }
 html.dark .pay-tag.is-unpaid { color: #fda4af; background: #3a151c; border-color: #be123c; }
-html.dark .pay-tag.is-pending { color: #fdba74; background: #3a2410; border-color: #b45309; }
+html.dark .pay-tag.is-pending { color: #fdba74; background: #3a2410; border-color: #ca8a04; }
 html.dark .pay-tag.is-free { color: #5eead4; background: #0f2a28; border-color: #0f766e; }
 .org {
   flex: none; font-weight: 800; font-size: 0.8125rem; line-height: 1.2;
@@ -1902,3 +1902,136 @@ html.dark .pay-split-preview .pay-credit-row { color: #4ade80; }
 /* v301: aviso «se anotó en la lista de espera» en Jugadores a confirmar: ❎ verde para quitarlo (verde fijo: el tema redefine --green) */
 .pending-wait-row .pending-dismiss { border-color: #0f7a3d; background: rgba(15, 122, 61, .14); }
 html.dark .pending-wait-row .pending-dismiss { border-color: #4ade80; background: rgba(74, 222, 128, .16); }
+
+/* v307: badge ámbar «A confirmar» / «Partido a confirmar» (distinto del violeta .tag.hold) */
+.badge.to-confirm,
+html:root .badge.to-confirm {
+  background: #fffbeb;
+  color: #854d0e;
+  border: 1px solid #d97706;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 800;
+  white-space: nowrap;
+}
+html.dark .badge.to-confirm,
+html.dark:root .badge.to-confirm {
+  background: #3b1d06;
+  color: #fbbf24;
+  border-color: #ca8a04;
+}
+.badge.to-confirm.self-to-confirm {
+  margin-left: auto;
+  font-size: 0.72rem;
+  padding: 2px 8px;
+}
+
+/* v307: Crédito con «Ver detalle» a la derecha del monto y Cargar / Devolver debajo */
+.credit-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.credit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.credit-head .credit-available {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  color: var(--green);
+}
+.credit-head .credit-detail-btn {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 0.8125rem;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.credit-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.credit-buttons .btn {
+  flex: 1 1 0;
+  min-height: 40px;
+}
+
+/* v307: Modal «Detalle de crédito» */
+.credit-history-body {
+  max-height: 55vh;
+  overflow-y: auto;
+  margin: 10px 0 6px;
+}
+.credit-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.credit-history-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+.credit-history-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.credit-history-reason {
+  font-weight: 700;
+  font-size: 0.9rem;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.credit-history-match {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.credit-history-when {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.credit-history-amount {
+  flex: 0 0 auto;
+  font-weight: 800;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.credit-history-amount.pos {
+  color: var(--green);
+}
+.credit-history-amount.neg {
+  color: var(--danger);
+}
+.credit-history-empty {
+  text-align: center;
+  padding: 16px 8px;
+}
+#credit-history-more {
+  margin-top: 10px;
+}

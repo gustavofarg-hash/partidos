@@ -215,6 +215,9 @@ export function matchEditDetail(before, after) {
   if ((before?.venueId || '') !== (after?.venueId || '') || placeText(before) !== placeText(after)) {
     bits.push(`Sede ${placeText(before) || '—'} → ${placeText(after) || '—'}`);
   }
+  if ((before?.toConfirm === true) !== (after?.toConfirm === true)) {
+    bits.push(after?.toConfirm === true ? 'A confirmar' : 'Confirmado');
+  }
   return bits.join(' · ').slice(0, 200);
 }
 

@@ -35,7 +35,7 @@ import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
-import { autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, retroactiveCreditIds } from './credit.js';
+import { CREDIT_HISTORY_PAGE, autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, formatCreditHistoryAmount, formatCreditHistoryDate, paidAmountToCredit, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
 import { accessChangeBlock, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitBlock, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions, signupRoomBlock } from './access.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v306';
+const APP_VERSION = 'f7c-v307';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -376,8 +376,11 @@ async function applyPaySave(entries, credits) {
   const running = new Map();
   const done = [];
   try {
+    const firstEntryPlayer = (entries || []).map((entry) => entry?.id ? app.players.find((item) => item.id === entry.id) : null).find(Boolean) || null;
+    const payMatch = firstEntryPlayer?.matchId ? knownMatches().find((item) => item.id === firstEntryPlayer.matchId) || null : null;
     for (const move of moves) {
-      await app.store.adjustCredit(move, app.who);
+      const reason = move.reason || (move.delta < 0 ? 'Pago de partido con crédito' : 'Sobrante de pago a crédito');
+      await app.store.adjustCredit({ ...move, reason, match: move.match ?? payMatch, rosterId: move.rosterId || firstEntryPlayer?.rosterId || '' }, app.who);
       done.push(move);
     }
     for (let entry of entries || []) {
@@ -411,7 +414,7 @@ async function applyPaySave(entries, credits) {
     }));
     if (payments.length && app.store.savePayBatch) await app.store.savePayBatch({ payments, credits: moves });
   } catch (error) {
-    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta) }, app.who);
+    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
     throw error;
   }
 }
@@ -513,7 +516,7 @@ async function releaseAutoCreditExcess(playerId) {
   const key = personKey(player, app.players);
   if (!org?.uid || !key) return 0;
   const nextCredit = roundMoney(prev.credit - excess);
-  const move = { personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, delta: excess };
+  const move = { personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, rosterId: player.rosterId || '', delta: excess, reason: 'Ajuste por promo (devolución de crédito)', match };
   await saveStep('', 'credits', () => app.store.adjustCredit(move, app.who));
   try {
     await saveStep('', `players/${player.id}`, () => app.store.setPayment(player.id, {
@@ -532,7 +535,7 @@ async function releaseAutoCreditExcess(playerId) {
       transferParts: player.transferParts || null,
     }, app.who));
   } catch (error) {
-    await app.store.adjustCredit({ ...move, delta: -excess }, app.who);
+    await app.store.adjustCredit({ ...move, delta: -excess, reason: 'Reversa por error al guardar' }, app.who);
     throw error;
   }
   return excess;
@@ -551,7 +554,7 @@ async function chargeAutoCredit(playerId, cap) {
   const take = autoCreditTake(owed, creditBalance(app.credits, key, org.uid));
   if (!(take.pay > 0)) return 0;
   const prev = paymentParts(player);
-  const move = { personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, delta: -take.pay };
+  const move = { personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, rosterId: player.rosterId || '', delta: -take.pay, reason: 'Pago de partido con crédito', match };
   await saveStep('', 'credits', () => app.store.adjustCredit(move, app.who));
   try {
     await saveStep('', `players/${player.id}`, () => app.store.setPayment(player.id, {
@@ -570,7 +573,7 @@ async function chargeAutoCredit(playerId, cap) {
       transferParts: player.transferParts || null,
     }, app.who));
   } catch (error) {
-    await app.store.adjustCredit({ ...move, delta: take.pay }, app.who);
+    await app.store.adjustCredit({ ...move, delta: take.pay, reason: 'Reversa por error al guardar' }, app.who);
     throw error;
   }
   return take.pay;
@@ -630,8 +633,9 @@ async function refundAutoCredit(player) {
   if (!org?.uid || !key) return 0;
   const prev = paymentParts(player);
   const kept = roundMoney(prev.cash + prev.transfer + prev.pending);
+  const refundMatch = player?.matchId ? knownMatches().find((item) => item.id === player.matchId) || null : null;
   await app.store.adjustCredit({
-    personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, delta: amount,
+    personKey: key, organizerUid: org.uid, organizerName: org.name, name: player.name, rosterId: player.rosterId || '', delta: amount, reason: 'Devolución de crédito automático (baja)', match: refundMatch,
   }, app.who);
   await app.store.setPayment(player.id, kept > 0 ? {
     paid: true,
@@ -1967,7 +1971,7 @@ function matchCard(m, opts = {}) {
     <div class="datebox"><div class="dw">${DIAS_CORTOS[weekdayOf(m.date)]}</div><div class="dd">${d}</div><div class="dm">${MESES_CORTOS[mo - 1]}</div></div>
     <div class="match-info">
       ${history ? `<div class="match-day">${esc(numericDate(m.date))}</div>` : `<div class="match-weekday">${esc(weekdayDate(m.date))}</div>`}
-      <div class="match-time">${rel ? `<span class="badge">${rel}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-when">${esc(when)}</span><span class="trial-only trial-break"></span><span class="trial-only trial-clock">${esc(clock)}</span>${court ? `<span class="trial-only trial-court">${esc(court)}</span>` : ''}<span class="trial-only trial-price">${esc(price)}</span></div>
+      <div class="match-time">${rel ? `<span class="badge">${rel}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-when">${esc(when)}</span>${m.toConfirm === true && !m.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}<span class="trial-only trial-break"></span><span class="trial-only trial-clock">${esc(clock)}</span>${court ? `<span class="trial-only trial-court">${esc(court)}</span>` : ''}<span class="trial-only trial-price">${esc(price)}</span></div>
       <div class="match-note" data-venue>${esc(placeOf(m))}</div>
       ${note}
       ${waiting}
@@ -2100,7 +2104,7 @@ function renderTeams(id) {
   }).join('');
   const when = `${capitalize(labelDate(m.date))} · ${m.time || '--:--'} hs`;
   const score = normalizeScore(m.score);
-  const share = teamsMessage({ when, venue: placeOf(m), players: main.map((player) => ({ ...player, name: listedName(player) })), teams, score: m.score ? score : null });
+  const share = teamsMessage({ when, venue: placeOf(m), players: main.map((player) => ({ ...player, name: listedName(player) })), teams, score: m.score ? score : null, toConfirm: m.toConfirm === true });
   const scoreSide = (side, label, value) => {
     const icon = side === 'bib' ? vest : shirt;
     const n = `<strong id="score-${side}">${value}</strong>`;
@@ -2786,7 +2790,7 @@ function renderMatch(id) {
   if (!replaceView(`
     <section class="detail-head">
       ${title}
-      <div class="when" id="match-when">${rel ? `<span class="badge">${esc(rel)}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-hour">${esc(hour)} <span class="match-price-bit">(<span id="match-price">${esc(priceText)}</span>)</span></span></div>
+      <div class="when" id="match-when">${rel ? `<span class="badge">${esc(rel)}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-hour">${esc(hour)} <span class="match-price-bit">(<span id="match-price">${esc(priceText)}</span>)</span></span>${m.toConfirm === true && !m.cancelled ? '<span class="badge to-confirm" id="match-to-confirm-badge">A confirmar</span>' : ''}</div>
       <p class="hint" id="match-place">${detailPlaceLine(m)}</p>
       ${m.note ? `<div class="note">📝 ${esc(m.note)}</div>` : ''}
       ${m.cancelled ? '<p class="match-cancelled" id="match-cancelled">Partido cancelado. No se mandan recordatorios ni se puede confirmar.</p>' : ''}
@@ -2927,12 +2931,13 @@ function waMessage(m, p) {
     time: m?.time,
     confirmUrl: confirmUrlFor(m, p),
     slots,
+    toConfirm: m?.toConfirm === true,
   });
 }
 function listText(m) {
   const ps = playersOf(m.id);
   const cap = capOf(m);
-  const lines = [`⚽ ${footballLabel(m)} · ${placeOf(m)}`, `📅 ${capitalize(labelDate(m.date))} · ${m.time} hs`];
+  const lines = [`⚽ ${footballLabel(m)} · ${placeOf(m)}`, `📅 ${capitalize(labelDate(m.date))} · ${m.time} hs${m.toConfirm === true ? ' (partido a confirmar)' : ''}`];
   if (courtLabel(m)) lines.push(courtLabel(m));
   if (Number.isInteger(m.price)) lines.push(`Valor: ${formatARS(m.price)}`);
   if (m.note) lines.push(`📝 ${m.note}`);
@@ -4311,6 +4316,7 @@ function openMatchForm(m) {
       </fieldset>
       <label class="field"><span>Nota (opcional)</span><input type="text" name="note" maxlength="300" value="${esc(m?.note || '')}"></label>
       <label class="checkline"><input type="checkbox" name="playerVisible" id="match-player-visible"${!m || m.playerVisible !== false ? ' checked' : ''}><span>Visible para los jugadores en Autoservicio</span></label>
+      <label class="checkline"><input type="checkbox" name="toConfirm" id="match-to-confirm"${m?.toConfirm === true ? ' checked' : ''}><span>A confirmar</span></label>
       ${editingAccess ? accessEditor(m) : ''}
       <div class="field"><div class="err" id="mf-err"></div></div>
       <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button class="btn primary" type="submit">${m ? 'Guardar' : 'Crear'}</button></div>
@@ -4342,6 +4348,8 @@ function openMatchForm(m) {
     data.splitMode = f.get('splitMode') === 'signed' ? 'signed' : 'equal';
     const visibleBox = e.target.querySelector('#match-player-visible');
     data.playerVisible = visibleBox ? visibleBox.checked === true : false;
+    const toConfirmBox = e.target.querySelector('#match-to-confirm');
+    data.toConfirm = toConfirmBox ? toConfirmBox.checked === true : false;
     const dup = app.matches.find((x) => x.date === data.date && x.time === data.time && x.id !== m?.id);
     if (dup && !(await askConfirm('Ya hay un partido ese día a esa hora. ¿Agregarlo igual?'))) return;
     const lockBlock = editingAccess ? accessFormBlock(m) : null;
@@ -5858,7 +5866,8 @@ async function resolveAwaiting(playerId, ids, accept) {
     const owner = creditRecipient(player);
     const organizerUid = owner.uid || item.uid || actor().uid;
     const organizerName = owner.uid ? owner.name : item.name;
-    await app.store.adjustCredit({ personKey: creditKeyFor(player, organizerUid), organizerUid, organizerName, name: player.name, delta: item.amount }, app.who);
+    const pendingMatch = player?.matchId ? knownMatches().find((m) => m.id === player.matchId) || null : null;
+    await app.store.adjustCredit({ personKey: creditKeyFor(player, organizerUid), organizerUid, organizerName, name: player.name, rosterId: player.rosterId || '', delta: item.amount, reason: 'Sobrante de pago a crédito', match: pendingMatch }, app.who);
     await app.store.recordCreditLoad({ match: null, player: { ...player, creditTo: organizerName }, amount: item.amount, solo: true });
   }
   for (const item of plan.applied.settlements || []) {
@@ -6629,7 +6638,7 @@ function selfSignupSection(person) {
     }
     return `<li class="self-card self-row${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
       <div class="self-main">
-        <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span></p>
+        <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
         <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
         ${statusHtml}
         ${payHtml}
@@ -8147,15 +8156,17 @@ async function finishAnnul(moves, writes, logs, batchId) {
   }
   const done = [];
   try {
+    const annulPlayer = (writes || []).map((w) => w?.id ? app.players.find((item) => item.id === w.id) : null).find(Boolean) || null;
+    const annulMatch = annulPlayer?.matchId ? knownMatches().find((item) => item.id === annulPlayer.matchId) || null : null;
     for (const move of moves) {
-      await app.store.adjustCredit(move, app.who);
+      await app.store.adjustCredit({ ...move, reason: 'Anulación de pago', match: annulMatch, rosterId: move.rosterId || annulPlayer?.rosterId || '' }, app.who);
       done.push(move);
     }
     for (const write of writes) await app.store.setPayment(write.id, write.input, app.who, { log: false });
     for (const line of logs) await app.store.logPlayerPago(line.playerId, line.entry);
     if (batchId && app.store.deletePayBatch) await app.store.deletePayBatch(batchId);
   } catch (error) {
-    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta) }, app.who);
+    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
     askNotice(error?.message || 'No se pudo anular el pago.');
     return false;
   }
@@ -8902,7 +8913,7 @@ function openPaymentForm(m, p, opts = {}) {
           const done = [];
           try {
             for (const move of grants) {
-              await app.store.adjustCredit(move, app.who);
+              await app.store.adjustCredit({ ...move, reason: 'Sobrante por juega gratis a crédito', match: m, rosterId: beneficiary?.rosterId || '' }, app.who);
               done.push(move);
             }
             await writePaymentsInOrder(entries, (entry) => app.store.setPayment(entry.id, entry.input, app.who));
@@ -8915,7 +8926,7 @@ function openPaymentForm(m, p, opts = {}) {
               });
             }
           } catch (error) {
-            for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta) }, app.who);
+            for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
             throw error;
           }
         })();
@@ -9277,8 +9288,8 @@ function debtSubject(player) {
 }
 
 const NICK_HINT = 'Es lo que se ve en la lista del partido y en Equipos.';
-const MENU_PANEL = { nick: 'menu-nick', credit: 'menu-credit', debt: 'menu-debt', balance: 'menu-balance', button: 'pm-credit', returnButton: 'pm-credit-return', available: 'pm-credit-available', err: 'menu-credit-err', stats: 'pm-stats' };
-const PROFILE_PANEL = { nick: 'profile-nick', credit: 'profile-credit', debt: 'debt-total', balance: 'profile-balance', button: 'profile-credit-btn', returnButton: 'profile-credit-return', available: 'profile-credit-available', err: 'profile-credit-err', stats: 'profile-stats' };
+const MENU_PANEL = { nick: 'menu-nick', credit: 'menu-credit', debt: 'menu-debt', balance: 'menu-balance', button: 'pm-credit', returnButton: 'pm-credit-return', detailButton: 'pm-credit-detail', available: 'pm-credit-available', err: 'menu-credit-err', stats: 'pm-stats' };
+const PROFILE_PANEL = { nick: 'profile-nick', credit: 'profile-credit', debt: 'debt-total', balance: 'profile-balance', button: 'profile-credit-btn', returnButton: 'profile-credit-return', detailButton: 'profile-credit-detail', available: 'profile-credit-available', err: 'profile-credit-err', stats: 'profile-stats' };
 
 function staffActor() {
   return { ...actor(), role: app.role || app.session?.user?.role || '' };
@@ -9463,8 +9474,10 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   const shownAmount = mine ? mine.amount : 0;
   const organizerName = mine?.organizerName || me.name || '';
   const line = app.creditsError ? '' : `<span class="credit-total credit-available" id="${ids.credit}">${esc(creditAvailableLine({ organizerName, amount: shownAmount }))}</span>`;
-  const buttons = canOfferCredit(me) ? `<button type="button" class="btn primary" id="${ids.button}">Cargar</button><button type="button" class="btn" id="${ids.returnButton}"${shownAmount > 0 ? '' : ' disabled'}>Devolver</button>` : '';
-  const button = (line || buttons) ? `<div class="credit-actions">${line}${buttons}</div>` : '';
+  const detailBtn = !app.creditsError && canOfferCredit(me) ? `<button type="button" class="btn credit-detail-btn" id="${ids.detailButton}">Ver detalle</button>` : '';
+  const head = (line || detailBtn) ? `<div class="credit-head">${line}${detailBtn}</div>` : '';
+  const buttons = canOfferCredit(me) ? `<div class="credit-buttons"><button type="button" class="btn primary" id="${ids.button}">Cargar</button><button type="button" class="btn" id="${ids.returnButton}"${shownAmount > 0 ? '' : ' disabled'}>Devolver</button></div>` : '';
+  const button = (head || buttons) ? `<div class="credit-actions">${head}${buttons}</div>` : '';
   const rows = debtRowsHtml(debt, 'debt-list');
   const creditStack = button ? `<div class="credit-stack">${button}</div>` : '';
   const debtStack = (debtHtml || rows) ? `<div class="debt-stack">${debtHtml}${rows}</div>` : '';
@@ -9520,6 +9533,8 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
   if (btn) btn.onclick = () => openCreditForm({ player, person, panel });
   const back = scope?.querySelector(`#${ids.returnButton}`);
   if (back && !back.disabled) back.onclick = () => openCreditReturnForm({ player, person, panel });
+  const detail = scope?.querySelector(`#${ids.detailButton}`);
+  if (detail) detail.onclick = () => openCreditHistoryModal({ player, person, panel });
   const statsBtn = scope?.querySelector(`#${ids.stats}`);
   if (statsBtn) statsBtn.onclick = () => {
     closeSheet();
@@ -9677,12 +9692,15 @@ function openCreditForm({ player, person, panel }) {
     const job = (async () => {
       if (entries.length) await writePaymentsInOrder(entries, (entry) => app.store.setPayment(entry.id, entry.input, app.who));
       if (plan.leftover > 0) {
+        const loadReason = plan.rows.length > 0 ? 'Carga de crédito (sobrante tras saldar deudas)' : 'Carga de crédito';
         await app.store.adjustCredit({
           personKey: key,
           organizerUid: me.uid,
           organizerName: me.name,
           name: fullName,
+          rosterId: person?.id || player?.rosterId || '',
           delta: plan.leftover,
+          reason: loadReason,
         }, app.who);
       }
       const pureLoad = plan.rows.length === 0;
@@ -9696,6 +9714,108 @@ function openCreditForm({ player, person, panel }) {
     })();
     run(job, summary);
   };
+}
+
+function openCreditHistoryModal({ player, person, panel }) {
+  const me = actor();
+  const keys = panel?.keys?.length ? panel.keys : creditKeysOf(player, person);
+  if (!me.uid) { toast('No se pudo identificar la sesión.'); return; }
+  const label = player ? shownName(player) : (cleanShortName(person?.shortName) || person?.name || '');
+  const who = panel?.organizerName || me.name || 'vos';
+  const current = panel?.shownAmount ?? keys.reduce((sum, key) => sum + creditBalance(app.credits, key, me.uid), 0);
+  openSheet(`
+    <div id="credit-history-modal">
+      <h3>Detalle de crédito</h3>
+      <p class="hint">${esc(label)} · con ${esc(who)}</p>
+      <p class="credit-total" id="credit-history-balance">${esc(creditAvailableLine({ organizerName: who, amount: current }))}</p>
+      <div class="credit-history-body" id="credit-history-body">
+        <div class="loading" id="credit-history-loading">Cargando…</div>
+        <ul class="credit-history-list" id="credit-history-list"></ul>
+        <p class="hint credit-history-empty" id="credit-history-empty" hidden>Todavía no hay movimientos de crédito registrados.</p>
+        <p class="err" id="credit-history-err" hidden></p>
+        <button type="button" class="btn block" id="credit-history-more" hidden>Cargar más</button>
+      </div>
+      <div class="sheet-actions"><button type="button" class="btn primary" data-close>Cerrar</button></div>
+    </div>`);
+  const listEl = $('#credit-history-list');
+  const emptyEl = $('#credit-history-empty');
+  const loadEl = $('#credit-history-loading');
+  const errEl = $('#credit-history-err');
+  const moreBtn = $('#credit-history-more');
+  const bodyEl = $('#credit-history-body');
+  if (!listEl) return;
+
+  let cursor = null;
+  let hasMore = false;
+  let loading = false;
+  let count = 0;
+  let observer = null;
+
+  const renderRow = (row) => {
+    const amt = formatCreditHistoryAmount(row.delta);
+    const when = formatCreditHistoryDate(row.at);
+    const matchInfo = row.matchLabel ? `<div class="credit-history-match">Partido: ${esc(row.matchLabel)}</div>` : '';
+    return `<li class="credit-history-row">
+      <div class="credit-history-main">
+        <div class="credit-history-reason">${esc(row.reason || '')}</div>
+        ${matchInfo}
+        ${when ? `<div class="credit-history-when">${esc(when)}</div>` : ''}
+      </div>
+      <div class="credit-history-amount ${amt.positive ? 'pos' : 'neg'}">${esc(amt.text)}</div>
+    </li>`;
+  };
+
+  const loadPage = async () => {
+    if (loading || !listEl.isConnected) return;
+    loading = true;
+    if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = 'Cargando…'; }
+    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+    try {
+      const res = await (app.store.listCreditHistory
+        ? app.store.listCreditHistory({ organizerUid: me.uid, personKeys: keys, limit: CREDIT_HISTORY_PAGE, cursor })
+        : Promise.resolve({ items: [], hasMore: false, cursor: null }));
+      if (!listEl.isConnected) return;
+      if (loadEl) loadEl.hidden = true;
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (items.length) {
+        listEl.insertAdjacentHTML('beforeend', items.map(renderRow).join(''));
+        count += items.length;
+      }
+      cursor = res?.cursor ?? null;
+      hasMore = res?.hasMore === true;
+      if (emptyEl) emptyEl.hidden = count > 0;
+      if (moreBtn) {
+        moreBtn.hidden = !hasMore;
+        moreBtn.disabled = false;
+        moreBtn.textContent = 'Cargar más';
+      }
+      if (hasMore && moreBtn && typeof IntersectionObserver === 'function' && !observer) {
+        observer = new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting) && hasMore && !loading) loadPage();
+        }, { root: bodyEl || null, rootMargin: '180px' });
+        observer.observe(moreBtn);
+      }
+      if (!hasMore && observer) { observer.disconnect(); observer = null; }
+    } catch (error) {
+      if (!listEl.isConnected) return;
+      if (loadEl) loadEl.hidden = true;
+      if (errEl) { errEl.hidden = false; errEl.textContent = error?.message || 'No se pudo cargar el detalle de crédito.'; }
+      if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = 'Cargar más'; }
+    } finally {
+      loading = false;
+    }
+  };
+
+  if (moreBtn) moreBtn.onclick = () => loadPage();
+  const scrollHost = bodyEl || sheet;
+  if (scrollHost) {
+    scrollHost.addEventListener('scroll', () => {
+      if (!hasMore || loading) return;
+      const remain = scrollHost.scrollHeight - (scrollHost.scrollTop + scrollHost.clientHeight);
+      if (remain < 200) loadPage();
+    }, { passive: true });
+  }
+  loadPage();
 }
 
 function openCreditReturnForm({ player, person, panel }) {
@@ -9753,7 +9873,9 @@ function openCreditReturnForm({ player, person, panel }) {
           organizerUid: me.uid,
           organizerName: me.name,
           name: fullName,
+          rosterId: person?.id || player?.rosterId || '',
           delta: -take,
+          reason: 'Devolución de crédito',
         }, app.who);
         left = roundMoney(left - take);
       }
@@ -9995,6 +10117,70 @@ function bindSuspensionControls(root, rosterId, card) {
   }
 }
 
+/**
+ * v307 (Punto 3): próximos partidos donde participa este organizador y el jugador está anotado.
+ * Separa titulares de lista de espera / «A confirmar» (que se quitan directo sin cartel).
+ */
+function upcomingOrganizerSignups(card) {
+  const uid = actor().uid;
+  const titulars = [];
+  const nonTitulars = [];
+  if (!card || !uid) return { titulars, nonTitulars };
+  const upcoming = upcomingMatches(app.matches).filter((match) => canAdd(match, uid));
+  const idInfo = rosterIdentity(card);
+  for (const match of upcoming) {
+    const state = matchSignupState({ ...idInfo, match, players: app.players });
+    if (!state?.existing || !state.playerId) continue;
+    const player = app.players.find((item) => item.id === state.playerId);
+    if (!player || isNoPlay(player)) continue;
+    if (player.waiting === true || player.tentative === true) nonTitulars.push({ match, player });
+    else titulars.push({ match, player });
+  }
+  return { titulars, nonTitulars };
+}
+
+/**
+ * v307 (Punto 3): si al quitar al jugador por suspensión quedó algún monto pagado
+ * (efectivo, transferencia o crédito no automático), lo pasa a crédito a favor con este organizador.
+ */
+async function passPaidToCreditOnSuspend(person, match) {
+  if (!person) return 0;
+  const amount = paidAmountToCredit(person);
+  if (!(amount > 0)) return 0;
+  const me = actor();
+  if (!me.uid) return 0;
+  const key = creditKeyFor(person, me.uid) || personKey(person, app.players);
+  if (!key) return 0;
+  await app.store.adjustCredit({
+    personKey: key,
+    organizerUid: me.uid,
+    organizerName: me.name || app.who || '',
+    name: person.name || '',
+    rosterId: person.rosterId || '',
+    delta: amount,
+    reason: 'Baja por suspensión (pago a crédito)',
+    match: match || null,
+  }, app.who);
+  await app.store.recordCreditLoad({
+    match: match || null,
+    player: { ...person, creditTo: me.name || app.who || '' },
+    amount,
+    solo: true,
+  });
+  return amount;
+}
+
+async function removePlayerDirectlyForSuspend(match, player) {
+  if (!player) return;
+  await refundAutoCredit(player);
+  const afterAuto = app.players.find((item) => item.id === player.id) || player;
+  await unwindPromoPayment(afterAuto);
+  const afterPromo = app.players.find((item) => item.id === player.id) || afterAuto;
+  await passPaidToCreditOnSuspend(afterPromo, match);
+  await app.store.deletePlayer(player.id);
+  if (player.waiting !== true) await retargetPromoAfterExit(player);
+}
+
 function openSuspensionNote(card) {
   openSheet(`
     <form id="suspend-note-form" novalidate>
@@ -10023,11 +10209,56 @@ function openSuspensionNote(card) {
     const err = $('#suspend-reason-err');
     if (!text) { if (err) err.textContent = 'Poné el motivo.'; return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { if (err) err.textContent = 'Poné la fecha.'; return; }
-    try {
-      await app.store.setSuspension(card.id, { note: text, date, suspended: true });
+    const { titulars, nonTitulars } = upcomingOrganizerSignups(card);
+    if (!titulars.length) {
+      try {
+        for (const row of nonTitulars) await removePlayerDirectlyForSuspend(row.match, row.player);
+        await app.store.setSuspension(card.id, { note: text, date, suspended: true });
+        closeSheet();
+      } catch (error) {
+        if (err) err.textContent = error?.code === 'edit-locked' ? EDIT_LOCK_TEXT : (error?.message || 'No se pudo guardar.');
+      }
+      return;
+    }
+    const ok = await askConfirm(
+      'Antes de suspender a este jugador hay que quitarlo de los próximos partidos donde participás.\n\n¿Querés quitarlo de todos los partidos y suspenderlo?',
+      { okText: 'Sí', danger: true }
+    );
+    if (!ok) {
       closeSheet();
+      const sec = $('#partidos');
+      if (sec) {
+        sec.setAttribute('tabindex', '-1');
+        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        sec.focus({ preventScroll: true });
+      }
+      return;
+    }
+    closeSheet();
+    try {
+      for (const row of nonTitulars) {
+        const fresh = app.players.find((item) => item.id === row.player.id);
+        if (fresh) await removePlayerDirectlyForSuspend(row.match, fresh);
+      }
+      for (const row of titulars) {
+        const fresh = app.players.find((item) => item.id === row.player.id);
+        if (!fresh) continue;
+        const removed = await removeMatchPlayer(row.match, fresh, { forSuspend: true });
+        if (!removed) break;
+      }
+      const remaining = upcomingOrganizerSignups(card);
+      if (remaining.titulars.length > 0) {
+        toast('Suspensión cancelada: todavía está anotado en próximos partidos.');
+        return;
+      }
+      for (const row of remaining.nonTitulars) {
+        const fresh = app.players.find((item) => item.id === row.player.id);
+        if (fresh) await removePlayerDirectlyForSuspend(row.match, fresh);
+      }
+      await app.store.setSuspension(card.id, { note: text, date, suspended: true });
+      toast('Jugador suspendido');
     } catch (error) {
-      if (err) err.textContent = error?.code === 'edit-locked' ? EDIT_LOCK_TEXT : (error?.message || 'No se pudo guardar.');
+      toast(error?.code === 'edit-locked' ? EDIT_LOCK_TEXT : (error?.message || 'No se pudo completar la suspensión.'));
     }
   };
 }
@@ -10314,8 +10545,10 @@ async function applyPromoSettlement(person, plan) {
   }
   const done = [];
   try {
+    const promoMatch = beneficiary?.matchId ? knownMatches().find((item) => item.id === beneficiary.matchId) || null : null;
     for (const move of moves) {
-      await app.store.adjustCredit(move, app.who);
+      const reason = move.delta > 0 ? 'Ajuste por promo (devolución a crédito)' : 'Pago de partido con crédito (promo)';
+      await app.store.adjustCredit({ ...move, reason, match: promoMatch, rosterId: beneficiary?.rosterId || '' }, app.who);
       done.push(move);
     }
     for (const row of plan.payments || []) {
@@ -10350,7 +10583,7 @@ async function applyPromoSettlement(person, plan) {
       });
     }
   } catch (error) {
-    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta) }, app.who);
+    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
     throw error;
   }
   return true;
@@ -10426,7 +10659,8 @@ async function unwindPromoPayment(player) {
     if (id === player.id || (refund.payments || []).some((row) => row.playerId === id)) continue;
     await clearSettledPayment(id);
   }
-  for (const move of grants) await app.store.adjustCredit(move, app.who);
+  const unwindMatch = player?.matchId ? knownMatches().find((item) => item.id === player.matchId) || null : null;
+  for (const move of grants) await app.store.adjustCredit({ ...move, reason: 'Devolución por promo a crédito', match: unwindMatch, rosterId: beneficiary?.rosterId || '' }, app.who);
   for (const credit of grants) {
     await app.store.recordCreditLoad({
       match: null,
@@ -10591,7 +10825,7 @@ function askPanel(html, { danger = false, okText = 'Aceptar', read } = {}) {
   });
 }
 
-function askBajaPoints(match, player, { note = '' } = {}) {
+function askBajaPoints(match, player, { note = '', hideSuspend = false } = {}) {
   const preview = bajaPreview({ name: shownName(player), date: match?.date, time: match?.time });
   const rows = BAJA_TIERS.map((row) => `<tr class="${row.id === preview.id ? 'on' : ''}"><td>${esc(row.label)}</td><td>${row.points === 0 ? '0' : esc(formatSignedPoints(row.points))}</td></tr>`).join('');
   const html = `
@@ -10601,7 +10835,7 @@ function askBajaPoints(match, player, { note = '' } = {}) {
     <div class="baja-box" id="baja-box">${esc(preview.box)}</div>
     <table class="baja-tiers" id="baja-tiers"><tbody>${rows}</tbody></table>
     <label class="field"><span>Descontar puntos</span><div class="stepper points-step deduct-step"><button type="button" class="btn" data-step="-0.5" aria-label="Restar 0,5">−</button><span class="deduct-value"><b class="deduct-applied down">−</b><input id="baja-points" inputmode="decimal" autocomplete="off" value="${esc(formatPointMagnitude(preview.points))}"></span><button type="button" class="btn" data-step="0.5" aria-label="Sumar 0,5">+</button></div><span class="hint">Valor calculado automáticamente; lo podés editar.</span></label>
-    <label class="checkline"><input type="checkbox" id="baja-suspend"${preview.suggestSuspend ? ' checked' : ''}><span>Suspender</span></label>
+    ${hideSuspend ? '' : `<label class="checkline"><input type="checkbox" id="baja-suspend"${preview.suggestSuspend ? ' checked' : ''}><span>Suspender</span></label>`}
     <label class="checkline"><input type="checkbox" id="baja-paid"><span>Pagó el partido igual (no resta)</span></label>
     <div class="err" id="baja-err"></div>`;
   const panel = askPanel(html, { danger: true, okText: 'Confirmar quita de puntos', read: () => {
@@ -10739,12 +10973,12 @@ async function removeNoPlayPlayer(m, p) {
   run(app.store.deletePlayer(p.id), `${p.name} quitado`);
 }
 
-async function removeMatchPlayer(m, p) {
+async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
   const fromMain = removalDeducts(p);
   const friends = guestsOf(m.id, p.id);
   if (fromMain) {
-    const choice = await askBajaPoints(m, p);
-    if (!choice || !(await commitBajaPenalty(m, p, choice))) return;
+    const choice = await askBajaPoints(m, p, { hideSuspend: forSuspend });
+    if (!choice || !(await commitBajaPenalty(m, p, choice))) return false;
   }
   const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${friends.map((item) => item.name).join(', ')})?`);
   const dropping = new Set([p.id, ...(dropFriends ? friends.map((item) => item.id) : [])]);
@@ -10758,32 +10992,42 @@ async function removeMatchPlayer(m, p) {
   });
   const mainLeft = playersOf(m.id).filter((item) => !dropping.has(item.id)).length;
   const needsPromote = fromMain && !!top && mainLeft < capOf(m);
-  const go = (promote) => {
-    const job = (async () => {
-      const exited = [];
-      for (const id of dropping) {
-        const person = app.players.find((item) => item.id === id);
-        if (person && person.waiting !== true) exited.push(person);
-        if (person) {
-          await refundAutoCredit(person);
-          await unwindPromoPayment(app.players.find((item) => item.id === id) || person);
+  const execute = async (promote) => {
+    const exited = [];
+    for (const id of dropping) {
+      const person = app.players.find((item) => item.id === id);
+      if (person && person.waiting !== true) exited.push(person);
+      if (person) {
+        await refundAutoCredit(person);
+        await unwindPromoPayment(app.players.find((item) => item.id === id) || person);
+        if (forSuspend) {
+          const fresh = app.players.find((item) => item.id === id) || person;
+          await passPaidToCreditOnSuspend(fresh, m);
         }
       }
-      for (const id of dropping) await app.store.deletePlayer(id);
-      for (const person of exited) await retargetPromoAfterExit(person);
-      if (!promote) return;
-      await app.store.promoteFromWaiting(top.id);
-      await applyAutoCredit(top.id);
-      await offerPromotionWhatsApp(top, m);
-    })();
-    run(job, promote ? `${top.name} pasó al partido` : `${p.name} quitado`);
+    }
+    for (const id of dropping) await app.store.deletePlayer(id);
+    for (const person of exited) await retargetPromoAfterExit(person);
+    if (!promote) return;
+    await app.store.promoteFromWaiting(top.id);
+    await applyAutoCredit(top.id);
+    await offerPromotionWhatsApp(top, m);
+  };
+  if (forSuspend) {
+    const promote = needsPromote ? await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`) : false;
+    await execute(promote);
+    return true;
+  }
+  const go = (promote) => {
+    run(execute(promote), promote ? `${top.name} pasó al partido` : `${p.name} quitado`);
   };
   if (!needsPromote) {
     closeSheet();
     go(false);
-    return;
+    return true;
   }
   askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`).then(go);
+  return true;
 }
 
 async function demoteToWait(m, p) {

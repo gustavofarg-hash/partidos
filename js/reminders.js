@@ -29,12 +29,13 @@ export function confirmPageUrl({ matchId, playerId, token, origin = publicAppOri
 }
 
 /** WhatsApp para confirmar asistencia. El link es el de esa persona, siempre completo. */
-export function attendanceMessage({ player, roster, when, time, confirmUrl, slots, now }) {
+export function attendanceMessage({ player, roster, when, time, confirmUrl, slots, now, toConfirm = false }) {
   const first = givenName(player, roster);
   const hello = first ? `¡Hola ${first}!` : '¡Hola!';
   const many = Array.isArray(slots) && slots.length >= 2 ? confirmScheduleText(slots, now) : '';
   const slot = many || [String(when || '').trim(), clockTime(time)].filter(Boolean).join(' ');
-  const ask = slot ? `¿Confirmás que jugás ${slot}?` : '¿Confirmás que jugás?';
+  const pendingTag = (toConfirm === true || (Array.isArray(slots) && slots.some((item) => item?.toConfirm === true))) ? ' (partido a confirmar)' : '';
+  const ask = slot ? `¿Confirmás que jugás ${slot}${pendingTag}?` : `¿Confirmás que jugás${pendingTag}?`;
   const link = String(confirmUrl || '').trim();
   return link ? `${hello} ${ask}\n\nRespondé en este link: ${link}` : `${hello} ${ask}`;
 }
@@ -48,6 +49,7 @@ export function reminderMessage({ player, match, confirmUrl, roster, now, slots 
     confirmUrl,
     slots,
     now,
+    toConfirm: match?.toConfirm === true,
   });
 }
 
@@ -253,7 +255,8 @@ export function promotionMessage({ player, match, venue, confirmUrl, roster }) {
   const time = match?.time || '--:--';
   const court = courtLabel(match);
   const place = court ? `${venue} (${court})` : venue;
-  return `¡Hola ${name}! Se hizo un lugar en el ${footballPhrase(match)} en ${place} el ${when} a las ${time} hs. ¿Confirmás tu presencia? ¿Querés que te deje anotado? Respondé en este link: ${confirmUrl}`;
+  const pendingTag = match?.toConfirm === true ? ' (partido a confirmar)' : '';
+  return `¡Hola ${name}! Se hizo un lugar en el ${footballPhrase(match)} en ${place} el ${when} a las ${time} hs${pendingTag}. ¿Confirmás tu presencia? ¿Querés que te deje anotado? Respondé en este link: ${confirmUrl}`;
 }
 
 /** El cartel aparece cuando el partido empieza en 2 horas o menos. */
@@ -366,7 +369,8 @@ export function cancelMessage({ player, match, venue, roster }) {
   const place = `${venue || 'Polideportivo Colegiales'}${court ? ` (${court})` : ''}`;
   const reason = String(match?.notes || '').trim();
   const why = reason ? ` Motivo: ${reason}` : '';
-  return `Hola ${name}, se canceló el partido de ${footballPhrase(match)} en ${place} del ${when} a las ${time} hs.${why}`;
+  const pendingTag = match?.toConfirm === true ? ' (partido a confirmar)' : '';
+  return `Hola ${name}, se canceló el partido de ${footballPhrase(match)} en ${place} del ${when} a las ${time} hs${pendingTag}.${why}`;
 }
 
 /** Un link por jugador con teléfono. No abre WhatsApp. */
