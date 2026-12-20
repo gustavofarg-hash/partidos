@@ -3043,13 +3043,19 @@ test('hoy sigue en la lista todo el día y lo anterior va al historial', () => {
   const upcoming = matchQueryPlan('upcoming', null, '2026-10-19');
   assert.equal(upcoming.limit, null);
   assert.ok(upcoming.filters.some((filter) => filter.field === 'date' && filter.op === '<=' && filter.value === '2026-11-01'));
-  const guest = guestListenPlan({ rosterId: 'ficha', organizerUid: 'org', today: '2026-10-19' });
+  // v309: con token, por playerKey; sin token, solo los abiertos (ya no por createdByUid).
+  const guest = guestListenPlan({ rosterId: 'ficha', organizerUid: 'org', shareToken: 'tokendegustavolargo1234', today: '2026-10-19' });
   assert.equal(guest.matches.limit, null);
   assert.equal(guest.until, '2026-11-01');
   assert.equal(guest.matches.filters.some((filter) => filter.field === 'viewers'), false);
-  assert.equal(guest.matches.filters.some((filter) => filter.field === 'createdByUid' && filter.op === '==' && filter.value === 'org'), true);
+  assert.equal(guest.matches.filters.some((filter) => filter.field === 'createdByUid'), false);
+  assert.equal(guest.matches.filters.some((filter) => filter.field === 'playerKey' && filter.op === '==' && filter.value === 'tokendegustavolargo1234'), true);
+  const guestNoToken = guestListenPlan({ rosterId: 'ficha', organizerUid: 'org', today: '2026-10-19' });
+  assert.equal(guestNoToken.matches.filters.some((filter) => filter.field === 'createdByUid'), false);
+  assert.equal(guestNoToken.matches.filters.some((filter) => filter.field === 'viewers' && filter.value === '*'), true);
   assert.equal(guest.matches.filters.some((filter) => filter.field === 'date' && filter.op === '<=' && filter.value === '2026-11-01'), true);
-  assert.equal(guest.matches.filters.some((filter) => filter.field === 'playerVisible'), false);
+  // v309: la consulta por token fija playerVisible == true (las reglas lo exigen).
+  assert.equal(guest.matches.filters.some((filter) => filter.field === 'playerVisible' && filter.op === '==' && filter.value === true), true);
   assert.equal(guest.linkMatches.filters.some((filter) => filter.field === 'viewers' && filter.value === '*'), true);
   assert.equal(guest.linkMatches.filters.some((filter) => filter.field === 'createdByUid'), false);
   const linked = guestListenPlan({ rosterId: 'ficha', organizerUid: 'org', today: '2026-10-19', shareToken: 'tokendegustavolargo1234' });
@@ -4056,7 +4062,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v308');
+  assert.equal(version, 'f7c-v309');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
@@ -4097,9 +4103,10 @@ test('el enlace pide los partidos de ese organizador, sábado incluido', async (
   assert.equal(matchQueries.length, 2);
   assert.ok(matchQueries[1].parts.some((part) => part.field === 'viewers' && part.value === '*'));
   const openQuery = matchQueries[0];
-  assert.ok(openQuery.parts.some((part) => part.field === 'createdByUid' && part.op === '==' && part.value === 'gus'));
+  // v309: el enlace pide los partidos de ese organizador por el token (playerKey), no por uid.
+  assert.ok(openQuery.parts.some((part) => part.field === 'playerKey' && part.op === '==' && part.value === 'tokendegustavolargo1234'));
   assert.equal(openQuery.parts.some((part) => part.field === 'viewers'), false);
-  assert.equal(openQuery.parts.some((part) => part.field === 'playerKey'), false);
+  assert.equal(openQuery.parts.some((part) => part.field === 'createdByUid'), false);
   assert.ok(openQuery.parts.some((part) => part.field === 'date' && part.op === '>=' && part.value === '2026-11-18'));
   assert.ok(openQuery.parts.some((part) => part.field === 'date' && part.op === '<=' && part.value === '2026-12-01'));
   assert.equal(openQuery.parts.some((part) => part.limit), false);
