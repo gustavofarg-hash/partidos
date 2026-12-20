@@ -3718,11 +3718,9 @@ export class FirebaseStore {
       };
       const onMatchesError = (error) => {
         if (error?.code === 'failed-precondition' && organizerUid) {
-          const fallback = guestListenPlan({ rosterId: id, today, organizerUid: '', shareToken: token, linkKey });
-          this._swap('guest-matches', onSnapshot(this._queryFromPlan({
-            ...fallback.matches,
-            filters: [{ field: 'createdByUid', op: '==', value: organizerUid }, ...fallback.matches.filters],
-          }), onMatches, () => {
+          // v309: sin consulta por createdByUid (las reglas ya no la dejan sin sesión).
+          const fallback = guestListenPlan({ rosterId: id, today, organizerUid: '', shareToken: '', linkKey });
+          this._swap('guest-matches', onSnapshot(this._queryFromPlan(fallback.matches), onMatches, () => {
             this._guestBuckets.open = [];
             showMatches();
             this.state.guestMatchError = 'No se pudieron cargar los partidos.';
@@ -4562,7 +4560,12 @@ export class FirebaseStore {
         const row = playerVisibleBackfill(match, { uid: this.actor.uid, name: this.actor.name || '', today, shareToken: token });
         if (!row) continue;
         const linkOnly = Object.keys(row.patch).every((key) => key === 'playerKey');
-        if (this._backfilled.has(row.id) && (linkOnly || !('playerKey' in row.patch) || this._linked?.has(row.id))) continue;
+        // v309: si falta marcar playerVisible true, no se saltea aunque ya se haya revisado.
+        const needsVisible = row.patch.playerVisible === true;
+        this._visibleFixed ||= new Set();
+        if (needsVisible && this._visibleFixed.has(row.id)) continue;
+        if (!needsVisible && this._backfilled.has(row.id) && (linkOnly || !('playerKey' in row.patch) || this._linked?.has(row.id))) continue;
+        if (needsVisible) this._visibleFixed.add(row.id);
         if (!this._backfilled.has(row.id)) this._backfilled.add(row.id);
         if ('playerKey' in row.patch) {
           this._linked = this._linked || new Set();
@@ -4748,7 +4751,8 @@ export class FirebaseStore {
       this.state.venuesError = isVenueDenied(e) ? VENUES_DENIED_READ : ('No se pudieron leer las sedes: ' + (e?.message || e?.code || e));
       this._emit();
     });
-    watch('credits', collection(this.db, 'credits'), null, (snap) => {
+    // v309: solo los créditos de este organizador (las reglas ya no dejan listar los ajenos).
+    watch('credits', uid ? query(collection(this.db, 'credits'), where('organizerUid', '==', uid)) : collection(this.db, 'credits'), null, (snap) => {
       this.state.credits = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       this.state.creditsError = null;
       const meta = snap.metadata;
@@ -6254,17 +6258,58 @@ export class FirebaseStore {
       cursor: hasMore ? page[page.length - 1] : null,
     };
   }
+
+  /**
+   * v309: créditos de una persona con TODOS los organizadores, sin listar créditos ajenos.
+   * Los propios salen de la consulta organizerUid == yo + personKey; los de otros, leyendo
+   * por id (uid__personKey) cada organizador de users. Devuelve filas { id, ...data }.
+   */
+  async _creditsForPersonKeys(keys) {
+    const { collection, query, where, getDocs, getDoc, doc } = this.fs;
+    const uid = this.actor?.uid || '';
+    const wanted = [...new Set((keys || []).map((k) => String(k || '').trim()).filter(Boolean))];
+    const found = new Map();
+    if (!wanted.length || !this.fs) return found;
+    if (getDocs) {
+      for (const key of wanted) {
+        const filters = uid
+          ? [where('organizerUid', '==', uid), where('personKey', '==', key)]
+          : [where('personKey', '==', key)];
+        const snap = await getDocs(query(collection(this.db, 'credits'), ...filters));
+        for (const item of snap.docs) found.set(item.id, { id: item.id, ...item.data() });
+      }
+    }
+    if (!uid || !getDoc || !getDocs) return found;
+    let others = [];
+    try {
+      const users = await getDocs(collection(this.db, 'users'));
+      others = users.docs.map((d) => d.id).filter((id) => id && id !== uid);
+    } catch (error) {
+      console.error(error?.code || 'sin-codigo', error);
+    }
+    await Promise.all(others.flatMap((org) => wanted.map(async (key) => {
+      const id = creditDocId(key, org);
+      if (!id || found.has(id)) return;
+      try {
+        const snap = await getDoc(doc(this.db, 'credits', id));
+        if (snap.exists()) found.set(id, { id, ...snap.data() });
+      } catch (error) {
+        if (error?.code !== 'permission-denied') console.error(error?.code || 'sin-codigo', error);
+      }
+    })));
+    return found;
+  }
   async moveCredit(oldKey, newKey, name) {
     const from = String(oldKey || '').trim();
     const to = String(newKey || '').trim();
     if (!from || !to || from === to) return;
-    const { collection, query, where, getDocs, doc, runTransaction } = this.fs;
-    const snap = await getDocs(query(collection(this.db, 'credits'), where('personKey', '==', from)));
+    const { doc, runTransaction } = this.fs;
+    const snap = { docs: [...(await this._creditsForPersonKeys([from])).values()].map((row) => ({ id: row.id, data: () => row })) };
     for (const item of snap.docs) {
       const data = item.data() || {};
       const toId = creditDocId(to, data.organizerUid);
       if (!toId) continue;
-      const fromRef = item.ref;
+      const fromRef = doc(this.db, 'credits', item.id);
       const toRef = doc(this.db, 'credits', toId);
       await runTransaction(this.db, async (tx) => {
         const current = await tx.get(fromRef);
@@ -7145,14 +7190,9 @@ export class FirebaseStore {
     if (drop) keys.add(`r:${dropId}`);
     if (keep) keys.add(`r:${keepId}`);
     if (this.fs.getDocs) {
-      const extra = [];
-      for (const key of [...keys].filter(Boolean)) {
-        extra.push(getDocs(query(collection(this.db, 'credits'), where('personKey', '==', key))));
-      }
+      // v309: sin listar créditos ajenos (propios por consulta, otros por id).
       const found = new Map((credits || []).map((row) => [row.id, row]));
-      for (const snap of await Promise.all(extra)) {
-        for (const item of snap.docs) found.set(item.id, { id: item.id, ...item.data() });
-      }
+      for (const [id, row] of await this._creditsForPersonKeys([...keys])) found.set(id, row);
       const again = mergeRosterPlan({
         keep, drop, name, phone, actor: this.actor, players: allPlayers, matches, credits: [...found.values()], overlaps, keepLocked, dropLocked, paymentChoices,
         keepContact: this.state.rosterContacts?.[keepId], dropContact: this.state.rosterContacts?.[dropId],

@@ -578,6 +578,8 @@ export function playerVisibleBackfill(match, { uid, today, name, shareToken } = 
   if (!created) patch.createdByUid = owner;
   // Solo si el campo no está. Un false explícito no se vuelve a marcar.
   if (!Object.prototype.hasOwnProperty.call(match, 'playerVisible') || match.playerVisible == null) patch.playerVisible = true;
+  // v309: la ficha pide playerVisible == true, así que un visible guardado con null también se marca.
+  if (match.playerVisible == null && 'playerVisible' in match) patch.playerVisible = true;
   if (match.playerVisible !== false && (!Array.isArray(match.viewers) || !match.viewers.length)) patch.viewers = ['*'];
   const key = playerLinkKey(match, shareToken);
   if (key && match.playerKey !== key) patch.playerKey = key;
@@ -596,7 +598,8 @@ export function playerLinkKey(match, token) {
 
 /**
  * Consultas de la página del jugador, sin sesión.
- * Con el uid del enlace: createdByUid + fecha, sin mirar viewers ni playerKey.
+ * v309: con el token del enlace: playerKey == token + fecha (el token es secreto del enlace).
+ * Antes: con el uid del enlace: createdByUid + fecha, sin mirar viewers ni playerKey.
  * Así entra un «solo yo» aunque el backfill no haya escrito playerKey, o el
  * token del enlace no sea el que quedó en el partido. Sin uid, solo los
  * abiertos (viewers *). Los 14 días evitan que un tope se coma el fin de semana.
@@ -615,8 +618,11 @@ export function guestListenPlan({ rosterId, today, organizerUid, shareToken, lin
   const dateFilters = [];
   if (day) dateFilters.push({ field: 'date', op: '>=', value: day });
   if (end) dateFilters.push({ field: 'date', op: '<=', value: end });
-  const openFilters = owner
-    ? [{ field: 'createdByUid', op: '==', value: owner }, ...dateFilters]
+  // v309: con token del enlace, los partidos de ese organizador (también «solo yo» visibles
+  // para jugadores) se piden por playerKey == token. Antes era createdByUid == uid, y esa
+  // consulta la podía hacer cualquiera sin sesión conociendo el uid.
+  const openFilters = linked
+    ? [{ field: 'playerKey', op: '==', value: token }, { field: 'playerVisible', op: '==', value: true }, ...dateFilters]
     : [{ field: 'viewers', op: 'array-contains', value: '*' }, ...dateFilters];
   return {
     rosterId: id,
@@ -628,17 +634,13 @@ export function guestListenPlan({ rosterId, today, organizerUid, shareToken, lin
       limit: null,
     },
     // Con uid, además de los que creó, los compartidos viewers * de cualquier organizador.
-    linkMatches: owner ? {
+    // v309: con token, la consulta principal ya es playerKey; aparte, los compartidos viewers *.
+    linkMatches: linked ? {
       collection: 'matches',
       filters: [{ field: 'viewers', op: 'array-contains', value: '*' }, ...dateFilters],
       orderBy: ['date', 'asc'],
       limit: null,
-    } : (linked ? {
-      collection: 'matches',
-      filters: [{ field: 'playerKey', op: '==', value: token }, ...dateFilters],
-      orderBy: ['date', 'asc'],
-      limit: null,
-    } : null),
+    } : null,
     linkPlayers: linked && id ? {
       collection: 'players',
       filters: [
