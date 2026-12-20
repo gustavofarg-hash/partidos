@@ -62,7 +62,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v307';
+const APP_VERSION = 'f7c-v308';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4661,9 +4661,11 @@ function rosterRowsHtml(people) {
 function rosterMatches() {
   const q = rosterQuery();
   const debtOn = app.rosterDebtors === true;
+  const creditOn = app.rosterCreditors === true;
   const base = searchRoster(rosterForOrganizer(app.roster, actor()), q);
-  const people = debtOn ? base.filter((person) => rosterPersonDebt(person).total > 0) : base;
-  return { q, debtOn, base, people };
+  let people = debtOn ? base.filter((person) => rosterPersonDebt(person).total > 0) : base;
+  if (creditOn) people = people.filter((person) => rosterPersonCredit(person) > 0);
+  return { q, debtOn, creditOn, base, people };
 }
 
 /**
@@ -4671,8 +4673,21 @@ function rosterMatches() {
  * y el botón «Cargar más» queda por si no se cargan. Cambiar la búsqueda o el filtro vuelve al principio.
  */
 const ROSTER_PAGE = 60;
-function rosterShownCount(people, q, debtOn) {
-  const key = `${String(q || '').trim()}|${debtOn ? 1 : 0}`;
+/** v308: crédito > 0 de esta ficha solo con el organizador logueado (misma privacidad que el perfil). */
+function rosterPersonCredit(person) {
+  const me = staffActor();
+  if (!person || !me.uid || app.creditsError) return 0;
+  try {
+    const row = creditPanelRows(app.credits, creditKeysOf(null, person), me).find((item) => item.organizerUid === me.uid);
+    return row ? Number(row.amount) || 0 : 0;
+  } catch (error) {
+    console.error(error);
+    return 0;
+  }
+}
+
+function rosterShownCount(people, q, debtOn, creditOn = false) {
+  const key = `${String(q || '').trim()}|${debtOn ? 1 : 0}|${creditOn ? 1 : 0}`;
   if (app.rosterShownKey !== key) {
     app.rosterShownKey = key;
     app.rosterShown = ROSTER_PAGE;
@@ -4687,13 +4702,15 @@ function rosterShownCount(people, q, debtOn) {
 }
 
 function rosterBodyHtml() {
-  const { q, debtOn, people } = rosterMatches();
+  const { q, debtOn, creditOn, people } = rosterMatches();
   const empty = q
     ? 'Nadie coincide con esa búsqueda.'
-    : (debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.');
+    : (debtOn && creditOn ? 'Ningún jugador tiene deuda y crédito con vos a la vez.'
+      : creditOn ? 'Ningún jugador tiene crédito con vos.'
+        : (debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.'));
   if (!people.length && app.rosterReady === false) return `<div class="loading" id="roster-list">Cargando…</div>`;
   if (!people.length) return `<p class="empty-wait" id="roster-list">${esc(empty)}</p>`;
-  const count = rosterShownCount(people, q, debtOn);
+  const count = rosterShownCount(people, q, debtOn, creditOn);
   const more = people.length > count ? '<button type="button" class="btn block" id="roster-more">Cargar más</button>' : '';
   return `<ul class="slots" id="roster-list">${rosterRowsHtml(people.slice(0, count))}</ul>${more}`;
 }
@@ -4830,14 +4847,14 @@ function paintRosterBody() {
 
 function renderRoster() {
   releasePinnedRosterQuery($('#roster-q'));
-  const { q, debtOn, base } = rosterMatches();
+  const { q, debtOn, creditOn, base } = rosterMatches();
   app.rosterQuery = q;
   const showAdd = !!q.trim() && base.length === 0;
   const html = `
     <h2 class="section">Jugadores</h2>
     ${app.rosterError ? `<div class="banner error roster-error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
     <label class="field roster-search"><span>Buscar</span><div class="find-row"><input id="roster-q" autocomplete="off" placeholder="Nombre o teléfono" value="${esc(q)}"><button type="button" class="btn find-add" id="roster-add-new"${showAdd ? '' : ' hidden'} aria-label="Agregar jugador">+</button></div></label>
-    <div class="chips" id="roster-filters"><button type="button" class="btn chip${debtOn ? ' on' : ''}" id="roster-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Jugadores con deuda</button><button type="button" class="btn chip" id="roster-dups">Buscar jugadores duplicados</button></div>
+    <div class="chips" id="roster-filters"><button type="button" class="btn chip${debtOn ? ' on' : ''}" id="roster-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Jugadores con deuda</button><button type="button" class="btn chip${creditOn ? ' on' : ''}" id="roster-creditors" aria-pressed="${creditOn ? 'true' : 'false'}">Jugadores con crédito</button><button type="button" class="btn chip" id="roster-dups">Buscar jugadores duplicados</button></div>
     <div id="roster-body">${rosterBodyHtml()}</div>
     <div class="actionbar"><div class="actionbar-inner">
       <button class="btn primary" id="btn-add-roster">${ICON.plus}Agregar jugador</button>
@@ -4847,6 +4864,11 @@ function renderRoster() {
     if (debt) {
       debt.classList.toggle('on', debtOn);
       debt.setAttribute('aria-pressed', debtOn ? 'true' : 'false');
+    }
+    const creditChip = $('#roster-creditors');
+    if (creditChip) {
+      creditChip.classList.toggle('on', creditOn);
+      creditChip.setAttribute('aria-pressed', creditOn ? 'true' : 'false');
     }
     paintRosterBody();
     revealRosterPlayer();
@@ -4866,6 +4888,13 @@ function renderRoster() {
     app.rosterDebtors = !app.rosterDebtors;
     debtFilter.classList.toggle('on', app.rosterDebtors);
     debtFilter.setAttribute('aria-pressed', app.rosterDebtors ? 'true' : 'false');
+    paintRosterBody();
+  };
+  const creditFilter = $('#roster-creditors');
+  if (creditFilter) creditFilter.onclick = () => {
+    app.rosterCreditors = !app.rosterCreditors;
+    creditFilter.classList.toggle('on', app.rosterCreditors);
+    creditFilter.setAttribute('aria-pressed', app.rosterCreditors ? 'true' : 'false');
     paintRosterBody();
   };
   const dupsBtn = $('#roster-dups');
@@ -6345,7 +6374,10 @@ function renderProfile(id) {
     const formatted = formatLevel(next);
     const kept = levelCaretAfterStep(levelInput.value, caret, formatted);
     levelCaretIntent = { id: person.id, caret: kept, side: levelStepSide(formatted, kept) };
+    // v308: mostrar el nuevo nivel enseguida (el perfil no se vuelve a dibujar si un campo tiene el foco).
+    levelInput.value = formatted;
     saveLevel(next);
+    syncLevelButtons();
     const again = $('#level-val');
     if (again) {
       try { again.setSelectionRange(kept, kept); } catch { /* sin foco el navegador puede ignorarlo */ }
@@ -10181,6 +10213,50 @@ async function removePlayerDirectlyForSuspend(match, player) {
   if (player.waiting !== true) await retargetPromoAfterExit(player);
 }
 
+/**
+ * v308: tras «Cancelar» en el aviso de suspensión, mostrar «Próximos partidos:» con sus «Quitar».
+ * Al cerrarse los diálogos, el navegador (sobre todo en celular) devuelve el foco al check
+ * «Suspender» y vuelve a desplazarse hasta él: por eso se saca el foco, se cierra cualquier
+ * diálogo que siga abierto y el scroll se repite un par de veces, con un resaltado breve.
+ */
+function revealPartidosAfterSuspendCancel() {
+  if (sheet?.open) closeSheet();
+  if (ask?.open) ask.close();
+  const active = document.activeElement;
+  if (active && active !== document.body && typeof active.blur === 'function') active.blur();
+  const go = (smooth) => {
+    const sec = $('#partidos');
+    if (!sec) return;
+    const header = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h')) || document.querySelector('.topbar')?.offsetHeight || 64;
+    let node = sec.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      const style = getComputedStyle(node);
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) {
+        node.scrollTop += sec.getBoundingClientRect().top - node.getBoundingClientRect().top - 8;
+      }
+      node = node.parentElement;
+    }
+    const top = Math.max(0, Math.round(sec.getBoundingClientRect().top + window.scrollY - header - 8));
+    try { window.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' }); } catch { window.scrollTo(0, top); }
+    sec.setAttribute('tabindex', '-1');
+    try { sec.focus({ preventScroll: true }); } catch { /* sin foco programático */ }
+  };
+  const flash = () => {
+    const sec = $('#partidos');
+    if (!sec) return;
+    sec.classList.remove('partidos-flash');
+    void sec.offsetWidth;
+    sec.classList.add('partidos-flash');
+    setTimeout(() => sec.classList.remove('partidos-flash'), 1800);
+  };
+  requestAnimationFrame(() => {
+    go(true);
+    flash();
+    setTimeout(() => go(false), 180);
+    setTimeout(() => go(false), 450);
+  });
+}
+
 function openSuspensionNote(card) {
   openSheet(`
     <form id="suspend-note-form" novalidate>
@@ -10221,17 +10297,12 @@ function openSuspensionNote(card) {
       return;
     }
     const ok = await askConfirm(
-      'Antes de suspender a este jugador hay que quitarlo de los próximos partidos donde participás.\n\n¿Querés quitarlo de todos los partidos y suspenderlo?',
+      'Antes de suspender a este jugador hay que quitarlo de los próximos partidos en los que está anotado.\n\n¿Querés quitarlo de todos los partidos y suspenderlo?',
       { okText: 'Sí', danger: true }
     );
     if (!ok) {
       closeSheet();
-      const sec = $('#partidos');
-      if (sec) {
-        sec.setAttribute('tabindex', '-1');
-        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        sec.focus({ preventScroll: true });
-      }
+      revealPartidosAfterSuspendCancel();
       return;
     }
     closeSheet();
