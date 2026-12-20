@@ -100,7 +100,7 @@ import { chunkList, rosterDatesOf } from './roster-load.js';
 const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
-import { creditDocId, nextCredit } from './credit.js';
+import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
@@ -257,6 +257,22 @@ export function matchIdFor(date, time, existingIds = new Set()) {
   const base = `${date}_${(time || '0000').replace(':', '')}`;
   if (!existingIds.has(base)) return base;
   for (let i = 2; ; i++) if (!existingIds.has(`${base}-${i}`)) return `${base}-${i}`;
+}
+
+/**
+ * v307 (Punto 1): busca el primer id libre para fecha+hora verificando contra el servidor.
+ * probe(id) devuelve true si el documento existe o tira permission-denied (partido oculto de otro organizador).
+ */
+export async function resolveFreeMatchId(date, time, existingIds = new Set(), probe = null) {
+  const tried = new Set(existingIds || []);
+  for (let step = 0; step < 100; step++) {
+    const candidate = matchIdFor(date, time, tried);
+    tried.add(candidate);
+    if (typeof probe !== 'function') return candidate;
+    const taken = await probe(candidate);
+    if (!taken) return candidate;
+  }
+  return matchIdFor(date, time, tried);
 }
 
 const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -566,6 +582,7 @@ function matchDoc(data, who) {
     ...(storedMatchPrice(data) != null ? { price: storedMatchPrice(data) } : {}),
     splitMode: data.splitMode === 'signed' ? 'signed' : 'equal',
     ...(data.playerVisible === false ? { playerVisible: false } : (data.playerVisible === true ? { playerVisible: true } : {})),
+    ...(data.toConfirm === true ? { toConfirm: true } : {}),
     source: data.source || 'manual',
     sourceRef: data.sourceRef || null,
     sourceText: data.sourceText || null,
@@ -646,6 +663,7 @@ function cleanMatchPatch(data) {
   if ('cancelled' in rest) rest.cancelled = rest.cancelled === true;
   if ('splitMode' in rest) rest.splitMode = rest.splitMode === 'signed' ? 'signed' : 'equal';
   if ('playerVisible' in rest) rest.playerVisible = rest.playerVisible !== false;
+  if ('toConfirm' in rest) rest.toConfirm = rest.toConfirm === true;
   if (rest.cancelled === false) {
     rest.cancelledAt = null;
     rest.cancelledBy = null;
@@ -969,7 +987,7 @@ class LocalStore {
   _load() {
     try {
       const db = JSON.parse(localStorage.getItem(this.key)) || { matches: {}, players: {}, roster: {}, organizers: {}, venues: {}, confirmations: {}, settings: {}, credits: {}, expenses: {}, contacts: { players: {}, roster: {} } };
-      db.matches ||= {}; db.players ||= {}; db.roster ||= {}; db.organizers ||= {}; db.venues ||= {}; db.confirmations ||= {}; db.settings ||= {}; db.credits ||= {}; db.expenses ||= {}; db.compensations ||= {}; db.log ||= {}; db.rosterNotes ||= {}; db.behavior ||= {};
+      db.matches ||= {}; db.players ||= {}; db.roster ||= {}; db.organizers ||= {}; db.venues ||= {}; db.confirmations ||= {}; db.settings ||= {}; db.credits ||= {}; db.expenses ||= {}; db.compensations ||= {}; db.log ||= {}; db.rosterNotes ||= {}; db.behavior ||= {}; db.creditHistory ||= {};
       ensureContacts(db);
       migratePhones(db);
       migrateRosterNotes(db);
@@ -1667,8 +1685,35 @@ class LocalStore {
         updatedBy: String(who || '').slice(0, 40),
       };
     }
+    if (input?.skipHistory !== true) {
+      db.creditHistory ||= {};
+      const entry = creditHistoryEntry({
+        ...input,
+        organizerName: String(input.organizerName || who || '').trim().replace(/\s+/g, ' ').slice(0, 40),
+      }, this._actor());
+      if (entry) db.creditHistory[rid()] = entry;
+    }
     this._save(db);
     return next.amount;
+  }
+  async listCreditHistory({ organizerUid, personKeys = [], limit = CREDIT_HISTORY_PAGE, cursor = null } = {}) {
+    const uid = String(organizerUid || '').trim();
+    const keys = new Set((Array.isArray(personKeys) ? personKeys : [personKeys]).map((k) => String(k || '').trim()).filter(Boolean));
+    if (!uid || !keys.size) return { items: [], hasMore: false, cursor: null };
+    const db = this._load();
+    const all = Object.entries(db.creditHistory || {})
+      .map(([id, row]) => ({ id, ...row }))
+      .filter((row) => row.organizerUid === uid && keys.has(String(row.personKey || '').trim()))
+      .sort((a, b) => (b.at || 0) - (a.at || 0) || String(b.id).localeCompare(String(a.id)));
+    const start = typeof cursor === 'number' && cursor > 0 ? cursor : 0;
+    const pageSize = Math.max(1, Math.min(Number(limit) || CREDIT_HISTORY_PAGE, 50));
+    const slice = all.slice(start, start + pageSize);
+    const nextStart = start + slice.length;
+    return {
+      items: slice,
+      hasMore: nextStart < all.length,
+      cursor: nextStart < all.length ? nextStart : null,
+    };
   }
   async moveCredit(oldKey, newKey, name) {
     const from = String(oldKey || '').trim();
@@ -5065,9 +5110,22 @@ export class FirebaseStore {
       await this._guestSet(doc(this.db, 'log', rid()), entry, entry.rosterId);
     }
   }
+  async _probeMatchIdTaken(id) {
+    const { doc, getDoc, getDocFromServer } = this.fs || {};
+    const readDoc = typeof getDocFromServer === 'function' ? getDocFromServer : getDoc;
+    if (!readDoc || !this.db) return false;
+    try {
+      const snap = await readDoc(doc(this.db, 'matches', id));
+      return !!snap?.exists?.();
+    } catch (error) {
+      if (error?.code === 'permission-denied') return true;
+      if (error?.code === 'unavailable' || error?.code === 'failed-precondition') return false;
+      throw error;
+    }
+  }
   async addMatch(data, who) {
     const { doc, setDoc } = this.fs;
-    const id = matchIdFor(data.date, data.time, this._ids());
+    const id = await resolveFreeMatchId(data.date, data.time, this._ids(), (cand) => this._probeMatchIdTaken(cand));
     const body = await this._playerKeyPatch(matchDoc(data, who));
     await setDoc(doc(this.db, 'matches', id), body);
     await this._appendLogs([partidoEntry(this._actor(), { id, ...body }, this.state.venues, { type: 'nuevo partido' })]);
@@ -5098,7 +5156,7 @@ export class FirebaseStore {
     const { doc, writeBatch } = this.fs;
     const batch = writeBatch(this.db); const ids = this._ids(); const out = []; const rows = [];
     for (const data of list) {
-      const id = matchIdFor(data.date, data.time, ids); ids.add(id); out.push(id);
+      const id = await resolveFreeMatchId(data.date, data.time, ids, (cand) => this._probeMatchIdTaken(cand)); ids.add(id); out.push(id);
       const body = await this._playerKeyPatch(matchDoc(data, who));
       rows.push({ id, ...body });
       batch.set(doc(this.db, 'matches', id), body);
@@ -6164,7 +6222,37 @@ export class FirebaseStore {
         updatedBy: String(who || '').slice(0, 40),
       });
     });
+    if (input?.skipHistory !== true && this.fs?.setDoc) {
+      const entry = creditHistoryEntry({ ...input, personKey: personKeyValue, organizerUid, organizerName, name }, this._actor());
+      if (entry) {
+        try { await this.fs.setDoc(doc(this.db, 'creditHistory', rid()), entry); }
+        catch (err) { console.error(err); }
+      }
+    }
     return saved;
+  }
+  async listCreditHistory({ organizerUid, personKeys = [], limit = CREDIT_HISTORY_PAGE, cursor = null } = {}) {
+    const uid = String(organizerUid || '').trim();
+    const keys = [...new Set((Array.isArray(personKeys) ? personKeys : [personKeys]).map((k) => String(k || '').trim()).filter(Boolean))].slice(0, 30);
+    if (!uid || !keys.length || !this.fs?.getDocs) return { items: [], hasMore: false, cursor: null };
+    const { collection, query, where, orderBy, limit: fsLimit, startAfter, getDocs } = this.fs;
+    const pageSize = Math.max(1, Math.min(Number(limit) || CREDIT_HISTORY_PAGE, 50));
+    const constraints = [
+      where('organizerUid', '==', uid),
+      keys.length === 1 ? where('personKey', '==', keys[0]) : where('personKey', 'in', keys),
+      orderBy('at', 'desc'),
+    ];
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(fsLimit(pageSize + 1));
+    const snap = await getDocs(query(collection(this.db, 'creditHistory'), ...constraints));
+    const docs = snap.docs || [];
+    const hasMore = docs.length > pageSize;
+    const page = hasMore ? docs.slice(0, pageSize) : docs;
+    return {
+      items: page.map((d) => ({ id: d.id, ...d.data() })),
+      hasMore,
+      cursor: hasMore ? page[page.length - 1] : null,
+    };
   }
   async moveCredit(oldKey, newKey, name) {
     const from = String(oldKey || '').trim();
