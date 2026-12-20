@@ -2,7 +2,7 @@
 // Puro: el store guarda el documento y la pantalla lo muestra.
 import { amountOwed } from './ledger.js';
 import { matchAlreadyPlayed } from './profile.js';
-import { MAX_AMOUNT, formatARS, roundARS, settlementSummary, settleOldestDebts } from './payments.js';
+import { MAX_AMOUNT, formatARS, paymentParts, roundARS, settlementSummary, settleOldestDebts } from './payments.js';
 
 /** Id estable. personKey puede traer ":" y "|"; la barra no entra en un id. */
 export function creditDocId(personKey, organizerUid) {
@@ -180,4 +180,96 @@ export function creditLoadSummary(plan, organizerName = '') {
   if (summary) return `${summary}.`;
   if (left > 0) return `Quedó como ${creditLeftText(left, organizerName)}.`;
   return 'Crédito cargado.';
+}
+
+
+/** v307: cantidad de movimientos por página en «Ver detalle» del crédito. */
+export const CREDIT_HISTORY_PAGE = 20;
+
+/**
+ * v307: arma el registro limpio para creditHistory.
+ * Devuelve null si falta algún dato esencial o si delta === 0.
+ */
+export function creditHistoryEntry(input, actor = {}) {
+  const delta = roundARS(Number(input?.delta));
+  if (!Number.isFinite(delta) || delta === 0) return null;
+  const organizerUid = String(input?.organizerUid || '').trim().slice(0, 128);
+  const organizerName = String(input?.organizerName || '').trim().slice(0, 40) || 'Organizador';
+  const personKey = String(input?.personKey || '').trim().slice(0, 300);
+  if (!organizerUid || !personKey) return null;
+  const actorUid = String(actor?.uid || input?.actorUid || organizerUid).trim().slice(0, 128);
+  const actorName = String(actor?.name || input?.actorName || '').trim().slice(0, 40);
+  const playerName = String(input?.playerName ?? input?.name ?? '').trim().slice(0, 80);
+  const rosterId = String(input?.rosterId || '').trim().slice(0, 80);
+  const match = input?.match || null;
+  const matchId = String(input?.matchId ?? match?.id ?? '').trim().slice(0, 80);
+  const matchDate = String(input?.matchDate ?? match?.date ?? '').trim().slice(0, 10);
+  const matchTime = String(input?.matchTime ?? match?.time ?? '').trim().slice(0, 5);
+  let matchLabel = String(input?.matchLabel || '').trim().slice(0, 120);
+  if (!matchLabel && matchDate) {
+    const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(matchDate);
+    const dText = parts ? `${parts[3]}/${parts[2]}/${parts[1]}` : matchDate;
+    matchLabel = matchTime ? `${dText} · ${matchTime} hs` : dText;
+  }
+  const fallbackReason = delta > 0 ? 'Crédito cargado' : 'Crédito usado';
+  const reason = String(input?.reason || fallbackReason).trim().slice(0, 200) || fallbackReason;
+  const at = typeof input?.at === 'number' && input.at > 0 ? input.at : Date.now();
+  return {
+    organizerUid,
+    organizerName,
+    personKey,
+    ...(rosterId ? { rosterId } : {}),
+    playerName,
+    delta,
+    reason,
+    ...(matchId ? { matchId } : {}),
+    ...(matchDate ? { matchDate } : {}),
+    ...(matchTime ? { matchTime } : {}),
+    ...(matchLabel ? { matchLabel } : {}),
+    at,
+    actorUid,
+    actorName,
+  };
+}
+
+/** v307: monto signado para «Ver detalle» del crédito (+$5.000 verde, −$5.000 rojo). */
+export function formatCreditHistoryAmount(delta) {
+  const value = roundARS(Number(delta) || 0);
+  const positive = value >= 0;
+  return {
+    positive,
+    text: `${positive ? '+' : '−'}${formatARS(Math.abs(value))}`,
+  };
+}
+
+/** v307: fecha y hora del movimiento en horario de Buenos Aires (DD/MM/YYYY · HH:MM hs). */
+export function formatCreditHistoryDate(at) {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return '';
+  try {
+    const d = new Date(at);
+    const fmt = new Intl.DateTimeFormat('es-AR', {
+      timeZone: 'America/Buenos_Aires',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
+    return `${parts.day}/${parts.month}/${parts.year} · ${parts.hour}:${parts.minute} hs`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * v307 (Punto 3): monto efectivamente pagado que queda en el jugador tras
+ * devolver crédito automático y deshacer promo, para pasarlo a crédito al suspender.
+ * No incluye transferencia pendiente (todavía no cobrada).
+ */
+export function paidAmountToCredit(player) {
+  if (!player) return 0;
+  const parts = paymentParts(player);
+  return roundARS((parts.cash || 0) + (parts.transfer || 0) + (parts.credit || 0));
 }

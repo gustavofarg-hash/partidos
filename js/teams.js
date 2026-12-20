@@ -554,7 +554,7 @@ export function shuffleTeams(playerIds, rng = Math.random) {
   return { bib: ids.slice(0, mid), plain: ids.slice(mid) };
 }
 
-export function teamsMessage({ when = '', venue = '', players = [], teams = emptyTeams(), score = null } = {}) {
+export function teamsMessage({ when = '', venue = '', players = [], teams = emptyTeams(), score = null, toConfirm = false } = {}) {
   const nameOf = (id) => (players || []).find((player) => player.id === id)?.name || 'Jugador';
   const block = (title, ids) => {
     const lines = [`${title} (${ids.length})`];
@@ -565,7 +565,7 @@ export function teamsMessage({ when = '', venue = '', players = [], teams = empt
   const board = score ? [`Marcador: Con pechera ${score.bib} – Sin pechera ${score.plain}`] : [];
   return [
     `⚽ Equipos · ${venue}`,
-    when,
+    `${when}${toConfirm === true ? ' (partido a confirmar)' : ''}`,
     ...board,
     '',
     ...block('Con pechera', teams.bib || []),

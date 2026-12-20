@@ -70,6 +70,7 @@ service cloud.firestore {
           && (!('price' in d) || (d.price is int && d.price >= 0 && d.price <= 1000000000))
           && (!('splitMode' in d) || d.splitMode == 'equal' || d.splitMode == 'signed')
           && (!('playerVisible' in d) || d.playerVisible is bool)
+          && (!('toConfirm' in d) || d.toConfirm is bool)
           && (!('score' in d) || scoreOk(d.score))
           && accessShape(d);
     }
@@ -658,6 +659,8 @@ service cloud.firestore {
       // get acepta partidos viejos sin viewers. list solo la consulta
       // array-contains-any [uid, '*']: si no, Firestore rechaza la lista.
       allow get: if isActiveStaff() && canReadListed(resource.data);
+      // v307: permite comprobar si un id candidato está libre sin abrir partidos ocultos existentes.
+      allow get: if isActiveStaff() && resource == null;
       // El enlace del jugador, sin sesión. Abiertos: viewers *.
       // «Solo yo»: playerKey es el token del enlace, no viewers.
       allow get: if resource.data.viewers.hasAny(['*']);
@@ -2040,6 +2043,37 @@ service cloud.firestore {
       allow create, update: if isActiveStaff() && validCredit(request.resource.data)
           && creditId.size() > 0 && creditId.size() <= 700;
       allow delete: if isActiveStaff();
+    }
+
+    // v307: historial de movimientos del crédito. Cada organizador solo lee y lista
+    // los movimientos de su propio crédito con ese jugador.
+    function validCreditHistory(d) {
+      return d.keys().hasOnly([
+            'organizerUid', 'organizerName', 'personKey', 'rosterId', 'playerName',
+            'delta', 'reason', 'matchId', 'matchDate', 'matchTime', 'matchLabel',
+            'at', 'actorUid', 'actorName'
+          ])
+          && d.organizerUid is string && d.organizerUid.size() > 0 && d.organizerUid.size() <= 128
+          && d.organizerName is string && d.organizerName.size() > 0 && d.organizerName.size() <= 40
+          && d.personKey is string && d.personKey.size() > 0 && d.personKey.size() <= 300
+          && (!('rosterId' in d) || (d.rosterId is string && d.rosterId.size() <= 80))
+          && d.playerName is string && d.playerName.size() <= 80
+          && d.delta is number && d.delta != 0 && d.delta >= -1000000000 && d.delta <= 1000000000
+          && d.reason is string && d.reason.size() > 0 && d.reason.size() <= 200
+          && (!('matchId' in d) || (d.matchId is string && d.matchId.size() <= 80))
+          && (!('matchDate' in d) || (d.matchDate is string && d.matchDate.size() <= 10))
+          && (!('matchTime' in d) || (d.matchTime is string && d.matchTime.size() <= 5))
+          && (!('matchLabel' in d) || (d.matchLabel is string && d.matchLabel.size() <= 120))
+          && d.at is number && d.at > 0
+          && d.actorUid is string && d.actorUid == request.auth.uid && d.actorUid.size() > 0 && d.actorUid.size() <= 128
+          && d.actorName is string && d.actorName.size() <= 40;
+    }
+    match /creditHistory/{moveId} {
+      allow read: if isActiveStaff() && resource.data.organizerUid == request.auth.uid;
+      allow create: if isActiveStaff() && validCreditHistory(request.resource.data)
+          && moveId.size() > 0 && moveId.size() <= 80;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     // Registro. Se agrega, no se corrige. El admin puede borrar al resetear.
