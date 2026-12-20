@@ -95,16 +95,18 @@ service cloud.firestore {
     // El enlace del jugador. Con el uid del organizador (el del token) se listan
     // sus partidos de la ventana, aunque viewers no sea * y no haya playerKey.
     // playerKey sigue sirviendo para un partido que ya lo tiene.
-    function createdByListed() {
-      return resource.data.createdByUid is string
-          && resource.data.createdByUid.size() > 0
-          && resource.data.createdByUid.size() <= 128;
-    }
+    // v309: se quitó la lectura por uid del creador: dejaba listar sin sesión todos los partidos
+    // de un organizador (también «solo yo» y playerVisible false) conociendo su uid.
+    // v309: solo partidos con playerVisible == true. En un list la regla no mira cada
+    // documento: con get('playerVisible', true) un oculto viejo que conservó playerKey
+    // igual salía (probado en el emulador). Por eso la ficha fija playerVisible == true
+    // en la consulta, y el backfill escribe playerVisible true donde faltaba.
     function playerLinkListed() {
       return resource.data.playerKey is string
           && resource.data.playerKey.size() >= 20
           && resource.data.playerKey.size() <= 80
-          && resource.data.playerKey.matches('^[A-Za-z0-9_-]+$');
+          && resource.data.playerKey.matches('^[A-Za-z0-9_-]+$')
+          && resource.data.playerVisible == true;
     }
     function guestSignupListed() {
       return resource.data.shareToken is string
@@ -664,10 +666,10 @@ service cloud.firestore {
       // El enlace del jugador, sin sesión. Abiertos: viewers *.
       // «Solo yo»: playerKey es el token del enlace, no viewers.
       allow get: if resource.data.viewers.hasAny(['*']);
-      allow get: if playerLinkListed();
+      // v309: sin get anónimo por playerLinkListed(): los ids se adivinan (fecha_hora) y
+      // dejaba leer un «solo yo» sin conocer el token. La ficha usa consultas (list).
       allow list: if isActiveStaff() && resource.data.viewers.hasAny([request.auth.uid, '*']);
       allow list: if resource.data.viewers.hasAny(['*']);
-      allow list: if createdByListed();
       allow list: if playerLinkListed();
       allow create: if isActiveStaff() && validMatch(request.resource.data);
       allow update: if isActiveStaff() && fillOwnMatch();
@@ -2039,7 +2041,14 @@ service cloud.firestore {
     }
 
     match /credits/{creditId} {
-      allow read: if isActiveStaff();
+      // v309: cada organizador lista solo sus créditos (la consulta fija organizerUid == uid).
+      allow list: if isActiveStaff() && resource.data.organizerUid == request.auth.uid;
+      // get por id sigue abierto a organizadores activos: la unión de fichas, el cambio de
+      // clave y el sobrante de pago leen y mueven créditos de OTRO organizador por id
+      // (uidOrganizador__personKey). Un documento que no existe no muestra nada.
+      allow get: if isActiveStaff();
+      // Escritura abierta a organizadores activos por los mismos flujos entre organizadores
+      // (promo, sobrante para quien anotó al jugador, unión de fichas).
       allow create, update: if isActiveStaff() && validCredit(request.resource.data)
           && creditId.size() > 0 && creditId.size() <= 700;
       allow delete: if isActiveStaff();

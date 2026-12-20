@@ -13,7 +13,7 @@ test('la ficha lee un solo yo con el token y otro organizador no', async (t) => 
     t.skip('sin emulador de Firestore');
     return;
   }
-  const { initializeTestEnvironment, assertSucceeds } = await import('@firebase/rules-unit-testing');
+  const { initializeTestEnvironment, assertSucceeds, assertFails } = await import('@firebase/rules-unit-testing');
   const { collection, doc, getDoc, getDocs, orderBy, query, setDoc, updateDoc, where } = await import('firebase/firestore');
   const host = process.env.FIRESTORE_EMULATOR_HOST;
   const [hostname, portRaw] = host.split(':');
@@ -61,6 +61,7 @@ test('la ficha lee un solo yo con el token y otro organizador no', async (t) => 
     const link = await assertSucceeds(getDocs(query(
       collection(anon, 'matches'),
       where('playerKey', '==', TOKEN),
+      where('playerVisible', '==', true),
       where('date', '>=', '2026-11-18'),
       where('date', '<=', '2026-12-01'),
       orderBy('date'),
@@ -72,20 +73,20 @@ test('la ficha lee un solo yo con el token y otro organizador no', async (t) => 
     const afterHide = await assertSucceeds(getDocs(query(
       collection(anon, 'matches'),
       where('playerKey', '==', TOKEN),
+      where('playerVisible', '==', true),
       where('date', '>=', '2026-11-18'),
       where('date', '<=', '2026-12-01'),
       orderBy('date'),
     )));
     assert.deepEqual(afterHide.docs.map((item) => item.id), ['solo']);
-    const byOwner = await assertSucceeds(getDocs(query(
+    // v309: sin sesión ya no se listan los partidos de un organizador por su uid.
+    await assertFails(getDocs(query(
       collection(anon, 'matches'),
       where('createdByUid', '==', OTHER),
       where('date', '>=', '2026-11-18'),
       where('date', '<=', '2026-12-01'),
       orderBy('date'),
     )));
-    assert.deepEqual(byOwner.docs.map((item) => item.id), ['martin']);
-    assert.equal(byOwner.docs[0].data().playerKey, undefined);
 
     const martin = testEnv.authenticatedContext(OTHER, { email: 'martin@demo.local' }).firestore();
     const staff = await assertSucceeds(getDocs(query(
