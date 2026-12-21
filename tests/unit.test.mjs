@@ -4062,7 +4062,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v311');
+  assert.equal(version, 'f7c-v312');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
@@ -4318,6 +4318,8 @@ test('el alta de Firestore no está en la lista hasta el snapshot y el nombre co
     },
   };
   store.setActor({ uid: 'gustavo', name: 'Gustavo', role: 'admin' });
+  // v312: Jugadores arranca diferido en Próximos; esta prueba lo pide como hace la pantalla de Jugadores.
+  store.ensureData('roster');
   const seen = [];
   store.subscribe((view) => { seen.push(view.roster.map((person) => person.id)); });
   const viejo = { id: 'viejo', data: () => ({ name: 'Viejo', holders: ['gustavo'], createdBy: 'Gustavo', createdByUid: 'gustavo' }) };
