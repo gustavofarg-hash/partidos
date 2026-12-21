@@ -63,7 +63,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v311';
+const APP_VERSION = 'f7c-v312';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1660,6 +1660,9 @@ function render() {
     if (r.name === 'registro') app.store.ensureData('log');
     if (r.name === 'stats') app.store.ensureData('expenses');
     if (r.name === 'profile' || r.name === 'match') app.store.ensureData('profile');
+    // v312: Jugadores (roster) se difiere solo en Próximos; cualquier otra pantalla lo pide al toque.
+    // Próximos y «a confirmar» (renderHome) lo reciben solos poco después de matchesReady.
+    if (r.name !== 'home' && r.name !== 'pending') app.store.ensureData('roster');
   }
   if (r.name === 'match') renderMatch(r.id);
   else if (r.name === 'teams') renderTeams(r.id);
