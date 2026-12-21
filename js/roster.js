@@ -352,23 +352,51 @@ export function ownRosterOf(player, roster) {
  * agenda, o el names.{uid} propio aunque no sea titular.
  * docName/docShortName guardan lo que dice el partido. Sin nombre propio, queda como está.
  */
+const seenByCache = new WeakMap();
+
+function sameSeenRow(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id
+    && a.name === b.name
+    && a.shortName === b.shortName
+    && a.docName === b.docName
+    && a.docShortName === b.docShortName;
+}
+
 export function playersSeenBy(players, roster) {
   const list = Array.isArray(players) ? players : [];
+  const rosterRef = roster ?? null;
+  const cached = Array.isArray(players) ? seenByCache.get(players) : null;
+  if (cached && cached.roster === rosterRef) return cached.result;
   const mine = (roster || []).filter((person) => person?.ownView === true || person?.ownName === true);
-  if (!mine.length) return list;
-  return list.map((player) => {
-    const own = player ? visibleRosterOf(player, mine) : null;
-    if (!own) return player;
-    const name = String(own.name || '').trim();
-    const short = cleanShortName(own.shortName);
-    const docShort = cleanShortName(player.shortName);
-    if ((!name || name === player.name) && short === docShort) return player;
-    const out = { ...player, docName: player.name, docShortName: docShort };
-    if (name) out.name = name;
-    if (short) out.shortName = short;
-    else delete out.shortName;
-    return out;
-  });
+  let result = list;
+  if (mine.length) {
+    let changed = false;
+    const mapped = list.map((player) => {
+      const own = player ? visibleRosterOf(player, mine) : null;
+      if (!own) return player;
+      const name = String(own.name || '').trim();
+      const short = cleanShortName(own.shortName);
+      const docShort = cleanShortName(player.shortName);
+      if ((!name || name === player.name) && short === docShort) return player;
+      changed = true;
+      const out = { ...player, docName: player.name, docShortName: docShort };
+      if (name) out.name = name;
+      if (short) out.shortName = short;
+      else delete out.shortName;
+      return out;
+    });
+    if (changed) {
+      if (cached && cached.result.length === mapped.length && mapped.every((row, i) => sameSeenRow(row, cached.result[i]))) {
+        result = cached.result;
+      } else {
+        result = mapped;
+      }
+    }
+  }
+  if (Array.isArray(players)) seenByCache.set(players, { roster: rosterRef, result });
+  return result;
 }
 
 /**

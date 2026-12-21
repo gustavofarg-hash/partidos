@@ -117,6 +117,7 @@ import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, gue
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { overlapConflict, overlapError } from './overlap.js';
+import { autoDropMatchLabel, planAutoDropPayment, resolveAutoDropTargets } from './auto-drop.js';
 import { duePatches, selfPayShowFrom, selfPayShowRecord } from './self-pay.js';
 import { playerTokenRecord } from './player-notify.js';
 import { fichaPhonePatch, ownRosterEntry, personKeys, sharePersonKey, rosterBase, rosterLevelPlan, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
@@ -301,8 +302,8 @@ export function newMatchPingIds(rows, today) {
     .slice(0, 20);
 }
 /** v296: titular en otro partido que se pisa en el horario (cualquier organizador). La espera no bloquea. */
-function refuseOverlap({ person, match, players, matches, roster }, self) {
-  if (overlapConflict({ person, match, players, matches, roster })) throw overlapError(self);
+function refuseOverlap({ person, match, players, matches, roster, ignorePlayerIds = [] }, self) {
+  if (overlapConflict({ person, match, players, matches, roster, ignorePlayerIds })) throw overlapError(self);
 }
 function refuseSelfDuplicate(mates, person) {
   if (selfAlreadyInMatch(mates, person)) throw Object.assign(new Error(ALREADY_SIGNED_UP), { code: 'already-in-match' });
@@ -928,7 +929,7 @@ function localCollections(db) {
 }
 
 /* ───────────── Modo demo (localStorage) ───────────── */
-class LocalStore {
+export class LocalStore {
   constructor() { this.key = DEMO_STORAGE_KEY; this.mode = 'demo'; this.listeners = new Set(); this.actor = null; this._historyFilter = null; this._queryDay = todayISO(); this._logRange = weekRange(); }
 
   setLogStaff(users) {
@@ -1807,33 +1808,89 @@ class LocalStore {
     }
     this._save(db);
   }
+  async setAutoDropTargets(id, ids) {
+    const clean = Array.isArray(ids) ? [...new Set(ids.map((x) => String(x || '').trim()).filter(Boolean))] : [];
+    await this.updatePlayer(id, { autoDropPlayerIds: clean.length ? clean : null });
+  }
   async promoteFromWaiting(id) {
     const db = this._load();
     const before = db.players[id];
     const wasWaiting = before?.waiting === true;
+    const list = (name, srcDb = db) => Object.entries(srcDb[name] || {}).map(([key, row]) => ({ id: key, ...row }));
+    const targets = wasWaiting && before ? resolveAutoDropTargets({ id, ...before }, list('players'), list('matches')) : [];
     if (wasWaiting) {
-      const list = (name) => Object.entries(db[name] || {}).map(([key, row]) => ({ id: key, ...row }));
       refuseOverlap({
         person: { id, ...before },
         match: { id: before.matchId, ...(db.matches[before.matchId] || {}) },
         players: list('players'),
         matches: list('matches'),
         roster: list('roster'),
+        ignorePlayerIds: before.autoDropPlayerIds || [],
       }, false);
     }
-    await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), ...promotedByPatch(before, this._actor()) });
-    if (!wasWaiting) return;
-    await this.refreshDue(id);
+    await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), autoDropPlayerIds: null, ...promotedByPatch(before, this._actor()) });
+    if (!wasWaiting) return { dropped: [], transferred: 0, credited: 0 };
     const snap = this._load();
     const row = snap.players[id];
-    if (!row) return;
-    const match = snap.matches[row.matchId];
-    this._pushLogs(snap, [partidoEntry(this._actor(), match ? { id: row.matchId, ...match } : { id: row.matchId }, this._venuesOf(snap), {
+    if (!row) return { dropped: [], transferred: 0, credited: 0 };
+    const match = snap.matches[row.matchId] ? { id: row.matchId, ...snap.matches[row.matchId] } : { id: row.matchId };
+    const venues = this._venuesOf(snap);
+    this._pushLogs(snap, [partidoEntry(this._actor(), match, venues, {
       type: 'pasó de lista de espera al partido',
       ...playerLogFields({ id, ...row }, this._matesOf(snap, row.matchId), this._logRoster(snap)),
       detail: '',
     })]);
     this._save(snap);
+    const promotedLabel = autoDropMatchLabel(match, venues);
+    const dropped = [];
+    for (const target of targets) {
+      if (!this._load().players[target.player.id]) continue;
+      await this.deletePlayer(target.player.id, { logDetail: `Baja automática al subir a ${promotedLabel}` });
+      dropped.push(target);
+    }
+    let transferred = 0;
+    let credited = 0;
+    if (dropped.length) {
+      const afterDb = this._load();
+      const promotedNow = afterDb.players[id] ? { id, ...afterDb.players[id] } : { id, ...row };
+      const remainingPlayers = list('players', afterDb);
+      const allMatches = list('matches', afterDb);
+      const rosterList = list('roster', afterDb);
+      const prices = afterDb.settings?.prices || null;
+      const plan = planAutoDropPayment({
+        promotedPlayer: promotedNow,
+        promotedMatch: match,
+        droppedTargets: dropped,
+        remainingPlayers,
+        matches: allMatches,
+        prices,
+        roster: rosterList,
+        actor: this._actor(),
+        venues: this._venuesOf(afterDb),
+      });
+      if (plan.paymentInput) {
+        await this.setPayment(id, plan.paymentInput, this._actor().name);
+        transferred = plan.toApply;
+      }
+      if (plan.creditPlan && plan.creditPlan.organizerUid) {
+        const key = personKey(promotedNow, remainingPlayers);
+        if (key) {
+          await this.adjustCredit({
+            personKey: key,
+            organizerUid: plan.creditPlan.organizerUid,
+            organizerName: plan.creditPlan.organizerName,
+            name: promotedNow.name,
+            rosterId: promotedNow.rosterId || '',
+            delta: plan.creditPlan.amount,
+            reason: plan.creditPlan.reason,
+            match,
+          }, this._actor().name);
+          credited = plan.creditPlan.amount;
+        }
+      }
+    }
+    await this.refreshDue(id);
+    return { dropped: dropped.map((t) => t.player.id), transferred, credited };
   }
   async moveToWaiting(id, order) {
     const before = this._load().players[id];
@@ -1961,7 +2018,7 @@ class LocalStore {
         this._pushLogs(db, [partidoEntry(this._actor(), match ? { id: player.matchId, ...match } : { id: player.matchId }, this._venuesOf(db), {
           type: 'baja',
           ...playerLogFields({ id, ...player }, mates, this._logRoster(db)),
-          detail: player.noPlay === true ? 'Sin devolver el crédito' : (player.waiting === true ? 'En la lista de espera' : ''),
+          detail: opts.logDetail != null ? String(opts.logDetail) : (player.noPlay === true ? 'Sin devolver el crédito' : (player.waiting === true ? 'En la lista de espera' : '')),
         })]);
       }
       this._dropFromTeams(db, player.matchId, id);
@@ -2731,6 +2788,7 @@ export class FirebaseStore {
     this._rosterCacheIdb = undefined;
     // v312: Jugadores diferido hasta después del primer dibujo de Próximos.
     this._rosterStarted = false;
+    this._historyStarted = false;
     this._rosterWanted = false;
     this._rosterStartTimer = 0;
     this._rosterFallbackTimer = 0;
@@ -2739,8 +2797,13 @@ export class FirebaseStore {
   }
   setHistoryFilter(filter) {
     this._historyFilter = filter && (filter.day || filter.from || filter.to) ? filter : null;
-    if (this.fs) this._listenHistory();
-    else this._emit();
+    this._lazyWanted ||= new Set();
+    this._lazyWanted.add('history');
+    if (this.fs) {
+      const floor = this._historyFilter?.day || this._historyFilter?.from || recentCutoff(this._queryDay || todayISO());
+      this._widenDated(floor);
+      this._listenHistory();
+    } else this._emit();
   }
   async loadMoreHistory() {
     const bounds = this._historyBounds || historyBounds(this._historyFilter);
@@ -2851,7 +2914,7 @@ export class FirebaseStore {
       return;
     }
     this._listenUpcoming();
-    this._listenHistory();
+    if (this._historyStarted || this._lazyWanted?.has('history')) this._listenHistory();
   }
   async ensureMatch(id) {
     if (!id || !this.fs) return 'missing';
@@ -3410,6 +3473,11 @@ export class FirebaseStore {
     if (kind === 'roster') this._rosterWanted = true;
     if (!this.fs || !this._listening) return;
     const named = this._named || {};
+    if (kind === 'history') {
+      this._widenDated(recentCutoff(this._queryDay || todayISO()));
+      if (!this._historyStarted) this._listenHistory();
+      return;
+    }
     if (kind === 'log' && !named.log) this._listenLog();
     if (kind === 'compensations' && !named.compensations) this._listenCompensations();
     if (kind === 'expenses' && !named.expenses) this._listenExpenses();
@@ -4097,6 +4165,7 @@ export class FirebaseStore {
     this._swap('upcoming', un);
   }
   _listenHistory() {
+    this._historyStarted = true;
     const bounds = historyBounds(this._historyFilter);
     this._historyBounds = bounds;
     this._historyGen = (this._historyGen || 0) + 1;
@@ -4774,11 +4843,17 @@ export class FirebaseStore {
     this._listenUpcoming();
     // Jugadores y confirmaciones primero: la lista de hoy. Historial, registro,
     // compensaciones y el medidor no bloquean el primer dibujo.
-    if (!this._datedCutoff) this._datedCutoff = recentCutoff(this._queryDay || todayISO());
+    // v313: al abrir Próximos solo se escuchan anotados y confirmaciones desde hoy.
+    // Historial (y la ventana de 120 días) arrancan bajo demanda con ensureData('history').
+    if (!this._datedCutoff) {
+      this._datedCutoff = this._lazyWanted.has('history')
+        ? recentCutoff(this._queryDay || todayISO())
+        : (this._queryDay || todayISO());
+    }
     this._listenDated('players', 'matchDate');
     this._listenDated('confirmations', 'date');
     const deferListen = () => {
-      this._listenHistory();
+      if (this._lazyWanted.has('history')) this._listenHistory();
       // v304: Registro y compensaciones se escuchan al entrar a su pantalla (ensureData) o poco después del arranque.
       if (this._lazyWanted.has('log')) this._listenLog();
       if (this._lazyWanted.has('compensations')) this._listenCompensations();
@@ -6874,9 +6949,14 @@ export class FirebaseStore {
     for (const u of updates || []) batch.update(doc(this.db, 'players', u.id), { waitOrder: u.waitOrder, updatedAt: now });
     await batch.commit();
   }
+  async setAutoDropTargets(id, ids) {
+    const clean = Array.isArray(ids) ? [...new Set(ids.map((x) => String(x || '').trim()).filter(Boolean))] : [];
+    await this.updatePlayer(id, { autoDropPlayerIds: clean.length ? clean : null });
+  }
   async promoteFromWaiting(id) {
     const cur = this.state.players.find((player) => player.id === id);
     const wasWaiting = cur?.waiting === true;
+    const targets = wasWaiting && cur ? resolveAutoDropTargets(cur, this.state.players, this.state.matches) : [];
     if (wasWaiting && cur) {
       refuseOverlap({
         person: cur,
@@ -6884,11 +6964,11 @@ export class FirebaseStore {
         players: this.state.players,
         matches: this.state.matches,
         roster: this.state.roster || [],
+        ignorePlayerIds: cur.autoDropPlayerIds || [],
       }, false);
     }
-    await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), ...promotedByPatch(cur, this._actor()) });
-    if (!wasWaiting || !cur) return;
-    await this.refreshDue(id, { ...cur, waiting: false, waitOrder: null });
+    await this.updatePlayer(id, { waiting: false, waitOrder: null, rosterAt: Date.now(), autoDropPlayerIds: null, ...promotedByPatch(cur, this._actor()) });
+    if (!wasWaiting || !cur) return { dropped: [], transferred: 0, credited: 0 };
     const match = this.state.matches.find((item) => item.id === cur.matchId);
     const mates = this.state.players.filter((item) => item.matchId === cur.matchId);
     await this._appendLogs([partidoEntry(this._actor(), match, this.state.venues, {
@@ -6896,6 +6976,55 @@ export class FirebaseStore {
       ...playerLogFields({ ...cur, waiting: false }, mates, this._logRoster()),
       detail: '',
     })]);
+    const promotedLabel = autoDropMatchLabel(match, this.state.venues);
+    const dropped = [];
+    for (const target of targets) {
+      if (!this.state.players.some((item) => item.id === target.player.id)) continue;
+      await this.deletePlayer(target.player.id, { logDetail: `Baja automática al subir a ${promotedLabel}` });
+      dropped.push(target);
+    }
+    let transferred = 0;
+    let credited = 0;
+    const droppedIds = new Set(dropped.map((t) => t.player.id));
+    if (dropped.length) {
+      const promotedNow = { ...cur, waiting: false, waitOrder: null, autoDropPlayerIds: null };
+      const remainingPlayers = this.state.players
+        .filter((item) => !droppedIds.has(item.id))
+        .map((item) => (item.id === id ? promotedNow : item));
+      const plan = planAutoDropPayment({
+        promotedPlayer: promotedNow,
+        promotedMatch: match || { id: cur.matchId },
+        droppedTargets: dropped,
+        remainingPlayers,
+        matches: this.state.matches,
+        prices: this.state.prices,
+        roster: this.state.roster || [],
+        actor: this._actor(),
+        venues: this.state.venues,
+      });
+      if (plan.paymentInput) {
+        await this.setPayment(id, plan.paymentInput, this._actor().name);
+        transferred = plan.toApply;
+      }
+      if (plan.creditPlan && plan.creditPlan.organizerUid) {
+        const key = personKey(promotedNow, remainingPlayers);
+        if (key) {
+          await this.adjustCredit({
+            personKey: key,
+            organizerUid: plan.creditPlan.organizerUid,
+            organizerName: plan.creditPlan.organizerName,
+            name: promotedNow.name,
+            rosterId: promotedNow.rosterId || '',
+            delta: plan.creditPlan.amount,
+            reason: plan.creditPlan.reason,
+            match: match || { id: cur.matchId },
+          }, this._actor().name);
+          credited = plan.creditPlan.amount;
+        }
+      }
+    }
+    await this.refreshDue(id, { ...cur, waiting: false, waitOrder: null });
+    return { dropped: dropped.map((t) => t.player.id), transferred, credited };
   }
   async moveToWaiting(id, order) {
     const cur = this.state.players.find((player) => player.id === id);
@@ -6971,7 +7100,7 @@ export class FirebaseStore {
       await this._appendLogs([partidoEntry(this._actor(), match, this.state.venues, {
         type: 'baja',
         ...playerLogFields(player, mates, this._logRoster()),
-        detail: player.noPlay === true ? 'Sin devolver el crédito' : (player.waiting === true ? 'En la lista de espera' : ''),
+        detail: opts.logDetail != null ? String(opts.logDetail) : (player.noPlay === true ? 'Sin devolver el crédito' : (player.waiting === true ? 'En la lista de espera' : '')),
       })]);
     }
     const nextTeams = dropPlayer(match?.teams, id);

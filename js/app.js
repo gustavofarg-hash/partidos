@@ -5,6 +5,7 @@ import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
 import { SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
+import { AUTO_DROP_TITLE, autoDropCandidates, toggleAutoDropId } from './auto-drop.js';
 import { nextNotifyState, notifyChecked, readNotifyState, writeNotifyState } from './player-notify.js';
 import { normalizePhone, displayFromWa, WA_CHOICE_KEY, waSendUrl } from './phone.js';
 import { usualPlayers } from './regulars.js';
@@ -63,7 +64,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v312';
+const APP_VERSION = 'f7c-v313';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1656,6 +1657,8 @@ function render() {
   claimReveal();
   // v304: datos que no se ven en Próximos: se piden al entrar a su pantalla (si ya llegaron, no cambia nada).
   if (typeof app.store?.ensureData === 'function' && !app.guestPlayer) {
+    // v313: Historial (y la ventana de 120 días) se cargan bajo demanda, no al abrir Próximos.
+    if (r.name === 'history' || r.name === 'stats' || r.name === 'profile' || (r.name === 'roster' && app.rosterDebtors === true)) app.store.ensureData('history');
     if (r.name === 'history' || r.name === 'stats' || r.name === 'match') app.store.ensureData('compensations');
     if (r.name === 'registro') app.store.ensureData('log');
     if (r.name === 'stats') app.store.ensureData('expenses');
@@ -2885,7 +2888,16 @@ function renderMatch(id) {
     const whoBtn = e.target.closest('[data-profile]');
     if (whoBtn) return openPlayerProfile(app.players.find((p) => p.id === whoBtn.dataset.profile), m.id);
   };
+  $('#wait-list').onchange = (e) => {
+    const box = e.target.closest('input[data-auto-drop]');
+    if (!box) return;
+    const waitPlayer = app.players.find((item) => item.id === box.dataset.autoDrop);
+    if (!waitPlayer || !canAdd(m, actor().uid)) return;
+    const nextIds = toggleAutoDropId(waitPlayer.autoDropPlayerIds, box.dataset.dropTarget, box.checked);
+    run(app.store.setAutoDropTargets(waitPlayer.id, nextIds));
+  };
   $('#wait-list').onclick = (e) => {
+    if (e.target.closest('.auto-drop-box')) return;
     if (claimActionBarTap(e, m)) return;
     if (onRow(e)) return;
     const up = e.target.closest('[data-wait-up]');
@@ -2992,6 +3004,22 @@ function listText(m) {
   return lines.join('\n');
 }
 
+function autoDropMarkup(m, p) {
+  const candidates = autoDropCandidates({
+    waitPlayer: p,
+    match: m,
+    players: app.players,
+    matches: knownMatches(),
+    roster: app.roster,
+    actor: actor(),
+    venues: app.venues,
+  });
+  if (!candidates.length) return '';
+  const items = candidates.map((c) =>
+    '<label class="auto-drop-item"><input type="checkbox" data-auto-drop="' + esc(p.id) + '" data-drop-target="' + esc(c.playerId) + '"' + (c.checked ? ' checked' : '') + '><span>' + esc(c.label) + '</span></label>'
+  ).join('');
+  return '<div class="auto-drop-box" data-auto-drop-box="' + esc(p.id) + '"><p class="auto-drop-title">' + esc(AUTO_DROP_TITLE) + '</p>' + items + '</div>';
+}
 function waitingSection(m, full, readOnly) {
   const allWait = waitingOf(m.id);
   const wait = allWait;
@@ -3012,6 +3040,7 @@ function waitingSection(m, full, readOnly) {
             ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p)}</div>
           ${payMarkup(p)}
         </button>
+        ${readOnly ? '' : autoDropMarkup(m, p)}
         ${readOnly ? '' : `<button type="button" class="btn promote-btn" data-promote="${esc(p.id)}" ${full ? 'disabled' : ''} aria-label="Subir a ${esc(p.name)} al partido">Subir al partido</button>`}
         ${waButton(p, waMessage(m, p))}
         <button type="button" class="more-btn" data-menu="${esc(p.id)}" aria-label="Opciones de ${esc(p.name)}">${ICON.more}</button>
@@ -4902,6 +4931,7 @@ function renderRoster() {
   const debtFilter = $('#roster-debtors');
   if (debtFilter) debtFilter.onclick = () => {
     app.rosterDebtors = !app.rosterDebtors;
+    if (app.rosterDebtors) app.store?.ensureData?.('history');
     debtFilter.classList.toggle('on', app.rosterDebtors);
     debtFilter.setAttribute('aria-pressed', app.rosterDebtors ? 'true' : 'false');
     paintRosterBody();
@@ -8370,6 +8400,7 @@ function pendingTransferReminderRow(m, p, pending) {
 
 function openPaymentForm(m, p, opts = {}) {
   if (!p || !canAdd(m, actor().uid)) return;
+  if (!app.guestPlayer) app.store?.ensureData?.('history');
   const back = typeof opts.returnTo === 'function' ? opts.returnTo : null;
   const leave = (job) => {
     if (!back) {
@@ -9694,6 +9725,7 @@ function creditPreviewHtml(plan, who) {
 }
 
 function openCreditForm({ player, person, panel }) {
+  if (!app.guestPlayer) app.store?.ensureData?.('history');
   const me = actor();
   const key = panel?.writeKey || creditWriteKey(creditKeysOf(player, person), me.uid);
   if (!key) { toast('No se puede cargar crédito sin identificar al jugador.'); return; }
