@@ -568,6 +568,24 @@ html.dark #self-list .self-check { color: #4ade80; }
   order: 1; flex: 1 0 100%; max-width: 100%; min-width: 0; margin: 0;
   white-space: nowrap;
 }
+.slot > .auto-drop-box {
+  order: 1; flex: 1 0 100%; max-width: 100%; min-width: 0;
+  margin: 4px 0 6px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg);
+}
+.auto-drop-title {
+  margin: 0 0 6px; font-size: 0.78rem; font-weight: 800; line-height: 1.25;
+  color: var(--muted);
+}
+.auto-drop-item {
+  display: flex; align-items: center; gap: 8px; padding: 4px 0;
+  font-size: 0.84rem; font-weight: 700; line-height: 1.25; cursor: pointer;
+}
+.auto-drop-item input[type="checkbox"] {
+  width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: var(--green);
+}
+.auto-drop-item span { min-width: 0; overflow-wrap: anywhere; }
 .checkline { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 12px; font-weight: 700; }
 button.suspend-label { border: 0; background: transparent; padding: 0; margin: 0; font: inherit; font-weight: 700; color: inherit; text-align: left; }
 .checkline span { min-width: 0; overflow-wrap: anywhere; }

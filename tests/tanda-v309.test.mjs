@@ -30,7 +30,7 @@ test('v309: reglas sin createdByListed ni get anónimo por playerKey; créditos 
   assert.equal(store.includes("where('personKey', '==', from)"), false);
 });
 
-test('v309: versión f7c-v312', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v312';/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v312';/);
+test('v309: versión f7c-v313', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v313';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v313';/);
 });

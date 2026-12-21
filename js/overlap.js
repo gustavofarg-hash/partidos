@@ -22,15 +22,17 @@ function strongKey(person, players, roster) {
  * La fila titular de esta persona en otro partido que se pisa con `match`, o null.
  * `person` es lo que se va a anotar ({ name, phone, phoneKey, rosterId }).
  */
-export function overlapConflict({ person, match, players, matches, roster } = {}) {
+export function overlapConflict({ person, match, players, matches, roster, ignorePlayerIds = [] } = {}) {
   if (!person || !match) return null;
   const list = players || [];
   const key = strongKey(person, list, roster);
   if (!key) return null;
+  const ignored = ignorePlayerIds && ignorePlayerIds.length ? new Set(ignorePlayerIds.map(String)) : null;
   const byId = new Map((matches || []).map((item) => [item.id, item]));
   const own = byId.get(match.id) || match;
   for (const row of list) {
     if (!row || row.matchId === match.id || !occupiesSpot(row)) continue;
+    if (ignored && row.id && ignored.has(String(row.id))) continue;
     const other = byId.get(row.matchId);
     if (!other || !matchesOverlap(own, other)) continue;
     if (strongKey(row, list, roster) === key) return { player: row, match: other };
@@ -51,7 +53,7 @@ export function firstEligibleWaiting({ match, waiting, players, matches, roster,
   const list = sortWaiting(waiting || []);
   for (const person of list) {
     if (!person?.id || skip.has(String(person.id))) continue;
-    if (!overlapConflict({ person, match, players, matches, roster })) return person;
+    if (!overlapConflict({ person, match, players, matches, roster, ignorePlayerIds: person.autoDropPlayerIds || [] })) return person;
   }
   return null;
 }
