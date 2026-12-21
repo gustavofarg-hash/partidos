@@ -97,6 +97,7 @@ import { toEpoch, todayISO } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
 import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIndexedDbAvailable, isRosterCacheFresh, loadRosterCache, rosterDeltaSince, saveRosterCache } from './roster-cache.js';
+
 // v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
 const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
@@ -136,6 +137,14 @@ import { statsFetchRange } from './stats-range.js';
 import { expenseRecord } from './expenses.js';
 import { activeSuspenderUids, matchOrganizerUids, suspendFlagId } from './guest-block.js';
 import { saveStep } from './save-step.js';
+
+// v312: Jugadores (roster) arranca después del primer dibujo de Próximos, para no competir con la
+// IndexedDB de Firestore en el arranque. En Próximos: ~120 ms después de matchesReady, o a los 1200 ms
+// como máximo. Las pantallas que usan Jugadores lo piden al toque con ensureData('roster').
+export const ROSTER_START_AFTER_MATCHES_MS = 120;
+export const ROSTER_START_FALLBACK_MS = 1200;
+// v312: mantenimiento de fichas (notas, reacomodo tras unir, copias de links) fuera del arranque.
+export const ROSTER_MAINTENANCE_DELAY_MS = 1500;
 
 function reportBackupProgress(onProgress, done, total) {
   if (typeof onProgress !== 'function') return;
@@ -2720,6 +2729,12 @@ export class FirebaseStore {
     this._rosterLastSyncMs = 0;
     this._rosterCacheSaveTimer = 0;
     this._rosterCacheIdb = undefined;
+    // v312: Jugadores diferido hasta después del primer dibujo de Próximos.
+    this._rosterStarted = false;
+    this._rosterWanted = false;
+    this._rosterStartTimer = 0;
+    this._rosterFallbackTimer = 0;
+    this._rosterMaintTimer = 0;
     this._logRange = weekRange();
   }
   setHistoryFilter(filter) {
@@ -3391,11 +3406,19 @@ export class FirebaseStore {
   ensureData(kind) {
     this._lazyWanted ||= new Set();
     this._lazyWanted.add(kind);
+    // v312: si todavía no se está escuchando, queda anotado y _listen() lo arranca sin diferir.
+    if (kind === 'roster') this._rosterWanted = true;
     if (!this.fs || !this._listening) return;
     const named = this._named || {};
     if (kind === 'log' && !named.log) this._listenLog();
     if (kind === 'compensations' && !named.compensations) this._listenCompensations();
     if (kind === 'expenses' && !named.expenses) this._listenExpenses();
+    // v312: Jugadores (roster) diferido en Próximos; la pantalla que lo necesita lo arranca ya.
+    if (kind === 'roster') {
+      this._rosterWanted = true;
+      this._startRosterListen();
+      return;
+    }
     if (kind === 'profile') {
       if (!named['suspension-history']) this._listenSuspensionHistory();
       if (!named.behavior) this._listenBehavior();
@@ -3427,6 +3450,10 @@ export class FirebaseStore {
   _stop() {
     this._listening = false;
     this._rosterListenGen = (this._rosterListenGen || 0) + 1;
+    // v312: se cancelan los arranques diferidos de Jugadores y el mantenimiento pendiente.
+    this._clearRosterStartTimers();
+    if (this._rosterMaintTimer) { clearTimeout(this._rosterMaintTimer); this._rosterMaintTimer = 0; }
+    this._rosterStarted = false;
     if (this._rosterCacheSaveTimer) { clearTimeout(this._rosterCacheSaveTimer); this._rosterCacheSaveTimer = 0; }
     if (this._lazyTimer) { clearTimeout(this._lazyTimer); this._lazyTimer = 0; }
     this._lazySeen = new Set();
@@ -4059,10 +4086,13 @@ export class FirebaseStore {
       // v253: los partidos de Próximos ya llegaron (de la caché o del servidor).
       this.state.matchesReady = true;
       this._rebuild('matches');
+      // v312: Próximos ya tiene sus partidos; Jugadores arranca un instante después.
+      this._scheduleRosterAfterMatches();
       this._backfillMatches(snap.docs);
     }, (e) => {
       this._onListenError(e);
       if (!this._retrying && !this.state.matchesReady) { this.state.matchesReady = true; this._emit(); }
+      this._scheduleRosterAfterMatches();
     });
     this._swap('upcoming', un);
   }
@@ -4771,7 +4801,10 @@ export class FirebaseStore {
     // recibir un «Transfiere después», y ahí se leen los de ese jugador (loadPayBatchesFor).
     this.state.payBatches = [];
     // v311: Jugadores (roster) con caché local en IndexedDB + listener delta (updatedAt >= lastSyncMs - 60s).
-    void this._listenRoster();
+    // v312: no se abre en el mismo instante que la IndexedDB de Firestore: arranca al entrar a una pantalla
+    // que usa Jugadores (ensureData('roster')), poco después de matchesReady, o por el respaldo de 1200 ms.
+    if (this._rosterWanted) this._startRosterListen();
+    else this._armRosterFallback();
     watch('roster-redirects', collection(this.db, 'rosterRedirects'), null, (snap) => {
       const map = {};
       snap.docs.forEach((item) => {
@@ -4950,10 +4983,45 @@ export class FirebaseStore {
     // v252: hasta acá Jugadores no llegó; un link #/jugador/... espera en vez de «NO TENÉS ACCESO».
     this.state.rosterReady = true;
     this._emit();
-    this._migrateContacts();
-    this._claimLegacyNotes();
-    this._rehomeOwnAfterMerge();
-    void this._syncLinkMirrors();
+    // v312: el mantenimiento corre en segundo plano, no en el camino del primer dibujo.
+    this._scheduleRosterMaintenance();
+  }
+  /** v312: arranca la escucha de Jugadores una sola vez por sesión de escucha. */
+  _startRosterListen() {
+    if (!this.fs || !this._listening || this._rosterStarted) return;
+    this._rosterStarted = true;
+    this._clearRosterStartTimers();
+    void this._listenRoster();
+  }
+  _clearRosterStartTimers() {
+    if (this._rosterStartTimer) { clearTimeout(this._rosterStartTimer); this._rosterStartTimer = 0; }
+    if (this._rosterFallbackTimer) { clearTimeout(this._rosterFallbackTimer); this._rosterFallbackTimer = 0; }
+  }
+  _armRosterFallback() {
+    if (this._rosterStarted || this._rosterFallbackTimer) return;
+    this._rosterFallbackTimer = setTimeout(() => {
+      this._rosterFallbackTimer = 0;
+      this._startRosterListen();
+    }, ROSTER_START_FALLBACK_MS);
+  }
+  _scheduleRosterAfterMatches() {
+    if (!this._listening || this._rosterStarted || this._rosterStartTimer) return;
+    this._rosterStartTimer = setTimeout(() => {
+      this._rosterStartTimer = 0;
+      this._startRosterListen();
+    }, ROSTER_START_AFTER_MATCHES_MS);
+  }
+  /** v312: notas viejas, reacomodo tras unir fichas y copias de links, 1,5 s después del último cambio de Jugadores. */
+  _scheduleRosterMaintenance() {
+    if (this._rosterMaintTimer) clearTimeout(this._rosterMaintTimer);
+    this._rosterMaintTimer = setTimeout(() => {
+      this._rosterMaintTimer = 0;
+      if (!this._listening) return;
+      this._migrateContacts();
+      this._claimLegacyNotes();
+      this._rehomeOwnAfterMerge();
+      void this._syncLinkMirrors();
+    }, ROSTER_MAINTENANCE_DELAY_MS);
   }
   _scheduleRosterCacheSave(projectId) {
     if (!projectId || !this._rosterMap) return;
@@ -5093,7 +5161,12 @@ export class FirebaseStore {
     const projectId = this._rosterCacheProjectId();
     const idb = this._rosterCacheIdb !== undefined ? this._rosterCacheIdb : globalThis.indexedDB;
     await clearRosterCache(projectId, { idb }).catch(() => {});
-    if (this.fs && this._listening) await this._listenRoster();
+    if (this.fs && this._listening) {
+      // v312: si Jugadores todavía no había arrancado (diferido), arranca acá y no vuelve a arrancar después.
+      this._rosterStarted = true;
+      this._clearRosterStartTimers();
+      await this._listenRoster();
+    }
   }
   /** v303: escucha los playerContacts de los jugadores cargados que todavía no se pidieron. */
   _syncPlayerContacts() {
