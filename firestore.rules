@@ -1982,6 +1982,18 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // v311: tombstones livianos al borrar una ficha para que otros dispositivos la quiten de su caché local.
+    match /rosterDeletes/{rosterId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isActiveStaff();
+      allow create, update: if isActiveStaff()
+          && request.resource.data.keys().hasOnly(['deletedAt'])
+          && request.resource.data.deletedAt is number
+          && exists(rosterPath(rosterId))
+          && !existsAfter(rosterPath(rosterId));
+      allow delete: if false;
+    }
+
     match /rosterClaims/{claimId} {
       allow read, write: if isAdmin();
       allow create: if isActiveStaff()

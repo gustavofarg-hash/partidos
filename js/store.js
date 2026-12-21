@@ -96,6 +96,7 @@ import { blocksProductionFirebase, isTrialPage } from './trial.js';
 import { toEpoch, todayISO } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
+import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIndexedDbAvailable, isRosterCacheFresh, loadRosterCache, rosterDeltaSince, saveRosterCache } from './roster-cache.js';
 // v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
 const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
@@ -2713,6 +2714,12 @@ export class FirebaseStore {
     this.state = { matches: [], players: [], roster: [], rosterNotes: {}, rosterPlayerNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
     this._noteMoves = new Set();
     this._rosterReady = false;
+    this._rosterMap = null;
+    this._rosterListenGen = 0;
+    this._rosterFullSyncAt = 0;
+    this._rosterLastSyncMs = 0;
+    this._rosterCacheSaveTimer = 0;
+    this._rosterCacheIdb = undefined;
     this._logRange = weekRange();
   }
   setHistoryFilter(filter) {
@@ -2952,6 +2959,7 @@ export class FirebaseStore {
       skip: options.skipKeys,
       onDone: options.onDone,
     } : null);
+    await clearRosterCache(this._rosterCacheProjectId(), { idb: this._rosterCacheIdb }).catch(() => {});
     const writes = ops.filter((op) => op.kind === 'set').length;
     const deletes = ops.filter((op) => op.kind === 'delete').length;
     return { ...parsed.summary, failures: skipped.concat(failures), ops: trial ? { writes, deletes } : undefined };
@@ -2967,7 +2975,7 @@ export class FirebaseStore {
     // users no entra: las cuentas para entrar quedan.
     const order = [
       'links', 'log', 'compensations', 'credits', 'expenses', 'confirmations',
-      'rosterNotes', 'rosterClaims', 'rosterRedirects', 'rosterSuspensions', 'suspensionHistory', 'payBatches', 'behavior',
+      'rosterNotes', 'rosterClaims', 'rosterRedirects', 'rosterDeletes', 'rosterSuspensions', 'suspensionHistory', 'payBatches', 'behavior',
       'playerContacts', 'rosterContacts', 'phoneGuards', 'players', 'roster', 'organizers',
       'settings', 'venues', 'matches',
     ];
@@ -2999,6 +3007,7 @@ export class FirebaseStore {
         path: name,
       });
     }
+    await clearRosterCache(this._rosterCacheProjectId(), { idb: this._rosterCacheIdb }).catch(() => {});
   }
   async _listCollectionIds(name) {
     if (!isTrialPage()) {
@@ -3410,12 +3419,15 @@ export class FirebaseStore {
     if (this._lazyTimer) clearTimeout(this._lazyTimer);
     this._lazyTimer = setTimeout(() => {
       this._lazyTimer = 0;
-      for (const kind of ['compensations', 'log', 'profile', 'expenses']) this.ensureData(kind);
+      // v311: solo Registro se precarga en segundo plano (campanita de novedades); compensaciones, perfil y gastos quedan bajo demanda.
+      this.ensureData('log');
     }, 2500);
   }
 
   _stop() {
     this._listening = false;
+    this._rosterListenGen = (this._rosterListenGen || 0) + 1;
+    if (this._rosterCacheSaveTimer) { clearTimeout(this._rosterCacheSaveTimer); this._rosterCacheSaveTimer = 0; }
     if (this._lazyTimer) { clearTimeout(this._lazyTimer); this._lazyTimer = 0; }
     this._lazySeen = new Set();
     if (this._deferTimer) {
@@ -4758,23 +4770,8 @@ export class FirebaseStore {
     // v303: los Guardar (payBatches) ya no se escuchan enteros al abrir: solo se usan al anular o
     // recibir un «Transfiere después», y ahí se leen los de ese jugador (loadPayBatchesFor).
     this.state.payBatches = [];
-    watch('roster', collection(this.db, 'roster'), null, (snap) => {
-      // v249: cada organizador ve su propio nombre y apodo (names.{uid}).
-      this.state.roster = snap.docs.map((d) => rosterSeenBy({ id: d.id, ...d.data() }, this.actor));
-      this.state.rosterError = null;
-      this._rosterReady = true;
-      // v252: hasta acá Jugadores no llegó; un link #/jugador/... espera en vez de «NO TENÉS ACCESO».
-      this.state.rosterReady = true;
-      this._emit();
-      this._migrateContacts();
-      this._claimLegacyNotes();
-      this._rehomeOwnAfterMerge();
-      void this._syncLinkMirrors();
-    }, (e) => {
-      this.state.rosterError = isRosterDenied(e) ? ROSTER_DENIED_READ : ('No se pudo leer Jugadores: ' + (e?.message || e?.code || e));
-      this.state.rosterReady = true;
-      this._emit();
-    });
+    // v311: Jugadores (roster) con caché local en IndexedDB + listener delta (updatedAt >= lastSyncMs - 60s).
+    void this._listenRoster();
     watch('roster-redirects', collection(this.db, 'rosterRedirects'), null, (snap) => {
       const map = {};
       snap.docs.forEach((item) => {
@@ -4782,6 +4779,17 @@ export class FirebaseStore {
         if (intoId) map[item.id] = { intoId: String(intoId) };
       });
       this.state.rosterRedirects = map;
+      if (this._rosterMap && this._rosterMap.size) {
+        let removed = false;
+        for (const fromId of Object.keys(map)) {
+          if (this._rosterMap.delete(fromId)) removed = true;
+        }
+        if (removed) {
+          this._publishRoster();
+          this._scheduleRosterCacheSave(this._rosterCacheProjectId());
+          return;
+        }
+      }
       this._emit();
     }, () => {
       this.state.rosterRedirects = {};
@@ -4925,6 +4933,167 @@ export class FirebaseStore {
     this._pcIds = new Set();
     this._pcChunks = [];
     this._syncPlayerContacts();
+  }
+  _rosterCacheProjectId() {
+    return String(this.db?.app?.options?.projectId || this.app?.options?.projectId || firebaseConfig?.projectId || '').trim();
+  }
+  _publishRoster() {
+    const rows = [];
+    if (this._rosterMap) {
+      for (const [id, raw] of this._rosterMap.entries()) {
+        rows.push(rosterSeenBy({ ...raw, id }, this.actor));
+      }
+    }
+    this.state.roster = rows;
+    this.state.rosterError = null;
+    this._rosterReady = true;
+    // v252: hasta acá Jugadores no llegó; un link #/jugador/... espera en vez de «NO TENÉS ACCESO».
+    this.state.rosterReady = true;
+    this._emit();
+    this._migrateContacts();
+    this._claimLegacyNotes();
+    this._rehomeOwnAfterMerge();
+    void this._syncLinkMirrors();
+  }
+  _scheduleRosterCacheSave(projectId) {
+    if (!projectId || !this._rosterMap) return;
+    if (this._rosterCacheSaveTimer) clearTimeout(this._rosterCacheSaveTimer);
+    const idb = this._rosterCacheIdb !== undefined ? this._rosterCacheIdb : globalThis.indexedDB;
+    this._rosterCacheSaveTimer = setTimeout(() => {
+      this._rosterCacheSaveTimer = 0;
+      if (!this._rosterMap) return;
+      void saveRosterCache(projectId, {
+        fullSyncAt: this._rosterFullSyncAt || Date.now(),
+        lastSyncMs: this._rosterLastSyncMs || Date.now(),
+        docs: this._rosterMap,
+      }, { idb });
+    }, ROSTER_CACHE_SAVE_DEBOUNCE_MS);
+  }
+  _evictCachedRosterId(id) {
+    const clean = String(id || '').trim();
+    if (!clean || !this._rosterMap || !this._rosterMap.delete(clean)) return;
+    this._publishRoster();
+    this._scheduleRosterCacheSave(this._rosterCacheProjectId());
+  }
+  _failRoster(err) {
+    this.state.rosterError = isRosterDenied(err) ? ROSTER_DENIED_READ : ('No se pudo leer Jugadores: ' + (err?.message || err?.code || err));
+    this.state.rosterReady = true;
+    this._emit();
+  }
+  _listenRosterFull() {
+    if (!this.fs || !this._listening) return;
+    const { collection, onSnapshot } = this.fs;
+    this._swap('roster-deletes', null);
+    this._swap('roster', onSnapshot(collection(this.db, 'roster'), (snap) => {
+      const map = new Map();
+      for (const d of snap.docs) map.set(d.id, { id: d.id, ...d.data() });
+      this._rosterMap = map;
+      this._publishRoster();
+    }, (e) => this._onListenError(e, (err) => this._failRoster(err))));
+  }
+  _listenRosterDelta(projectId, sinceMs, gen) {
+    if (!this.fs || !this._listening || gen !== this._rosterListenGen) return;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const floor = rosterDeltaSince(sinceMs);
+    this._swap('roster', onSnapshot(
+      query(collection(this.db, 'roster'), where('updatedAt', '>=', floor)),
+      (snap) => {
+        if (gen !== this._rosterListenGen || !this._listening) return;
+        if (!this._rosterMap) this._rosterMap = new Map();
+        const redirects = new Set(Object.keys(this.state.rosterRedirects || {}));
+        const changedDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+        const { changed, maxUpdatedAt } = applyRosterDelta(this._rosterMap, changedDocs, [], redirects);
+        if (maxUpdatedAt > this._rosterLastSyncMs) this._rosterLastSyncMs = maxUpdatedAt;
+        else if (changed) this._rosterLastSyncMs = Math.max(this._rosterLastSyncMs, Date.now());
+        if (changed) {
+          this._publishRoster();
+          this._scheduleRosterCacheSave(projectId);
+        }
+      },
+      (e) => this._onListenError(e, (err) => {
+        if (gen !== this._rosterListenGen || !this._listening) return;
+        if (isRosterDenied(err)) { this._failRoster(err); return; }
+        console.warn('roster delta: vuelvo a la escucha completa', err?.code || err);
+        this._listenRosterFull();
+      }),
+    ));
+    this._swap('roster-deletes', onSnapshot(
+      query(collection(this.db, 'rosterDeletes'), where('deletedAt', '>=', floor)),
+      (snap) => {
+        if (gen !== this._rosterListenGen || !this._listening || !this._rosterMap) return;
+        const deletedIds = snap.docs.map((d) => d.id);
+        const { changed } = applyRosterDelta(this._rosterMap, [], deletedIds);
+        if (changed) {
+          this._publishRoster();
+          this._scheduleRosterCacheSave(projectId);
+        }
+      },
+      () => { /* tombstone opcional: si todavía no hay reglas o falla, nunca corta Jugadores */ },
+    ));
+  }
+  async _listenRoster() {
+    if (!this.fs || !this._listening) return;
+    const gen = ++this._rosterListenGen;
+    const projectId = this._rosterCacheProjectId();
+    const idb = this._rosterCacheIdb !== undefined ? this._rosterCacheIdb : globalThis.indexedDB;
+    if (!projectId || typeof this.fs.getDocs !== 'function' || !isIndexedDbAvailable(idb)) {
+      this._listenRosterFull();
+      return;
+    }
+    const cached = await loadRosterCache(projectId, { idb });
+    if (gen !== this._rosterListenGen || !this._listening) return;
+    const now = Date.now();
+    if (isRosterCacheFresh(cached, now)) {
+      const map = new Map();
+      const redirects = new Set(Object.keys(this.state.rosterRedirects || {}));
+      for (const [id, raw] of Object.entries(cached.docs || {})) {
+        if (!id || redirects.has(id) || !raw || typeof raw !== 'object') continue;
+        map.set(id, { ...raw, id });
+      }
+      this._rosterMap = map;
+      this._rosterFullSyncAt = Number(cached.fullSyncAt) || now;
+      this._rosterLastSyncMs = Number(cached.lastSyncMs) || this._rosterFullSyncAt;
+      this._publishRoster();
+      this._listenRosterDelta(projectId, this._rosterLastSyncMs, gen);
+      return;
+    }
+    try {
+      const { collection, getDocs } = this.fs;
+      const snap = await getDocs(collection(this.db, 'roster'));
+      if (gen !== this._rosterListenGen || !this._listening) return;
+      const map = new Map();
+      const redirects = new Set(Object.keys(this.state.rosterRedirects || {}));
+      let maxUpdatedAt = 0;
+      for (const d of snap.docs) {
+        if (redirects.has(d.id)) continue;
+        const data = d.data() || {};
+        map.set(d.id, { ...data, id: d.id });
+        const stamp = Number(data.updatedAt);
+        if (Number.isFinite(stamp) && stamp > maxUpdatedAt) maxUpdatedAt = stamp;
+      }
+      const syncedAt = Date.now();
+      this._rosterMap = map;
+      this._rosterFullSyncAt = syncedAt;
+      this._rosterLastSyncMs = Math.max(syncedAt, maxUpdatedAt);
+      this._publishRoster();
+      void saveRosterCache(projectId, {
+        fullSyncAt: this._rosterFullSyncAt,
+        lastSyncMs: this._rosterLastSyncMs,
+        docs: map,
+      }, { idb });
+      this._listenRosterDelta(projectId, this._rosterLastSyncMs, gen);
+    } catch (e) {
+      if (gen !== this._rosterListenGen || !this._listening) return;
+      if (isRosterDenied(e)) { this._failRoster(e); return; }
+      console.warn('roster caché inicial: vuelvo a la escucha completa', e?.code || e);
+      this._listenRosterFull();
+    }
+  }
+  async resyncRosterCache() {
+    const projectId = this._rosterCacheProjectId();
+    const idb = this._rosterCacheIdb !== undefined ? this._rosterCacheIdb : globalThis.indexedDB;
+    await clearRosterCache(projectId, { idb }).catch(() => {});
+    if (this.fs && this._listening) await this._listenRoster();
   }
   /** v303: escucha los playerContacts de los jugadores cargados que todavía no se pidieron. */
   _syncPlayerContacts() {
@@ -6948,6 +7117,7 @@ export class FirebaseStore {
       batch.delete(doc(this.db, 'roster', fromId));
       if (this._contactsLive) batch.delete(doc(this.db, 'rosterContacts', fromId));
       await batch.commit();
+      this._evictCachedRosterId(fromId);
     } catch (e) {
       if (e?.code !== 'permission-denied') throw e;
     }
@@ -7080,12 +7250,12 @@ export class FirebaseStore {
     if (phone) {
       try {
         await this._writeContactDoc('roster', ref.id, phone, person, { visibleToAll: data.phoneShared === true });
-        await updateDoc(doc(this.db, 'roster', ref.id), { hasPhone: true, phone: deleteField(), phoneShared: data.phoneShared === true });
+        await updateDoc(doc(this.db, 'roster', ref.id), { hasPhone: true, phone: deleteField(), phoneShared: data.phoneShared === true, updatedAt: Date.now() });
         this._contactsLive = true;
       } catch (e) {
         if (e?.code !== 'permission-denied') throw e;
         this._contactsLive = false;
-        await updateDoc(doc(this.db, 'roster', ref.id), { phone, hasPhone: true });
+        await updateDoc(doc(this.db, 'roster', ref.id), { phone, hasPhone: true, updatedAt: Date.now() });
       }
     }
     return ref.id;
@@ -7504,8 +7674,10 @@ export class FirebaseStore {
     const { doc, writeBatch } = this.fs;
     const batch = writeBatch(this.db);
     batch.delete(doc(this.db, 'roster', id));
+    batch.set(doc(this.db, 'rosterDeletes', id), { deletedAt: Date.now() });
     if (this._contactsLive) batch.delete(doc(this.db, 'rosterContacts', id));
     await batch.commit();
+    this._evictCachedRosterId(id);
   }
 
   async _playersByRosterIds(ids) {
@@ -7721,6 +7893,7 @@ export class FirebaseStore {
     }
     batch.delete(doc(this.db, 'roster', dropId));
     await batch.commit();
+    this._evictCachedRosterId(dropId);
     for (const { matchId, fromPlayerId } of plan.teamReplaces) {
       const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
       await this._adjustMatchCount(matchId, -1, { dropPlayerId: fromPlayerId, localCount });
