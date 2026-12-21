@@ -657,6 +657,38 @@ service cloud.firestore {
           && resource.data.role == 'organizer';
     }
 
+    // v310: el enlace sin sesión actualiza playerCount en el mismo lote/transacción que su alta o baja,
+    // y el servidor verifica el cupo (prev < cap) para titulares/pendientes de forma atómica.
+    function guestCountUpdateOk(matchId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let prev = resource.data.get('playerCount', 0);
+      let next = request.resource.data.get('playerCount', -1);
+      let cap = resource.data.get('capacity', 14);
+      let pid = request.resource.data.get('lastSelfAction', '');
+      let pPath = /databases/$(database)/documents/players/$(pid);
+      let isOpen = resource.data.get('viewers', ['*']).hasAny(['*']);
+      return !signedIn()
+          && resource.data.get('playerVisible', true) != false
+          && resource.data.get('cancelled', false) != true
+          && changed.hasOnly(['playerCount', 'updatedAt', 'lastSelfAction'])
+          && next is int && next >= 0 && next <= 500
+          && request.resource.data.updatedAt is number
+          && pid is string && pid.size() > 0 && pid.size() <= 160
+          && (
+            (next == prev + 1
+              && !exists(pPath) && existsAfter(pPath)
+              && getAfter(pPath).data.matchId == matchId
+              && getAfter(pPath).data.selfSignup == true
+              && (isOpen || getAfter(pPath).data.get('shareToken', '') == resource.data.get('playerKey', ''))
+              && (getAfter(pPath).data.get('waiting', false) == true || prev < cap))
+            || (next == prev - 1
+              && exists(pPath) && !existsAfter(pPath)
+              && get(pPath).data.matchId == matchId
+              && get(pPath).data.selfSignup == true
+              && (isOpen || get(pPath).data.get('shareToken', '') == resource.data.get('playerKey', '')))
+          );
+    }
+
     match /matches/{matchId} {
       // get acepta partidos viejos sin viewers. list solo la consulta
       // array-contains-any [uid, '*']: si no, Firestore rechaza la lista.
@@ -675,6 +707,7 @@ service cloud.firestore {
       allow update: if isActiveStaff() && fillOwnMatch();
       allow update: if isActiveStaff() && validMatch(request.resource.data) && isViewer(resource.data)
           && (isCreator() || (accessSame() && isAdder(resource.data)) || legacyStamp());
+      allow update: if guestCountUpdateOk(matchId);
       // playerCount lo mantiene quien anota o quita jugadores. Si el campo no
       // está, vale 0 y un partido viejo se puede borrar. La regla no puede
       // contar los documentos de players: quien edita el partido podría
@@ -2078,6 +2111,7 @@ service cloud.firestore {
           && d.actorName is string && d.actorName.size() <= 40;
     }
     match /creditHistory/{moveId} {
+      allow get: if isActiveStaff() && resource == null;
       allow read: if isActiveStaff() && resource.data.organizerUid == request.auth.uid;
       allow create: if isActiveStaff() && validCreditHistory(request.resource.data)
           && moveId.size() > 0 && moveId.size() <= 80;

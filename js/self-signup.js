@@ -178,6 +178,7 @@ export function rosterBelongsToOrganizer(person, uid) {
 }
 
 export const MATCH_NOT_OPEN_TEXT = 'Este partido no está abierto para anotarte con este enlace. Avisale al organizador.';
+export const SELF_MATCH_FULL_TEXT = 'Justo se completó el cupo de este partido. Actualizamos la lista para que veas el estado actual.';
 export const SIGNUP_DENIED_TEXT = 'No pudiste anotarte en este partido. Avisale al organizador.';
 export const ROSTER_NOT_OF_ORGANIZER_TEXT = 'Este enlace es de otro organizador. Pedile el tuyo a quien te agregó.';
 

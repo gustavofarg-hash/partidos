@@ -37,7 +37,8 @@ import { canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { CREDIT_HISTORY_PAGE, autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, formatCreditHistoryAmount, formatCreditHistoryDate, paidAmountToCredit, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
-import { accessChangeBlock, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitBlock, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions, signupRoomBlock } from './access.js';
+import { accessChangeBlock, buildAccess, canAdd, canDelete, canEditAccess, canEditMatch, compensationApplies, importAccess, limitBlock, matchOrganizers, matchStaff, organizersWithPlayers, payeeNames, publicAccess, signupForMatch, signupOptions, signupRoomBlock } from './access.js';
+import { hasViewChanged } from './view-diff.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
@@ -62,7 +63,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v309';
+const APP_VERSION = 'f7c-v310';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1105,6 +1106,16 @@ function orgTextHtml(text, names) {
   }
   return out + esc(raw.slice(from));
 }
+/**
+ * v310: línea «Organiza: Gus» / «Organizan: Gus, Martín» debajo del lugar.
+ * Orden alfabético; cada nombre lleva su color de Ajustes y la etiqueta/comas quedan neutras.
+ */
+function matchOrganizersLineHtml(m, { tag = 'div', cls = 'match-note match-organizers', id = '' } = {}) {
+  const info = matchOrganizers(m, app.users);
+  if (!info || !info.people.length) return '';
+  const names = info.people.map((person) => orgNameHtml(person.name, person.uid)).join(', ');
+  return `<${tag} class="${cls}"${id ? ` id="${id}"` : ''} data-organizers>${esc(info.label)} ${names}</${tag}>`;
+}
 function payMarkup(player, { hidePending = false } = {}) {
   const pending = hidePending ? '' : pendingStatusText(player);
   const waiting = awaitingText(player);
@@ -1973,6 +1984,7 @@ function matchCard(m, opts = {}) {
       ${history ? `<div class="match-day">${esc(numericDate(m.date))}</div>` : `<div class="match-weekday">${esc(weekdayDate(m.date))}</div>`}
       <div class="match-time">${rel ? `<span class="badge">${rel}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-when">${esc(when)}</span>${m.toConfirm === true && !m.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}<span class="trial-only trial-break"></span><span class="trial-only trial-clock">${esc(clock)}</span>${court ? `<span class="trial-only trial-court">${esc(court)}</span>` : ''}<span class="trial-only trial-price">${esc(price)}</span></div>
       <div class="match-note" data-venue>${esc(placeOf(m))}</div>
+      ${matchOrganizersLineHtml(m)}
       ${note}
       ${waiting}
       <span class="trial-only trial-enrolled">Jugadores anotados</span>
@@ -2792,6 +2804,7 @@ function renderMatch(id) {
       ${title}
       <div class="when" id="match-when">${rel ? `<span class="badge">${esc(rel)}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-hour">${esc(hour)} <span class="match-price-bit">(<span id="match-price">${esc(priceText)}</span>)</span></span>${m.toConfirm === true && !m.cancelled ? '<span class="badge to-confirm" id="match-to-confirm-badge">A confirmar</span>' : ''}</div>
       <p class="hint" id="match-place">${detailPlaceLine(m)}</p>
+      ${matchOrganizersLineHtml(m, { tag: 'p', cls: 'hint match-organizers', id: 'match-organizers' })}
       ${m.note ? `<div class="note">📝 ${esc(m.note)}</div>` : ''}
       ${m.cancelled ? '<p class="match-cancelled" id="match-cancelled">Partido cancelado. No se mandan recordatorios ni se puede confirmar.</p>' : ''}
       ${notesBlock}
@@ -6769,7 +6782,7 @@ function pendingWaitRowHtml({ player, match }) {
   return `<li class="pending-row pending-wait-row" data-player="${esc(player.id)}">
       <div class="pending-main">
         <p class="pending-name${suspendedClass(player)}">${suspendedName(player, shownName(player))} se anotó en la lista de espera</p>
-        <p class="pending-when">${esc(when)}</p>
+        <p class="pending-when">${esc(when)}${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}</p>
         <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
       </div>
       <div class="pending-actions">
@@ -6788,7 +6801,7 @@ function pendingSignupBlock() {
     return `<li class="pending-row" data-player="${esc(player.id)}">
       <div class="pending-main">
         <p class="pending-name${suspendedClass(player)}">${suspendedName(player, shownName(player))}</p>
-        <p class="pending-when">${esc(when)}</p>
+        <p class="pending-when">${esc(when)}${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}</p>
         <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
       </div>
       <div class="pending-actions">
@@ -6861,7 +6874,7 @@ function partidosSection(person) {
     return `<li class="slot signup-row" data-match="${esc(match.id)}">
       <label class="signup-check"><input type="checkbox" data-signup="${esc(match.id)}" ${locked} aria-label="${esc(when)}">${cover}</label>
       <button type="button" class="who" data-open-match="${esc(match.id)}">
-        <div class="name">${esc(capitalize(labelDate(match.date)))}</div>
+        <div class="name">${esc(capitalize(labelDate(match.date)))}${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}</div>
         <div class="sub"><span>${esc(match.time || '--:--')} hs</span>${court ? `<span class="signup-court">${esc(court)}</span>` : ''}<span class="${chip}">${esc(state.label)}</span></div>
         <div class="signup-lock hint" data-lock${timeLock ? '' : ' hidden'}>${esc(SAME_TIME_TEXT)}</div>
       </button>
@@ -10175,15 +10188,15 @@ function upcomingOrganizerSignups(card) {
  * v307 (Punto 3): si al quitar al jugador por suspensión quedó algún monto pagado
  * (efectivo, transferencia o crédito no automático), lo pasa a crédito a favor con este organizador.
  */
-async function passPaidToCreditOnSuspend(person, match) {
-  if (!person) return 0;
+function suspendCreditInput(person, match) {
+  if (!person) return null;
   const amount = paidAmountToCredit(person);
-  if (!(amount > 0)) return 0;
+  if (!(amount > 0)) return null;
   const me = actor();
-  if (!me.uid) return 0;
+  if (!me.uid) return null;
   const key = creditKeyFor(person, me.uid) || personKey(person, app.players);
-  if (!key) return 0;
-  await app.store.adjustCredit({
+  if (!key) return null;
+  return {
     personKey: key,
     organizerUid: me.uid,
     organizerName: me.name || app.who || '',
@@ -10192,14 +10205,38 @@ async function passPaidToCreditOnSuspend(person, match) {
     delta: amount,
     reason: 'Baja por suspensión (pago a crédito)',
     match: match || null,
-  }, app.who);
-  await app.store.recordCreditLoad({
-    match: match || null,
-    player: { ...person, creditTo: me.name || app.who || '' },
-    amount,
-    solo: true,
-  });
-  return amount;
+  };
+}
+
+/**
+ * v310: baja por suspensión con pago a crédito atómica e idempotente (una sola transacción).
+ * Evita acreditar dos veces si se corta la conexión entre el crédito y la baja.
+ */
+async function suspendRemovePlayerAtomic(match, person) {
+  if (!person) return;
+  const creditInput = suspendCreditInput(person, match);
+  if (typeof app.store?.suspendRemoveWithCredit === 'function') {
+    const res = await app.store.suspendRemoveWithCredit(person.id, { match, creditInput, who: app.who });
+    if (res?.credited > 0) {
+      await app.store.recordCreditLoad({
+        match: match || null,
+        player: { ...person, creditTo: actor().name || app.who || '' },
+        amount: res.credited,
+        solo: true,
+      });
+    }
+    return;
+  }
+  if (creditInput) {
+    await app.store.adjustCredit(creditInput, app.who);
+    await app.store.recordCreditLoad({
+      match: match || null,
+      player: { ...person, creditTo: actor().name || app.who || '' },
+      amount: creditInput.delta,
+      solo: true,
+    });
+  }
+  await app.store.deletePlayer(person.id);
 }
 
 async function removePlayerDirectlyForSuspend(match, player) {
@@ -10208,8 +10245,7 @@ async function removePlayerDirectlyForSuspend(match, player) {
   const afterAuto = app.players.find((item) => item.id === player.id) || player;
   await unwindPromoPayment(afterAuto);
   const afterPromo = app.players.find((item) => item.id === player.id) || afterAuto;
-  await passPaidToCreditOnSuspend(afterPromo, match);
-  await app.store.deletePlayer(player.id);
+  await suspendRemovePlayerAtomic(match, afterPromo);
   if (player.waiting !== true) await retargetPromoAfterExit(player);
 }
 
@@ -11073,11 +11109,13 @@ async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
         await unwindPromoPayment(app.players.find((item) => item.id === id) || person);
         if (forSuspend) {
           const fresh = app.players.find((item) => item.id === id) || person;
-          await passPaidToCreditOnSuspend(fresh, m);
+          await suspendRemovePlayerAtomic(m, fresh);
         }
       }
     }
-    for (const id of dropping) await app.store.deletePlayer(id);
+    if (!forSuspend) {
+      for (const id of dropping) await app.store.deletePlayer(id);
+    }
     for (const person of exited) await retargetPromoAfterExit(person);
     if (!promote) return;
     await app.store.promoteFromWaiting(top.id);
@@ -11502,15 +11540,10 @@ async function boot() {
     if (!app.guestPlayer && pricesError && pricesError !== app.pricesError) showError(adminOnlyDetail(pricesError, isAdminUser()));
     app.pricesError = pricesError || null;
     app.loaded = true;
-    // v304: Jugadores (~3400 fichas) ya no se convierte entero a texto en cada aviso del store.
-    // La vista de Jugadores es la misma lista mientras no cambie ninguna ficha ni su contacto, así que
-    // alcanza con comparar la referencia (solo en Firebase; el demo rearma la lista); si hay un alta pendiente, se compara el contenido.
-    const rosterSame = app.viewRosterRef === app.roster;
-    app.viewRosterRef = app.roster;
-    const rosterStamp = rosterSame ? 0 : (app.store?.mode === 'firebase' && !app.rosterPending ? 1 : app.roster);
-    const stamp = JSON.stringify([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, rosterStamp, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, app.compensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
-    const changed = stamp !== app.viewStamp;
-    app.viewStamp = stamp;
+    // v310: detección liviana de cambios por referencia (O(1) por colección) sin JSON.stringify masivo.
+    const nextSlots = Object.freeze([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.rosterPending, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, view.compensations, app.heldCompensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    const changed = hasViewChanged(app.viewSlots, nextSlots);
+    app.viewSlots = nextSlots;
     scheduleRetroactiveAutoCredit();
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();

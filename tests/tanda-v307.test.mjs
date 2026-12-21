@@ -118,7 +118,7 @@ test('v307 Punto 3: flujo de suspensión al tocar Guardar con cartel para titula
   const app = read('js/app.js');
   assert.ok(app.includes('function upcomingOrganizerSignups(card)'));
   assert.ok(app.includes('¿Querés quitarlo de todos los partidos y suspenderlo?'));
-  assert.ok(app.includes('async function passPaidToCreditOnSuspend(person, match)'));
+  assert.ok(app.includes('async function suspendRemovePlayerAtomic(match, person)'));
   assert.ok(app.includes('Baja por suspensión (pago a crédito)'));
   assert.ok(app.includes('askBajaPoints(m, p, { hideSuspend: forSuspend })'));
   assert.ok(app.includes("const sec = $('#partidos');"));
@@ -182,10 +182,10 @@ test('v307 Punto 4: layout de Crédito («Ver detalle» a la derecha del monto, 
   assert.ok(css.includes('.credit-history-amount.neg'));
 });
 
-test('v307: versión f7c-v309 en sw.js, js/app.js y páginas HTML', () => {
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v309';"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v309';"));
+test('v307: versión f7c-v310 en sw.js, js/app.js y páginas HTML', () => {
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v310';"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v310';"));
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.ok(read(page).includes('f7c-v309'), page);
+    assert.ok(read(page).includes('f7c-v310'), page);
   }
 });

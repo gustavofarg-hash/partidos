@@ -283,6 +283,58 @@ export function playerAccess(match) {
  * Un partido abierto incluye a todos los activos. Haberlo creado no alcanza
  * si otro uid está en adders, y un nombre suelto no da acceso.
  */
+/**
+ * v310: organizadores que muestran «Organiza:» / «Organizan:» debajo del lugar,
+ * ordenados alfabéticamente por nombre corto.
+ * - Partido abierto: todos los organizadores activos que pueden anotar.
+ * - Partido con lista explícita (adders): incluye también cuentas hoy desactivadas para no perder el Historial.
+ * - Si ningún uid resolvió nombre (dato muy viejo), usa createdByUid/createdBy si es un nombre legible.
+ * Nunca devuelve UIDs crudos.
+ */
+export function matchOrganizers(match, staff) {
+  if (!match) return null;
+  const people = matchStaff(match, staff).map((item) => ({ uid: item.uid, name: item.name }));
+  const add = (uid, name) => {
+    const cleanName = String(name || '').trim();
+    const cleanUid = String(uid || '').trim();
+    if (!cleanName) return;
+    if (people.some((item) => (cleanUid && item.uid === cleanUid) || sameOrganizer(item.name, cleanName))) return;
+    people.push({ uid: cleanUid, name: cleanName });
+  };
+  const staffList = (staff || []).filter((user) => user && (user.role === 'admin' || user.role === 'organizer' || !('role' in user)));
+  const adders = Array.isArray(match.adders) ? match.adders.map((item) => String(item || '').trim()).filter(Boolean) : [];
+  if (adders.length && !adders.includes(EVERYONE)) {
+    for (const uid of adders) {
+      const user = staffList.find((item) => String(item?.uid || item?.id || '').trim() === uid);
+      if (user?.name) add(uid, user.name);
+    }
+  }
+  if (!people.length) {
+    const creatorUid = String(match.createdByUid || '').trim();
+    if (creatorUid) {
+      const user = staffList.find((item) => String(item?.uid || item?.id || '').trim() === creatorUid);
+      if (user?.name) add(creatorUid, user.name);
+    }
+  }
+  if (!people.length) {
+    const createdBy = String(match.createdBy || '').trim();
+    const creatorUid = String(match.createdByUid || '').trim();
+    if (createdBy && createdBy !== creatorUid) add(creatorUid, createdBy);
+  }
+  if (!people.length) return null;
+  people.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+  return {
+    label: people.length === 1 ? 'Organiza:' : 'Organizan:',
+    people,
+  };
+}
+
+export function matchOrganizersText(match, staff) {
+  const info = matchOrganizers(match, staff);
+  if (!info) return '';
+  return `${info.label} ${info.people.map((item) => item.name).join(', ')}`;
+}
+
 export function matchStaff(match, staff) {
   const people = [];
   for (const user of staff || []) {

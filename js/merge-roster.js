@@ -351,9 +351,11 @@ export function mergeRosterPlan({
   const keepName = String(name || keep.name || '').trim();
   const keepPhone = canonicalWa(phone || '') || '';
   const destKey = personKey({ id: keep.id, rosterId: keep.id, phone: keepPhone, phoneKey: phoneIdentity({ phone: keepPhone }) }, []);
+  const dropKeys = new Set(creditKeysOf(drop, players));
+  const keepKeys = new Set(creditKeysOf(keep, players));
   const fromKeys = new Set([
-    ...creditKeysOf(drop, players),
-    ...creditKeysOf(keep, players),
+    ...dropKeys,
+    ...keepKeys,
   ]);
   if (destKey) fromKeys.delete(destKey);
 
@@ -367,6 +369,7 @@ export function mergeRosterPlan({
     creditMoves.push({
       fromId: row.id || creditDocId(key, row.organizerUid),
       fromKey: key,
+      fromDrop: dropKeys.has(key) && !keepKeys.has(key),
       toId: nextId,
       toKey: destKey,
       organizerUid: row.organizerUid,

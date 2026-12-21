@@ -100,11 +100,11 @@ import { chunkList, rosterDatesOf } from './roster-load.js';
 const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
-import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit } from './credit.js';
+import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidAmountToCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
+import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
@@ -827,7 +827,12 @@ export function nextPlayerCount(delta, localCount) {
   return Math.max(0, Math.trunc(next));
 }
 
-function countPatch(_fs, _match, delta, localCount) {
+function countPatch(fs, _match, delta, localCount) {
+  // v310: en altas (+1) usa increment(1) atómico en el servidor; las bajas (-1) usan runTransaction
+  // (_adjustMatchCount) para leer el valor del servidor y no bajar nunca de 0.
+  if (Number(delta) > 0 && typeof fs?.increment === 'function') {
+    return { playerCount: fs.increment(Math.trunc(Number(delta))) };
+  }
   return { playerCount: nextPlayerCount(delta, localCount) };
 }
 
@@ -1317,9 +1322,17 @@ class LocalStore {
     const denied = selfJoinDenial({ match, person, organizerUid: org?.uid });
     if (denied) throw denied;
     if (waiting !== true) {
+      const liveMatch = { id: match.id, ...(db.matches[match.id] || {}), ...match };
+      const cap = Number(liveMatch.capacity) > 0 ? Number(liveMatch.capacity) : 14;
+      const listed = Object.values(db.players || {}).filter((row) => row?.matchId === match.id && occupiesSpot(row)).length;
+      const storedCount = Number(db.matches[match.id]?.playerCount);
+      const taken = Number.isFinite(storedCount) ? Math.max(listed, Math.trunc(storedCount)) : listed;
+      if (taken >= cap) {
+        throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
+      }
       refuseOverlap({
         person: { ...person, rosterId, id: undefined },
-        match: { id: match.id, ...(db.matches[match.id] || {}), ...match },
+        match: liveMatch,
         players: Object.entries(db.players || {}).map(([pid, row]) => ({ id: pid, ...row })),
         matches: Object.entries(db.matches || {}).map(([mid, row]) => ({ id: mid, ...row })),
         roster: Object.entries(db.roster || {}).map(([rid2, row]) => ({ id: rid2, ...row })),
@@ -1887,6 +1900,47 @@ class LocalStore {
   async markReminderSentAlso(id) {
     await this.markReminderSent(id);
   }
+  /** v310: baja por suspensión con pago a crédito en una sola operación idempotente (demo). */
+  async suspendRemoveWithCredit(id, { match = null, creditInput = null, who = '' } = {}) {
+    const db = this._load();
+    const player = db.players?.[id];
+    if (!player) return { removed: false, credited: 0 };
+    const histId = `susp_${String(id).slice(0, 74)}`;
+    let credited = 0;
+    if (creditInput && Number(creditInput.delta) > 0 && !db.creditHistory?.[histId]) {
+      const serverPaid = paidAmountToCredit(player);
+      const amount = serverPaid > 0 ? Math.min(Number(creditInput.delta), serverPaid) : Number(creditInput.delta);
+      const creditId = creditDocId(creditInput.personKey, creditInput.organizerUid);
+      if (amount > 0 && creditId) {
+        db.credits ||= {};
+        const prev = Number(db.credits[creditId]?.amount) || 0;
+        const next = nextCredit(prev, amount);
+        if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+        db.credits[creditId] = {
+          personKey: String(creditInput.personKey).trim(),
+          organizerUid: String(creditInput.organizerUid).trim(),
+          organizerName: String(creditInput.organizerName || who || '').trim().slice(0, 40),
+          name: String(creditInput.name || player.name || '').trim().slice(0, 60),
+          amount: next.amount,
+          updatedAt: Date.now(),
+          updatedBy: String(who || '').slice(0, 40),
+        };
+        const entry = creditHistoryEntry({
+          ...creditInput,
+          delta: amount,
+          match: match || (db.matches?.[player.matchId] ? { id: player.matchId, ...db.matches[player.matchId] } : null),
+        }, this._actor());
+        if (entry) {
+          db.creditHistory ||= {};
+          db.creditHistory[histId] = entry;
+        }
+        credited = amount;
+      }
+    }
+    this._save(db);
+    await this.deletePlayer(id);
+    return { removed: true, credited };
+  }
   async deletePlayer(id, opts = {}) {
     const db = this._load();
     const player = db.players[id];
@@ -2099,6 +2153,23 @@ class LocalStore {
           updatedAt: now,
           updatedBy: move.updatedBy || '',
         };
+      }
+    }
+    // v310: registrar en creditHistory el saldo transferido desde la ficha unida (drop).
+    for (const move of plan.creditMoves) {
+      if (move.fromDrop !== true || !(Number(move.amount) > 0)) continue;
+      const entry = creditHistoryEntry({
+        personKey: move.toKey,
+        rosterId: keepId,
+        organizerUid: move.organizerUid,
+        organizerName: move.organizerName || '',
+        name: plan.name || move.name || keep?.name || '',
+        delta: Number(move.amount),
+        reason: drop?.name ? `Saldo transferido por unión de ficha (${drop.name})` : 'Saldo transferido por unión de ficha',
+      }, this._actor());
+      if (entry) {
+        db.creditHistory ||= {};
+        db.creditHistory[rid()] = entry;
       }
     }
     db.rosterNotes ||= {};
@@ -4974,27 +5045,51 @@ export class FirebaseStore {
     }
   }
   _view() {
-    let { matches, players, confirmations } = this.state;
-    const uid = this.actor?.uid;
-    if (uid) {
-      matches = matches.filter((match) => canView(match, uid));
-      const ids = new Set(matches.map((match) => match.id));
-      const known = new Set(this.state.matches.map((match) => match.id));
-      players = players.filter((player) => ids.has(player.matchId) || (!known.has(player.matchId) && canView({ viewers: player.viewers }, uid)));
-      confirmations = confirmations.filter((card) => ids.has(card.matchId) || (!known.has(card.matchId) && canView({ viewers: card.viewers }, uid)));
+    const uid = this.actor?.uid || '';
+    const uidView = uid;
+    // v310: memoización de matches, confirmations, players e history por referencia de entrada
+    // para que la detección liviana de cambios en app.js sea O(1) sin JSON.stringify masivo.
+    const mMemo = this._matchesViewMemo;
+    let matches;
+    if (mMemo && mMemo.raw === this.state.matches && mMemo.uid === uidView) {
+      matches = mMemo.out;
+    } else {
+      matches = uid ? this.state.matches.filter((match) => canView(match, uid)) : this.state.matches;
+      this._matchesViewMemo = { raw: this.state.matches, uid: uidView, out: matches };
     }
-    const uidView = uid || '';
-    // v303: la copia con teléfono de cada jugador y de Jugadores se rehace solo si cambió la fila o su
-    // contacto. Antes se rehacía todo en cada aviso del store (decenas por segundo al cargar).
-    const shownMemo = this._shownMemo || (this._shownMemo = new WeakMap());
-    const shown = players.map((player) => {
-      const contact = this.state.playerContacts?.[player.id];
-      const hit = shownMemo.get(player);
-      if (hit && hit.contact === contact && hit.uid === uidView) return hit.out;
-      const out = attachPhone(player, contact, uidView);
-      shownMemo.set(player, { contact, uid: uidView, out });
-      return out;
-    });
+
+    const pMemo = this._playersViewMemo;
+    let confirmations;
+    let players;
+    if (pMemo && pMemo.rawPlayers === this.state.players && pMemo.rawMatches === this.state.matches
+      && pMemo.rawConf === this.state.confirmations && pMemo.contacts === this.state.playerContacts && pMemo.uid === uidView) {
+      confirmations = pMemo.confirmations;
+      players = pMemo.players;
+    } else {
+      let filteredPlayers = this.state.players;
+      confirmations = this.state.confirmations;
+      if (uid) {
+        const ids = new Set(matches.map((match) => match.id));
+        const known = new Set(this.state.matches.map((match) => match.id));
+        filteredPlayers = filteredPlayers.filter((player) => ids.has(player.matchId) || (!known.has(player.matchId) && canView({ viewers: player.viewers }, uid)));
+        confirmations = confirmations.filter((card) => ids.has(card.matchId) || (!known.has(card.matchId) && canView({ viewers: card.viewers }, uid)));
+      }
+      const shownMemo = this._shownMemo || (this._shownMemo = new WeakMap());
+      const shown = filteredPlayers.map((player) => {
+        const contact = this.state.playerContacts?.[player.id];
+        const hit = shownMemo.get(player);
+        if (hit && hit.contact === contact && hit.uid === uidView) return hit.out;
+        const out = attachPhone(player, contact, uidView);
+        shownMemo.set(player, { contact, uid: uidView, out });
+        return out;
+      });
+      players = overlayConfirmations(shown, confirmations);
+      this._playersViewMemo = {
+        rawPlayers: this.state.players, rawMatches: this.state.matches, rawConf: this.state.confirmations,
+        contacts: this.state.playerContacts, uid: uidView, confirmations, players,
+      };
+    }
+
     const rosterMemo = this._rosterViewMemo;
     let roster;
     if (rosterMemo && rosterMemo.roster === this.state.roster && rosterMemo.contacts === this.state.rosterContacts
@@ -5008,21 +5103,39 @@ export class FirebaseStore {
       });
       this._rosterViewMemo = { roster: this.state.roster, contacts: this.state.rosterContacts, redirects: this.state.rosterRedirects, uid: uidView, out: roster };
     }
+
     const { playerContacts: _playerContacts, rosterContacts: _rosterContacts, ...rest } = this.state;
+    const rawHistory = this._buckets.matches?.history || [];
     const bounds = this._historyBounds || historyBounds(this._historyFilter);
-    const history = (this._buckets.matches?.history || [])
-      .filter((match) => !uid || canView(match, uid))
-      .sort((a, b) => (b.startsAt ?? toEpoch(b.date, b.time)) - (a.startsAt ?? toEpoch(a.date, a.time)) || String(b.id).localeCompare(String(a.id)));
+    const hMemo = this._historyViewMemo;
+    let history;
+    let historyMeta;
+    if (hMemo && hMemo.raw === rawHistory && hMemo.uid === uidView
+      && hMemo.boundsFrom === bounds?.from && hMemo.boundsTo === bounds?.to && hMemo.boundsDay === bounds?.day && hMemo.boundsLimit === bounds?.limit) {
+      history = hMemo.history;
+      historyMeta = hMemo.meta;
+    } else {
+      history = rawHistory
+        .filter((match) => !uid || canView(match, uid))
+        .sort((a, b) => (b.startsAt ?? toEpoch(b.date, b.time)) - (a.startsAt ?? toEpoch(a.date, a.time)) || String(b.id).localeCompare(String(a.id)));
+      historyMeta = { ...bounds, caption: historyCaption(bounds, history.length) };
+      this._historyViewMemo = {
+        raw: rawHistory, uid: uidView,
+        boundsFrom: bounds?.from, boundsTo: bounds?.to, boundsDay: bounds?.day, boundsLimit: bounds?.limit,
+        history, meta: historyMeta,
+      };
+    }
+
     return {
       ...rest,
       matches,
       history,
-      historyMeta: { ...bounds, caption: historyCaption(bounds, history.length) },
+      historyMeta,
       confirmations,
       roster,
       rosterNotes: this.state.rosterNotes || {},
       rosterPlayerNotes: this.state.rosterPlayerNotes || {},
-      players: overlayConfirmations(shown, confirmations),
+      players,
     };
   }
   _emit() {
@@ -5379,22 +5492,55 @@ export class FirebaseStore {
     // v233: con teléfono, el jugador y su guardia van en el mismo lote.
     const guardKey = guardKeyFor(player, this._rosterPhoneKey(rosterId));
     let ref;
-    // v256: cada paso deja su nombre y su documento en el error (diagnóstico para el admin).
-    if (guardKey) {
+    const stored = this.state.matches.find((item) => item.id === match.id) || match;
+    // v310: alta con verificación atómica de cupo (Autoservicio con sesión) en una sola transacción.
+    if (opts.checkCapacity === true && waiting !== true && typeof this.fs?.runTransaction === 'function') {
       const newId = opts.id || newPlayerDocId();
       ref = { id: newId };
-      await saveStep('al guardar el jugador', `players/${newId} + phoneGuards`, () => this._createPlayerWithGuard(doc(this.db, 'players', newId), newId, player, guardKey, { self: selfRow, rosterId }));
-    } else {
-      ref = await saveStep('al guardar el jugador', opts.id ? `players/${opts.id}` : 'players (nuevo)', async () => {
-        const made = opts.id
-          ? doc(this.db, 'players', opts.id)
-          : await addDoc(collection(this.db, 'players'), player);
-        if (opts.id) await setDoc(made, player);
-        return made;
+      const matchRef = doc(this.db, 'matches', match.id);
+      const playerRef = doc(this.db, 'players', newId);
+      const gid = guardKey ? phoneGuardId(match.id, guardKey) : '';
+      const guardRef = gid ? doc(this.db, GUARD_COLLECTION, gid) : null;
+      const guardBody = gid ? phoneGuardDoc(newId, player, guardKey) : null;
+      await saveStep('al guardar el jugador', `players/${newId} + matches/${match.id}`, async () => {
+        try {
+          await this.fs.runTransaction(this.db, async (tx) => {
+            const mSnap = await tx.get(matchRef);
+            if (!mSnap.exists() || mSnap.data()?.cancelled === true) {
+              throw Object.assign(new Error('Este partido ya no está disponible.'), { code: 'match-not-open' });
+            }
+            const prev = Number(mSnap.data()?.playerCount) || 0;
+            const cap = Number(mSnap.data()?.capacity) > 0 ? Number(mSnap.data().capacity) : 14;
+            if (prev >= cap) throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
+            tx.set(playerRef, player);
+            if (guardRef && guardBody) tx.set(guardRef, guardBody);
+            tx.update(matchRef, { playerCount: prev + 1, updatedAt: now });
+          });
+        } catch (error) {
+          if (guardKey && permissionDenied(error)) {
+            const taken = await this._explainGuardDenied(match.id, guardKey, newId, { self: selfRow, rosterId });
+            if (taken) throw taken;
+          }
+          throw error;
+        }
       });
+    } else {
+      // v256: cada paso deja su nombre y su documento en el error (diagnóstico para el admin).
+      if (guardKey) {
+        const newId = opts.id || newPlayerDocId();
+        ref = { id: newId };
+        await saveStep('al guardar el jugador', `players/${newId} + phoneGuards`, () => this._createPlayerWithGuard(doc(this.db, 'players', newId), newId, player, guardKey, { self: selfRow, rosterId }));
+      } else {
+        ref = await saveStep('al guardar el jugador', opts.id ? `players/${opts.id}` : 'players (nuevo)', async () => {
+          const made = opts.id
+            ? doc(this.db, 'players', opts.id)
+            : await addDoc(collection(this.db, 'players'), player);
+          if (opts.id) await setDoc(made, player);
+          return made;
+        });
+      }
+      await saveStep('al actualizar el partido', `matches/${match.id}`, () => updateDoc(doc(this.db, 'matches', match.id), { ...countPatch(this.fs, stored, 1, mates.length), updatedAt: now }));
     }
-    const stored = this.state.matches.find((item) => item.id === match.id) || match;
-    await saveStep('al actualizar el partido', `matches/${match.id}`, () => updateDoc(doc(this.db, 'matches', match.id), { ...countPatch(this.fs, stored, 1, mates.length), updatedAt: now }));
     if (canon) await saveStep('con el teléfono', `playerContacts/${ref.id}`, async () => {
       try {
         await this._writeContactDoc('players', ref.id, canon, player, { visibleToAll: data.phoneShared === true });
@@ -5650,6 +5796,7 @@ export class FirebaseStore {
       selfPending: waiting !== true,
       waiting: waiting === true,
       selfSignup: true,
+      checkCapacity: waiting !== true,
       ...(org ? { addedByUid: org.uid, addedBy: org.name } : {}),
     });
     const player = this.state.players.find((row) => row.id === playerId) || { id: playerId, name: person?.name || '', rosterId };
@@ -5809,12 +5956,70 @@ export class FirebaseStore {
     // vigente (el alta no lleva la prueba aparte) y la lista del link nuevo la ve.
     const linkKey = this._guestLinkKey();
     if (linkKey) player.linkKey = linkKey;
-    const { doc, setDoc } = this.fs;
+    const { doc, setDoc, writeBatch, runTransaction, increment } = this.fs;
     // v233: el número de la ficha no puede estar dos veces en el partido.
     const guardKey = guardKeyFor(player, String(person?.phoneKey || '') || this._rosterPhoneKey(rosterId));
-    if (guardKey) await this._createPlayerWithGuard(doc(this.db, 'players', id), id, player, guardKey, { self: true, rosterId });
-    else await setDoc(doc(this.db, 'players', id), player);
+    const gid = guardKey ? phoneGuardId(match.id, guardKey) : '';
+    const guardRef = gid ? doc(this.db, GUARD_COLLECTION, gid) : null;
+    const guardBody = gid ? phoneGuardDoc(id, player, guardKey) : null;
+    const playerRef = doc(this.db, 'players', id);
+    const matchRef = doc(this.db, 'matches', match.id);
+    const isOpen = Array.isArray(match?.viewers) ? match.viewers.includes('*') : true;
+
+    // v310: cupo simultáneo atómico + playerCount atómico en el servidor.
+    // Partidos abiertos: runTransaction lee el partido y verifica prev < cap antes de escribir.
+    // Partidos «Solo yo» (sin get anónimo por v309): writeBatch con increment(1) validado por reglas del servidor.
+    try {
+      if (isOpen && typeof runTransaction === 'function' && typeof increment === 'function') {
+        await runTransaction(this.db, async (tx) => {
+          const mSnap = await tx.get(matchRef);
+          if (!mSnap.exists() || mSnap.data()?.cancelled === true || mSnap.data()?.playerVisible === false) {
+            throw Object.assign(new Error('Este partido ya no está disponible.'), { code: 'match-not-open' });
+          }
+          const prev = Number(mSnap.data()?.playerCount) || 0;
+          const cap = Number(mSnap.data()?.capacity) > 0 ? Number(mSnap.data().capacity) : 14;
+          if (!onWait && prev >= cap) {
+            throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
+          }
+          tx.set(playerRef, player);
+          if (guardRef && guardBody) tx.set(guardRef, guardBody);
+          tx.update(matchRef, { playerCount: prev + 1, updatedAt: now, lastSelfAction: id });
+        });
+      } else if (typeof writeBatch === 'function' && typeof increment === 'function') {
+        const batch = writeBatch(this.db);
+        batch.set(playerRef, player);
+        if (guardRef && guardBody) batch.set(guardRef, guardBody);
+        batch.update(matchRef, { playerCount: increment(1), updatedAt: now, lastSelfAction: id });
+        await batch.commit();
+      } else if (guardKey) {
+        await this._createPlayerWithGuard(playerRef, id, player, guardKey, { self: true, rosterId });
+      } else {
+        await setDoc(playerRef, player);
+      }
+    } catch (error) {
+      if (error?.code === 'match-full') {
+        await this.refreshGuestMatches?.();
+        throw error;
+      }
+      if (permissionDenied(error)) {
+        if (guardKey) {
+          const taken = await this._explainGuardDenied(match.id, guardKey, id, { self: true, rosterId });
+          if (taken) throw taken;
+        }
+        if (!onWait) {
+          await this.refreshGuestMatches?.();
+          const refreshed = (this.state.matches || []).find((row) => row.id === match.id);
+          const cap = Number(refreshed?.capacity || match?.capacity) > 0 ? Number(refreshed?.capacity || match?.capacity) : 14;
+          const storedCount = Number(refreshed?.playerCount);
+          if (Number.isFinite(storedCount) && storedCount >= cap) {
+            throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
+          }
+        }
+      }
+      throw error;
+    }
     this.state.players = [...this.state.players.filter((row) => row.id !== id), { id, ...player }];
+    this.state.matches = (this.state.matches || []).map((row) => (row.id === match.id ? { ...row, playerCount: (Number(row.playerCount) || 0) + 1 } : row));
     this._emit();
     try {
       await this._appendLogs([selfMoveEntry(match, this.state.venues, { id, ...player }, {
@@ -5839,28 +6044,45 @@ export class FirebaseStore {
       throw Object.assign(new Error('Avisale al organizador para bajarte.'), { code: 'too-late' });
     }
     await this._chargeSignupRate(player.rosterId || playerId, playerId);
-    const { doc, deleteDoc, writeBatch } = this.fs;
+    const { doc, deleteDoc, writeBatch, increment } = this.fs;
     const proved = !!this._guestLinkKey();
+    const canDec = typeof increment === 'function' && !!player.matchId && (Number(match?.playerCount) || 0) > 0;
     // v248: confirmado que anula el día del partido: −0,5 en el mismo lote que la baja.
-    // El jugador no ve ningún aviso. Si las reglas niegan la entrada (reglas viejas,
-    // reloj del teléfono corrido), la baja sale igual sin la entrada.
+    // v310: además resta 1 en matches.playerCount en el mismo lote atómico (con fallback si el partido viejo tenía 0).
     const drop = selfDropEntry({ playerId, player, match, decision: selfDropPenalty({ player, match, now }), now });
-    const remove = (withDrop) => this._deleteWithGuard(async (gid) => {
-      if (!gid && !proved && !withDrop) return deleteDoc(doc(this.db, 'players', playerId));
+    const remove = (withDrop, withCount) => this._deleteWithGuard(async (gid) => {
+      if (!gid && !proved && !withDrop && !withCount) return deleteDoc(doc(this.db, 'players', playerId));
       const batch = writeBatch(this.db);
       batch.delete(doc(this.db, 'players', playerId));
       if (gid) batch.delete(doc(this.db, GUARD_COLLECTION, gid));
       if (withDrop) batch.set(doc(this.db, 'behavior', drop.docId), drop.entry);
+      if (withCount) batch.update(doc(this.db, 'matches', player.matchId), { playerCount: increment(-1), updatedAt: Date.now(), lastSelfAction: playerId });
       this._addLinkProof(batch, player.rosterId);
       return batch.commit();
     }, player);
+    let decremented = canDec;
     try {
-      await remove(!!drop);
+      await remove(!!drop, canDec);
     } catch (error) {
-      if (!drop || !permissionDenied(error)) throw error;
-      await remove(false);
+      if (!permissionDenied(error)) throw error;
+      decremented = false;
+      if (canDec) {
+        try {
+          await remove(!!drop, false);
+        } catch (err2) {
+          if (!drop || !permissionDenied(err2)) throw err2;
+          await remove(false, false);
+        }
+      } else if (drop) {
+        await remove(false, false);
+      } else {
+        throw error;
+      }
     }
     this.state.players = this.state.players.filter((row) => row.id !== playerId);
+    if (decremented && player.matchId) {
+      this.state.matches = (this.state.matches || []).map((row) => (row.id === player.matchId ? { ...row, playerCount: Math.max(0, (Number(row.playerCount) || 0) - 1) } : row));
+    }
     this._emit();
     try {
       await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
@@ -5874,6 +6096,37 @@ export class FirebaseStore {
     } catch { /* la baja ya quedó */ }
     try { await this._writeSignupPing('baja', player, match, null); }
     catch { /* el aviso no es parte de la baja */ }
+  }
+  /** v310: re-lee los partidos del Autoservicio para reflejar cambios concurrentes (ej. cupo recién completo). */
+  async refreshGuestMatches() {
+    if (!this.fs?.getDocs || !this.db || !this._guest) return;
+    const plan = guestListenPlan({
+      rosterId: this._guest,
+      today: todayISO(),
+      organizerUid: this._shareOrgUid || this.state.shareOrganizer?.uid || '',
+      shareToken: this._shareToken || '',
+    });
+    const { collection, query, where, orderBy, getDocs } = this.fs;
+    const build = (spec) => {
+      const parts = (spec.filters || []).map((f) => where(f.field, f.op, f.value));
+      if (spec.order) parts.push(orderBy(spec.order.field, spec.order.dir || 'asc'));
+      return query(collection(this.db, spec.collection), ...parts);
+    };
+    try {
+      const snaps = await Promise.all([
+        plan.matches ? getDocs(build(plan.matches)) : null,
+        plan.linkMatches ? getDocs(build(plan.linkMatches)) : null,
+      ]);
+      const byId = new Map();
+      for (const snap of snaps) {
+        if (!snap) continue;
+        for (const d of snap.docs || []) byId.set(d.id, { id: d.id, ...d.data() });
+      }
+      if (byId.size) {
+        this.state.matches = [...byId.values()].sort((a, b) => toEpoch(a.date, a.time) - toEpoch(b.date, b.time));
+        this._emit();
+      }
+    } catch { /* la escucha en vivo actualiza igualmente */ }
   }
   async selfCancel(playerId, now = Date.now()) {
     if (!this.actor?.uid) return this._guestSelfCancel(playerId, now);
@@ -6205,6 +6458,10 @@ export class FirebaseStore {
     const organizerUid = String(input.organizerUid).trim();
     const organizerName = String(input.organizerName || who || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     const name = String(input.name || '').trim().slice(0, 60);
+    const entry = input?.skipHistory !== true
+      ? creditHistoryEntry({ ...input, personKey: personKeyValue, organizerUid, organizerName, name }, this._actor())
+      : null;
+    const histId = String(input?.historyId || '').trim().slice(0, 80) || rid();
     let saved = 0;
     await runTransaction(this.db, async (tx) => {
       const snap = await tx.get(ref);
@@ -6214,25 +6471,20 @@ export class FirebaseStore {
       saved = next.amount;
       if (next.amount <= 0) {
         if (snap.exists()) tx.delete(ref);
-        return;
+      } else {
+        tx.set(ref, {
+          personKey: personKeyValue,
+          organizerUid,
+          organizerName,
+          name,
+          amount: next.amount,
+          updatedAt: Date.now(),
+          updatedBy: String(who || '').slice(0, 40),
+        });
       }
-      tx.set(ref, {
-        personKey: personKeyValue,
-        organizerUid,
-        organizerName,
-        name,
-        amount: next.amount,
-        updatedAt: Date.now(),
-        updatedBy: String(who || '').slice(0, 40),
-      });
+      // v310: el renglón de creditHistory se escribe dentro de la misma transacción atómica que el saldo.
+      if (entry) tx.set(doc(this.db, 'creditHistory', histId), entry);
     });
-    if (input?.skipHistory !== true && this.fs?.setDoc) {
-      const entry = creditHistoryEntry({ ...input, personKey: personKeyValue, organizerUid, organizerName, name }, this._actor());
-      if (entry) {
-        try { await this.fs.setDoc(doc(this.db, 'creditHistory', rid()), entry); }
-        catch (err) { console.error(err); }
-      }
-    }
     return saved;
   }
   async listCreditHistory({ organizerUid, personKeys = [], limit = CREDIT_HISTORY_PAGE, cursor = null } = {}) {
@@ -6502,11 +6754,130 @@ export class FirebaseStore {
     }
     if (player) await this._syncConfirmGroup(id, { ...player, confirmToken: '' }, match, { skipId: id });
     if (!match) return;
-    const { updateDoc } = this.fs;
-    const patch = { ...countPatch(this.fs, match, -1, localCount), updatedAt: Date.now() };
-    if (nextTeams.changed) patch.teams = nextTeams.teams;
-    await updateDoc(doc(this.db, 'matches', match.id), patch);
+    await this._adjustMatchCount(match.id, -1, { dropPlayerId: id, localCount, fallbackTeams: nextTeams });
     if (player && player.waiting !== true) await this.refreshDueAfterExit(player);
+  }
+  /** v310: actualiza playerCount (y opcionalmente teams) de forma atómica con runTransaction. */
+  async _adjustMatchCount(matchId, delta, { dropPlayerId = '', localCount = 0, fallbackTeams = null } = {}) {
+    if (!matchId || !this.fs) return;
+    const { doc, runTransaction, updateDoc } = this.fs;
+    const matchRef = doc(this.db, 'matches', matchId);
+    if (typeof runTransaction === 'function') {
+      await runTransaction(this.db, async (tx) => {
+        const snap = await tx.get(matchRef);
+        if (!snap.exists()) return;
+        const prev = Number(snap.data()?.playerCount) || 0;
+        const next = Math.max(0, Math.trunc(prev + Number(delta || 0)));
+        const patch = { playerCount: next, updatedAt: Date.now() };
+        if (dropPlayerId) {
+          const dropped = dropPlayer(snap.data()?.teams, dropPlayerId);
+          if (dropped.changed) patch.teams = dropped.teams;
+        }
+        tx.update(matchRef, patch);
+      });
+      return;
+    }
+    const patch = { ...countPatch(this.fs, null, delta, localCount), updatedAt: Date.now() };
+    if (fallbackTeams?.changed) patch.teams = fallbackTeams.teams;
+    await updateDoc(matchRef, patch);
+  }
+  /**
+   * v310: baja por suspensión con pago a crédito en una sola transacción atómica e idempotente.
+   * Si el jugador ya fue borrado o creditHistory/susp_{playerId} ya existe, nunca acredita dos veces.
+   */
+  async suspendRemoveWithCredit(id, { match = null, creditInput = null, who = '' } = {}) {
+    const { doc, runTransaction } = this.fs;
+    const cachedPlayer = (this.state.players || []).find((item) => item.id === id) || null;
+    const matchId = String(match?.id || cachedPlayer?.matchId || '');
+    const matchObj = match || (this.state.matches || []).find((item) => item.id === matchId) || null;
+    const playerRef = doc(this.db, 'players', id);
+    const matchRef = matchId ? doc(this.db, 'matches', matchId) : null;
+    const creditId = creditInput ? creditDocId(creditInput.personKey, creditInput.organizerUid) : '';
+    const creditRef = creditId ? doc(this.db, 'credits', creditId) : null;
+    const histId = `susp_${String(id).slice(0, 74)}`;
+    const histRef = creditRef ? doc(this.db, 'creditHistory', histId) : null;
+
+    let removed = false;
+    let credited = 0;
+    let livePlayer = cachedPlayer;
+
+    await runTransaction(this.db, async (tx) => {
+      const pSnap = await tx.get(playerRef);
+      if (!pSnap.exists()) return;
+      livePlayer = { id, ...pSnap.data() };
+      const mSnap = matchRef ? await tx.get(matchRef) : null;
+      const cSnap = creditRef ? await tx.get(creditRef) : null;
+      const hSnap = histRef ? await tx.get(histRef) : null;
+      const now = Date.now();
+
+      if (creditRef && histRef && creditInput && !hSnap?.exists()) {
+        const serverPaid = paidAmountToCredit(livePlayer);
+        const wanted = Number(creditInput.delta) || 0;
+        const amount = serverPaid > 0 ? Math.min(wanted, serverPaid) : wanted;
+        if (amount > 0) {
+          const prev = cSnap?.exists() ? Number(cSnap.data()?.amount) || 0 : 0;
+          const next = nextCredit(prev, amount);
+          if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+          const personKeyValue = String(creditInput.personKey).trim();
+          const organizerUid = String(creditInput.organizerUid).trim();
+          const organizerName = String(creditInput.organizerName || who || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+          const name = String(creditInput.name || livePlayer.name || '').trim().slice(0, 60);
+          tx.set(creditRef, {
+            personKey: personKeyValue,
+            organizerUid,
+            organizerName,
+            name,
+            amount: next.amount,
+            updatedAt: now,
+            updatedBy: String(who || '').slice(0, 40),
+          });
+          const entry = creditHistoryEntry({
+            ...creditInput,
+            personKey: personKeyValue,
+            organizerUid,
+            organizerName,
+            name,
+            delta: amount,
+            match: matchObj || (mSnap?.exists() ? { id: matchId, ...mSnap.data() } : null),
+          }, this._actor());
+          if (entry) tx.set(histRef, entry);
+          credited = amount;
+        }
+      }
+
+      tx.delete(playerRef);
+      if (livePlayer.confirmToken) tx.delete(doc(this.db, 'confirmations', livePlayer.confirmToken));
+      if (isShortCode(livePlayer.shortCode) && this._linksLive !== false) tx.delete(doc(this.db, 'links', livePlayer.shortCode));
+      if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
+      const gKey = guardKeyFor(livePlayer, this._rosterPhoneKey(livePlayer.rosterId));
+      const gid = gKey && livePlayer.matchId ? phoneGuardId(livePlayer.matchId, gKey) : '';
+      if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
+
+      if (mSnap?.exists()) {
+        const prevCount = Number(mSnap.data()?.playerCount) || 0;
+        const patch = { playerCount: Math.max(0, prevCount - 1), updatedAt: now };
+        const dropped = dropPlayer(mSnap.data()?.teams, id);
+        if (dropped.changed) patch.teams = dropped.teams;
+        tx.update(matchRef, patch);
+      }
+      removed = true;
+    });
+
+    if (removed && livePlayer) {
+      try {
+        const mates = (this.state.players || []).filter((item) => item.matchId === livePlayer.matchId);
+        await this._appendLogs([partidoEntry(this._actor(), matchObj, this.state.venues, {
+          type: 'baja',
+          ...playerLogFields(livePlayer, mates, this._logRoster()),
+          detail: livePlayer.waiting === true ? 'En la lista de espera' : '',
+        })]);
+      } catch { /* la baja atómica ya quedó */ }
+      try { await this._syncConfirmGroup(id, { ...livePlayer, confirmToken: '' }, matchObj, { skipId: id }); } catch { /* noop */ }
+      if (livePlayer.waiting !== true) {
+        try { await this.refreshDueAfterExit(livePlayer); } catch { /* noop */ }
+      }
+    }
+    return { removed, credited };
   }
   _rosterDup(phone, id) {
     const key = phoneKey(canonicalWa(phone));
@@ -7244,15 +7615,6 @@ export class FirebaseStore {
       const gid = player ? phoneGuardId(player.matchId, gKey) : '';
       if (gid) batch.delete(doc(this.db, GUARD_COLLECTION, gid));
     }
-    for (const { matchId, fromPlayerId } of plan.teamReplaces) {
-      const match = matches.find((item) => item.id === matchId);
-      if (!match) continue;
-      const dropped = dropPlayer(match.teams, fromPlayerId);
-      const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
-      const patch = { ...countPatch(this.fs, match, -1, localCount), updatedAt: now };
-      if (dropped.changed) patch.teams = dropped.teams;
-      batch.update(doc(this.db, 'matches', matchId), patch);
-    }
     const grouped = new Map();
     for (const move of plan.creditMoves) {
       const prev = grouped.get(move.toId) || { ...move, amount: 0 };
@@ -7277,6 +7639,20 @@ export class FirebaseStore {
           updatedBy: String(move.updatedBy || '').slice(0, 40),
         });
       }
+    }
+    // v310: registrar en creditHistory el saldo transferido desde la ficha unida dentro del mismo lote atómico.
+    for (const move of plan.creditMoves) {
+      if (move.fromDrop !== true || !(Number(move.amount) > 0)) continue;
+      const entry = creditHistoryEntry({
+        personKey: move.toKey,
+        rosterId: keepId,
+        organizerUid: move.organizerUid,
+        organizerName: move.organizerName || '',
+        name: plan.name || move.name || keep?.name || '',
+        delta: Number(move.amount),
+        reason: drop?.name ? `Saldo transferido por unión de ficha (${drop.name})` : 'Saldo transferido por unión de ficha',
+      }, this._actor());
+      if (entry) batch.set(doc(this.db, 'creditHistory', rid()), entry);
     }
     const mine = this.state.rosterNotes?.[dropId] || [];
     const minePlayer = this.state.rosterPlayerNotes?.[dropId] || '';
@@ -7345,6 +7721,10 @@ export class FirebaseStore {
     }
     batch.delete(doc(this.db, 'roster', dropId));
     await batch.commit();
+    for (const { matchId, fromPlayerId } of plan.teamReplaces) {
+      const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
+      await this._adjustMatchCount(matchId, -1, { dropPlayerId: fromPlayerId, localCount });
+    }
     // El teléfono se escribe después: el lote de la ficha ya va al tope de
     // expresiones de las reglas. Si el otro organizador ya veía un número
     // distinto, se deja su contacto (a veces en el id del duplicado).
