@@ -55,7 +55,7 @@ test('v309: sin sesión no se listan ni se leen partidos «solo yo» ni ocultos;
     const link = await assertSucceeds(getDocs(query(matches, where('playerKey', '==', TOKEN_A), where('playerVisible', '==', true), ...dates)));
     assert.deepEqual(link.docs.map((d) => d.id).sort(), ['abierto', 'solo']);
     // Públicos: sigue.
-    const open = await assertSucceeds(getDocs(query(matches, where('viewers', 'array-contains', '*'), ...dates)));
+    const open = await assertSucceeds(getDocs(query(matches, where('viewers', 'array-contains', '*'), where('playerVisible', '==', true), ...dates)));
     assert.deepEqual(open.docs.map((d) => d.id), ['abierto']);
     // get por id sin sesión: el abierto sí; solo yo y ocultos no.
     await assertSucceeds(getDoc(doc(anon, 'matches', 'abierto')));

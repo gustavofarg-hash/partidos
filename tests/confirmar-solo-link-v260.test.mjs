@@ -33,8 +33,8 @@ test('«A confirmar»: solo el organizador del link, tampoco el admin', () => {
 test('la app usa canConfirmSpot en el partido, el menú y el ✅', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const hold = app.slice(app.indexOf('function holdButtons('), app.indexOf('function confirmPlayerPlace('));
-  assert.match(hold, /if \(!isPendingHold\(p\) \|\| !canConfirmSpot\(p, actor\(\)\.uid\)\) return '';/);
-  assert.match(hold, /function clearReservedSpot\(player\) \{\n  if \(!player \|\| !isPendingHold\(player\) \|\| !canConfirmSpot\(player, actor\(\)\.uid\)\) return;/);
+  assert.match(hold, /if \(!isHoldPending\(p\) \|\| !canConfirmSpot\(p, actor\(\)\.uid\)\) return '';/);
+  assert.match(hold, /function clearReservedSpot\(player\) \{\n  if \(!player \|\| !isHoldPending\(player\) \|\| !canConfirmSpot\(player, actor\(\)\.uid\)\) return;/);
   assert.match(app, /p\.tentative === true && canConfirmSpot\(p, actor\(\)\.uid\) \? '<button class="btn" id="pm-confirm-spot">/);
   assert.match(app, /if \(!player \|\| !canConfirmSpot\(player, actor\(\)\.uid\)\) return;\n      return confirmPlayerPlace\(player, 'Aceptado'\);/);
 });

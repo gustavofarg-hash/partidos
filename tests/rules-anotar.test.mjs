@@ -167,6 +167,7 @@ test('el organizador anota, manda a la espera, edita y completa el uid', async (
     const listed = await getDocs(query(
       collection(anon, 'matches'),
       where('viewers', 'array-contains', '*'),
+      where('playerVisible', '==', true),
       where('date', '>=', '2026-11-17'),
     ));
     assert.equal(listed.docs.some((item) => item.id === MATCH), true);
