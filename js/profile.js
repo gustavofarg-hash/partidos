@@ -623,7 +623,7 @@ export function guestListenPlan({ rosterId, today, organizerUid, shareToken, lin
   // consulta la podía hacer cualquiera sin sesión conociendo el uid.
   const openFilters = linked
     ? [{ field: 'playerKey', op: '==', value: token }, { field: 'playerVisible', op: '==', value: true }, ...dateFilters]
-    : [{ field: 'viewers', op: 'array-contains', value: '*' }, ...dateFilters];
+    : [{ field: 'viewers', op: 'array-contains', value: '*' }, { field: 'playerVisible', op: '==', value: true }, ...dateFilters];
   return {
     rosterId: id,
     until: end,
@@ -637,7 +637,8 @@ export function guestListenPlan({ rosterId, today, organizerUid, shareToken, lin
     // v309: con token, la consulta principal ya es playerKey; aparte, los compartidos viewers *.
     linkMatches: linked ? {
       collection: 'matches',
-      filters: [{ field: 'viewers', op: 'array-contains', value: '*' }, ...dateFilters],
+      // v314: las reglas piden playerVisible == true también para los compartidos.
+      filters: [{ field: 'viewers', op: 'array-contains', value: '*' }, { field: 'playerVisible', op: '==', value: true }, ...dateFilters],
       orderBy: ['date', 'asc'],
       limit: null,
     } : null,
@@ -728,7 +729,8 @@ export function matchSignupState({ phone, phoneKey, rosterId, name, match, playe
   if (same.length) {
     const onMain = same.some((player) => occupiesSpot(player));
     const found = onMain ? same.find((player) => occupiesSpot(player)) : same[0];
-    const hold = onMain && isPendingHold(found);
+    // v314: en espera, si se marcó «a confirmar» después, la ficha también lo muestra.
+    const hold = onMain ? isPendingHold(found) : (found?.tentative === true && found?.noPlay !== true);
     return {
       state: hold ? 'pendiente' : (onMain ? 'anotado' : 'espera'),
       label: hold ? PENDING_HOLD_LABEL : (onMain ? 'Anotado' : 'En espera'),

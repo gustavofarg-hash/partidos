@@ -29,6 +29,19 @@ export function isPendingHold(player) {
   return !!player && player.tentative === true && player.waiting !== true && player.noPlay !== true;
 }
 
+/**
+ * v314: «a confirmar» también en la lista de espera (marcado después desde el menú de tres puntitos).
+ * Para titulares es lo mismo que isPendingHold.
+ */
+export function isHoldPending(player) {
+  return !!player && player.tentative === true && player.noPlay !== true;
+}
+
+/** v314: se puede pasar a «a confirmar» desde el menú si todavía no lo está y no es «No jugó pero pagó». */
+export function canMarkHold(player) {
+  return !!player && player.tentative !== true && player.noPlay !== true;
+}
+
 /** Chip de la ficha y de la lista del partido. */
 export const PENDING_HOLD_LABEL = 'A Confirmar';
 

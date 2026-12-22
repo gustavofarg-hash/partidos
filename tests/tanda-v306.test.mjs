@@ -96,8 +96,8 @@ test('v306: openPhoneForm no vuelve a pisar el nombre agendado del anotado', () 
   assert.match(store, /function keptMergeData\(dup, data, actor\)/);
 });
 
-test('v306: versión f7c-v313', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v313';/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v313';/);
-  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.match(read(page), /f7c-v313/, page);
+test('v306: versión f7c-v314', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v314';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v314';/);
+  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.match(read(page), /f7c-v314/, page);
 });

@@ -697,11 +697,14 @@ service cloud.firestore {
       allow get: if isActiveStaff() && resource == null;
       // El enlace del jugador, sin sesión. Abiertos: viewers *.
       // «Solo yo»: playerKey es el token del enlace, no viewers.
-      allow get: if resource.data.viewers.hasAny(['*']);
+      // v314: un partido abierto pero oculto para jugadores (playerVisible false) no se lee suelto sin sesión.
+      allow get: if resource.data.viewers.hasAny(['*']) && resource.data.get('playerVisible', true) != false;
       // v309: sin get anónimo por playerLinkListed(): los ids se adivinan (fecha_hora) y
       // dejaba leer un «solo yo» sin conocer el token. La ficha usa consultas (list).
       allow list: if isActiveStaff() && resource.data.viewers.hasAny([request.auth.uid, '*']);
-      allow list: if resource.data.viewers.hasAny(['*']);
+      // v314: la consulta pública de partidos compartidos (viewers *) exige playerVisible == true,
+      // igual que la del enlace (v309). La ficha fija playerVisible == true en esa consulta.
+      allow list: if resource.data.viewers.hasAny(['*']) && resource.data.playerVisible == true;
       allow list: if playerLinkListed();
       allow create: if isActiveStaff() && validMatch(request.resource.data);
       allow update: if isActiveStaff() && fillOwnMatch();
@@ -1182,9 +1185,20 @@ service cloud.firestore {
             (resource.data.selfSignup == true && (resource.data.tentative == true || resource.data.waiting == true || resource.data.selfPending == true))
             || (resource.data.get('waiting', false) != true && resource.data.get('noPlay', false) != true && resource.data.get('tentative', false) != true)
           );
+      // v314: en un partido abierto a todos (adders * o sin adders) cualquier organizador activo sigue
+      // pudiendo quitar. En un partido restringido (Solo yo / lista de anotadores) solo quitan jugadores
+      // el admin, quien lo anotó, el creador del partido, quien está en adders y los anotadores del partido.
       allow delete: if !foreignPendingSignup()
           && (isAdmin()
-          || (isActiveStaff() && (!('adders' in resource.data) || (resource.data.adders is list && resource.data.adders.hasAny([request.auth.uid, '*'])))));
+          || (isActiveStaff() && (
+              !('adders' in resource.data)
+              || !(resource.data.adders is list)
+              || resource.data.adders.hasAny(['*'])
+              || resource.data.adders.hasAny([request.auth.uid])
+              || isPlayerCreator()
+              || matchData(resource.data.matchId).get('createdByUid', '') == request.auth.uid
+              || isAdder(matchData(resource.data.matchId))
+          )));
     }
 
     // v233: guardia de teléfono por partido. Sin cuenta no se lee ni se lista.
@@ -1459,7 +1473,15 @@ service cloud.firestore {
       // colección. La app rechaza el borrado si esa ficha está anotada.
       // El enlace conoce el id: puede leer ESA ficha, no el listado.
       allow get: if isActiveStaff() || guestRoster(rosterId);
-      allow list, delete: if isActiveStaff();
+      allow list: if isActiveStaff();
+      // v314: borra la ficha el admin, quien la tiene a cargo (holders), quien la creó, o cualquiera
+      // si es una ficha vieja sin dueño.
+      allow delete: if isAdmin()
+          || (isActiveStaff() && (
+              resource.data.get('holders', []).hasAny([request.auth.uid])
+              || isRosterCreator()
+              || (resource.data.get('holders', []).size() == 0 && resource.data.get('createdByUid', '') == '')
+          ));
       // Sumarse a una ficha ajena. Va primero y no llama a validRoster:
       // validar la ficha entera (notas incluidas) más las otras reglas de
       // update pasa el tope de 1000 expresiones y Firebase niega el vínculo.
@@ -1606,7 +1628,13 @@ service cloud.firestore {
       allow update: if token.size() >= 16 && token.size() <= 80
           && validConfirmation(request.resource.data)
           && anonymousConfirm();
-      allow delete: if isActiveStaff();
+      // v314: la tarjeta de confirmación se borra junto con su jugador (mismo lote) o si el jugador ya no está.
+      allow delete: if isAdmin()
+          || (isActiveStaff() && (
+          resource.data.get('playerId', '') == ''
+          || !exists(playerPath(resource.data.playerId))
+          || !existsAfter(playerPath(resource.data.playerId))
+      ));
     }
 
     function contactPhoneOk(d) {
@@ -1779,7 +1807,15 @@ service cloud.firestore {
           && request.resource.data.visibleToAll == resource.data.visibleToAll
           && request.resource.data.readers.hasAll(resource.data.get('readers', []))
           && readersOk(request.resource.data.readers);
-      allow delete: if isActiveStaff();
+      // v314: el teléfono de una ficha lo borra el admin o su dueño; si la ficha se borra en el mismo
+      // lote, quien podía borrarla; si la ficha ya no está, cualquier organizador activo (limpieza).
+      allow delete: if isAdmin()
+          || (isActiveStaff() && resource.data.get('ownerUid', '') == request.auth.uid)
+          || (isActiveStaff() && !exists(rosterPath(rosterId)))
+          || (isActiveStaff() && !existsAfter(rosterPath(rosterId)) && (
+              rosterDoc(rosterId).get('holders', []).hasAny([request.auth.uid])
+              || rosterDoc(rosterId).get('createdByUid', '') == request.auth.uid
+          ));
     }
 
     match /roster/{rosterId} {

@@ -4062,7 +4062,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v313');
+  assert.equal(version, 'f7c-v314');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
@@ -4163,7 +4163,7 @@ test('la ficha sin sesión arranca Firebase aunque no haya avisos', async () => 
   assert.deepEqual(calls.map((ref) => ref.path), ['matches', 'roster/NZpoLFKUUh044kfNGSmR', 'confirmSeen', 'players']);
   const matchQuery = calls.find((ref) => ref.path === 'matches');
   assert.equal(matchQuery.parts.some((part) => part.field === 'createdByUid'), false);
-  assert.equal(matchQuery.parts.some((part) => part.field === 'playerVisible'), false);
+  assert.equal(matchQuery.parts.some((part) => part.field === 'playerVisible' && part.value === true), true); // v314
   assert.ok(matchQuery.parts.some((part) => part.field === 'viewers' && part.value === '*'));
   assert.ok(matchQuery.parts.some((part) => part.field === 'date' && part.op === '>='));
   assert.ok(matchQuery.parts.some((part) => part.field === 'date' && part.op === '<='));

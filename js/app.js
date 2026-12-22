@@ -50,7 +50,7 @@ import { compensationFingerprint, dayCompensation, reconcileTransfers, splitMode
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
 import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, guestLinkSignupState, isForeignPendingSignup, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
+import { canConfirmSpot, canMarkHold, guestLinkSignupState, isForeignPendingSignup, isHoldPending, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -64,7 +64,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v313';
+const APP_VERSION = 'f7c-v314';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -375,6 +375,8 @@ function run(p, okMsg, deniedMsg) {
 /** Un Guardar: los pagos y el saldo, y el recuerdo para poder anularlo entero. */
 async function applyPaySave(entries, credits) {
   const moves = (Array.isArray(credits) ? credits : [credits]).filter((move) => move && roundMoney(move.delta));
+  // v314: si el store sabe guardar todo junto (commitPaySave), el Guardar es atómico.
+  if (typeof app.store?.commitPaySave === 'function') return applyPaySaveAtomic(entries, moves);
   const running = new Map();
   const done = [];
   try {
@@ -419,6 +421,59 @@ async function applyPaySave(entries, credits) {
     for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
     throw error;
   }
+}
+
+/**
+ * v314: mismo Guardar que antes, pero saldos, pagos, pendientes y payBatches se calculan primero
+ * y se escriben en un solo lote (commitPaySave). Si falla, no queda nada escrito ni hace falta reversa.
+ */
+async function applyPaySaveAtomic(entries, moves) {
+  const firstEntryPlayer = (entries || []).map((entry) => entry?.id ? app.players.find((item) => item.id === entry.id) : null).find(Boolean) || null;
+  const payMatch = firstEntryPlayer?.matchId ? knownMatches().find((item) => item.id === firstEntryPlayer.matchId) || null : null;
+  const creditMoves = moves.map((move) => ({
+    ...move,
+    reason: move.reason || (move.delta < 0 ? 'Pago de partido con crédito' : 'Sobrante de pago a crédito'),
+    match: move.match ?? payMatch,
+    rosterId: move.rosterId || firstEntryPlayer?.rosterId || '',
+  }));
+  const writes = [];
+  const running = new Map();
+  // Lo pendiente acumulado por jugador dentro de este Guardar (antes se releía después de cada escritura).
+  const awaitingNow = new Map();
+  const currentAwaiting = (id) => (awaitingNow.has(id) ? awaitingNow.get(id) : awaitingItems(app.players.find((item) => item.id === id)));
+  for (let entry of entries || []) {
+    if (!entry?.id) continue;
+    const storedAwaiting = currentAwaiting(entry.id);
+    if (entry.awaitingOnly) {
+      const next = [...storedAwaiting, ...entry.awaitingOnly];
+      awaitingNow.set(entry.id, next);
+      writes.push({ id: entry.id, kind: 'awaiting', awaiting: next });
+      continue;
+    }
+    if (entry.input && Array.isArray(entry.input.awaiting)) {
+      entry = { ...entry, input: { ...entry.input, awaiting: [...storedAwaiting, ...entry.input.awaiting] } };
+    }
+    let state = running.get(entry.id);
+    if (!state) {
+      const player = app.players.find((item) => item.id === entry.id) || { id: entry.id };
+      state = { player: { ...player }, before: payBatchSnapshot(player) };
+      running.set(entry.id, state);
+    }
+    writes.push({ id: entry.id, kind: 'payment', input: entry.input });
+    const rec = paymentRecord(entry.input, app.who);
+    if (rec.ok) {
+      state.player = { ...state.player, ...rec.patch, id: entry.id };
+      state.after = payBatchSnapshot(state.player);
+      if ('awaiting' in rec.patch) awaitingNow.set(entry.id, awaitingItems(state.player));
+    }
+  }
+  const payments = [...running.values()].filter((state) => state.after).map((state) => ({
+    playerId: state.before.playerId || state.player.id,
+    before: state.before,
+    after: state.after,
+  }));
+  const batch = payments.length && app.store.savePayBatch ? { payments, credits: moves } : null;
+  await app.store.commitPaySave({ moves: creditMoves, writes, batch, who: app.who });
 }
 
 function savePayments(entries, okMsg) {
@@ -3037,7 +3092,7 @@ function waitingSection(m, full, readOnly) {
         <button type="button" class="who" data-profile="${esc(p.id)}">
           ${nameRow(p)}
           <div class="sub">${phoneSub(p)}
-            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p)}</div>
+            ${friendTag(p)}${addedTag(p)}${signedUpTag(p)}${confirmTag(p, { buttons: !readOnly })}</div>
           ${payMarkup(p)}
         </button>
         ${readOnly ? '' : autoDropMarkup(m, p)}
@@ -3080,6 +3135,11 @@ function noPlaySection(m, readOnly) {
 }
 
 function confirmTag(p, { buttons = false } = {}) {
+  // v314: en la lista de espera, un jugador marcado «a confirmar» después muestra el mismo chip y ✅❌.
+  if (p?.waiting === true && p?.tentative === true && p?.noPlay !== true) {
+    const waitActions = buttons ? holdButtons(p) : '';
+    return `<span class="hold-line"><span class="tag hold">${esc(PENDING_HOLD_LABEL)}</span>${waitActions}</span>`;
+  }
   const s = confirmStatus(p);
   if (!s) return '';
   if (p?.tentative === true) {
@@ -3091,24 +3151,54 @@ function confirmTag(p, { buttons = false } = {}) {
 }
 /** v281/v282: ✅❌ a la derecha del chip «A Confirmar». Si no puede decidir (otro organizador), solo el chip. */
 function holdButtons(p) {
-  if (!isPendingHold(p) || !canConfirmSpot(p, actor().uid)) return '';
+  if (!isHoldPending(p) || !canConfirmSpot(p, actor().uid)) return '';
   return `<span class="pending-actions">
       <button type="button" class="pending-icon" data-accept="${esc(p.id)}" aria-label="Confirmar" title="Confirmar">✅</button>
       <button type="button" class="pending-icon" data-reject="${esc(p.id)}" aria-label="Rechazar" title="Rechazar">❌</button>
     </span>`;
 }
 function clearReservedSpot(player) {
-  if (!player || !isPendingHold(player) || !canConfirmSpot(player, actor().uid)) return;
+  if (!player || !isHoldPending(player) || !canConfirmSpot(player, actor().uid)) return;
   confirmPlayerPlace(player, 'Lugar confirmado');
 }
 const REJECT_HOLD_ASK = '¿Seguro que lo rechazás?';
 async function rejectPendingSpot(player) {
-  if (!player || !isPendingHold(player) || !canConfirmSpot(player, actor().uid)) return;
+  if (!player || !isHoldPending(player) || !canConfirmSpot(player, actor().uid)) return;
   if (!(await askConfirm(REJECT_HOLD_ASK))) return;
   return run((async () => {
     try { await refundAutoCredit(player); } catch { /* la baja sigue */ }
+    // v314: si ya había pagado (total o parcial), lo pagado queda como saldo a favor con este organizador,
+    // igual que la baja por suspensión (atómico e idempotente).
+    const fresh = app.players.find((item) => item.id === player.id) || player;
+    const match = knownMatches().find((item) => item.id === fresh.matchId) || null;
+    const creditInput = rejectCreditInput(fresh, match);
+    if (creditInput && typeof app.store?.suspendRemoveWithCredit === 'function') {
+      try { await app.store.rejectSelf(player.id, { logOnly: true }); } catch { /* el registro no frena la baja */ }
+      const res = await app.store.suspendRemoveWithCredit(player.id, { match, creditInput, who: app.who });
+      if (res?.credited > 0) {
+        await app.store.recordCreditLoad({ match, player: { ...fresh, creditTo: actor().name || app.who || '' }, amount: res.credited, solo: true });
+      }
+      return;
+    }
+    if (creditInput) {
+      await app.store.adjustCredit(creditInput, app.who);
+      await app.store.recordCreditLoad({ match, player: { ...fresh, creditTo: actor().name || app.who || '' }, amount: creditInput.delta, solo: true });
+    }
     await app.store.rejectSelf(player.id);
   })(), 'Rechazado');
+}
+
+/** v314: lo pagado por un «a confirmar» que se rechaza con ❌ pasa a saldo a favor con este organizador. */
+function rejectCreditInput(person, match) {
+  const base = suspendCreditInput(person, match);
+  return base ? { ...base, reason: 'Rechazo de a confirmar (pago a crédito)' } : null;
+}
+
+/** v314: «Marcar como a confirmar» desde el menú de tres puntitos del jugador. */
+async function markPlayerHold(p) {
+  if (!p || !canMarkHold(p) || typeof app.store?.markHold !== 'function') return;
+  closeSheet();
+  await run(app.store.markHold(p.id), `${shownName(p)} quedó a confirmar`);
 }
 
 function confirmPlayerPlace(player, okMsg) {
@@ -3431,11 +3521,12 @@ function playerShareButton(id) {
   return `<button type="button" class="icon-btn player-share" id="${id}" aria-label="Copiar enlace">${ICON.shareNodes}</button>`;
 }
 /** v236: los tres puntos a la derecha del ícono de compartir. */
-function playerMoreControl(id, panel, rosterId = '') {
+function playerMoreControl(id, panel, rosterId = '', extra = []) {
   const person = rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null;
   const canReset = !!person && canResetLink(person, staffActor()) && typeof app.store?.resetPlayerLink === 'function';
   const canMerge = id === 'profile-more' && canOfferMerge(person, actor());
-  const items = playerMoreItems({ canCredit: canOfferCredit(staffActor()), creditAmount: panel?.shownAmount || 0, canReset, canMerge });
+  // v314: opciones propias del jugador dentro del partido (p. ej. «Marcar como a confirmar»).
+  const items = [...(extra || []), ...playerMoreItems({ canCredit: canOfferCredit(staffActor()), creditAmount: panel?.shownAmount || 0, canReset, canMerge })];
   const buttons = items.map((item) => `<button type="button" class="more-item" role="menuitem" data-more="${esc(item.key)}"${item.disabled ? ' disabled' : ''}>${esc(item.label)}</button>`).join('');
   return `<div class="more-wrap"><button type="button" class="icon-btn player-more" id="${id}" aria-label="Más opciones" aria-haspopup="menu" aria-expanded="false">${ICON.more}</button><div class="more-pop" id="${id}-menu" role="menu" hidden>${buttons}</div></div>`;
 }
@@ -3472,6 +3563,7 @@ function bindPlayerMore(id, { rosterId, phone, player = null, person = null, pan
       const target = person || (rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null);
       if (target) openMergePicker(target);
     }
+    else if (kind === 'mark-hold' && player) markPlayerHold(app.players.find((item) => item.id === player.id) || player);
     else if (kind === 'credit') openCreditForm({ player, person, panel });
     else if (kind === 'refund' && Number(panel?.shownAmount) > 0) openCreditReturnForm({ player, person, panel });
   };
@@ -10477,7 +10569,7 @@ function openPlayerMenu(m, p) {
     <div class="name-share">
       <h3 class="${suspendedClass(p).trim()}">${suspendedName(p, shownName(p))}</h3>
       ${playerShareButton('pm-share')}
-      ${playerMoreControl('pm-more', panel, shareRosterId(p))}
+      ${playerMoreControl('pm-more', panel, shareRosterId(p), canAnnotate && canMarkHold(p) && !isForeignPendingSignup(p, actor().uid) ? [{ key: 'mark-hold', label: 'Marcar como a confirmar', disabled: false }] : [])}
     </div>
     <div class="player-panel" id="menu-panel">${panel.nickHtml}${panel.balance}${panel.err}${panel.notesHtml}${panel.statsButton}</div>
     <p class="hint">${fullNameBehind(p, app.roster) ? `<span id="menu-full-name" class="${suspendedClass(p).trim()}">${suspendedName(p, p.name)}</span> · ` : ''}${phoneView.phone ? esc(displayFromWa(phoneView.phone)) + ' · ' : phoneHidden(phoneView) ? esc(PRIVATE_WA_TEXT) + ' · ' : ''}Agregó: ${p.addedBy ? orgNameHtml(p.addedBy, p.addedByUid) : '?'}</p>

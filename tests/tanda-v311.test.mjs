@@ -313,7 +313,7 @@ test('v311: deleteRoster escribe tombstone en rosterDeletes en el mismo lote y a
   assert.ok(storeCode.includes('phone, hasPhone: true, updatedAt: Date.now()'));
 });
 
-test('v311: lazy fallback solo precarga Registro (log) y versión f7c-v313 con roster-cache.js en sw.js', () => {
+test('v311: lazy fallback solo precarga Registro (log) y versión f7c-v314 con roster-cache.js en sw.js', () => {
   const store = read('js/store.js');
   const app = read('js/app.js');
   const sw = read('sw.js');
@@ -322,11 +322,11 @@ test('v311: lazy fallback solo precarga Registro (log) y versión f7c-v313 con r
   assert.match(store, /_armLazyFallback\(\) \{[\s\S]*?this\.ensureData\('log'\);/);
   assert.ok(!store.includes("for (const kind of ['compensations', 'log', 'profile', 'expenses'])"));
   assert.ok(app.includes("if (r.name === 'profile' || r.name === 'match') app.store.ensureData('profile');"));
-  assert.match(sw, /const VERSION = 'f7c-v313';/);
+  assert.match(sw, /const VERSION = 'f7c-v314';/);
   assert.ok(sw.includes("'js/roster-cache.js'"));
-  assert.match(app, /const APP_VERSION = 'f7c-v313';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v314';/);
   assert.ok(rules.includes('match /rosterDeletes/{rosterId}'));
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v313/, page);
+    assert.match(read(page), /f7c-v314/, page);
   }
 });

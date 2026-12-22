@@ -106,7 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { canSelfCancel, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
+import { canMarkHold, canSelfCancel, isHoldPending, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
@@ -847,6 +847,33 @@ function countPatch(fs, _match, delta, localCount) {
   return { playerCount: nextPlayerCount(delta, localCount) };
 }
 
+/**
+ * v314: agrupa los movimientos de saldo de un mismo Guardar por documento de crédito
+ * (uid__personKey). Devuelve [{ id, personKey, organizerUid, organizerName, name, delta, moves }].
+ */
+export function groupCreditMoves(moves, who = '') {
+  const out = new Map();
+  for (const move of moves || []) {
+    if (!move) continue;
+    const id = creditDocId(move.personKey, move.organizerUid);
+    if (!id) throw Object.assign(new Error('Falta el jugador o el organizador.'), { code: 'invalid-credit' });
+    const cur = out.get(id) || {
+      id,
+      personKey: String(move.personKey).trim(),
+      organizerUid: String(move.organizerUid).trim(),
+      organizerName: String(move.organizerName || who || '').trim().replace(/\s+/g, ' ').slice(0, 40),
+      name: String(move.name || '').trim().slice(0, 60),
+      delta: 0,
+      moves: [],
+    };
+    cur.delta = Math.round((cur.delta + (Number(move.delta) || 0)) * 100) / 100;
+    if (move.name) cur.name = String(move.name).trim().slice(0, 60);
+    cur.moves.push(move);
+    out.set(id, cur);
+  }
+  return [...out.values()];
+}
+
 function behaviorFlightKey(rosterId, input) {
   return [rosterId, input?.type || 'manual', input?.points, String(input?.reason || '').trim(), input?.matchId || ''].join('\u0001');
 }
@@ -1519,10 +1546,28 @@ export class LocalStore {
     this._save(db);
     return { player: { id: playerId, ...player }, match };
   }
-  async rejectSelf(playerId) {
+  /** v314: pasa a «a confirmar» a un jugador ya agregado (titular o en espera). El pago no se toca. */
+  async markHold(playerId) {
     const db = this._load();
     const player = db.players[playerId];
-    if (!isPendingHold(player)) return;
+    if (!player || !canMarkHold(player)) return false;
+    const now = Date.now();
+    player.tentative = true;
+    player.tentativeAt = now;
+    player.updatedAt = now;
+    const match = db.matches[player.matchId];
+    this._pushLogs(db, [partidoEntry(this._actor(), match ? { id: player.matchId, ...match } : { id: player.matchId }, this._venuesOf(db), {
+      type: 'a confirmar',
+      ...playerLogFields({ id: playerId, ...player }, this._matesOf(db, player.matchId), this._logRoster(db)),
+      detail: player.waiting === true ? 'Marcado como a confirmar (en lista de espera)' : 'Marcado como a confirmar',
+    })]);
+    this._save(db);
+    return true;
+  }
+  async rejectSelf(playerId, opts = {}) {
+    const db = this._load();
+    const player = db.players[playerId];
+    if (!isHoldPending(player)) return;
     const match = db.matches[player.matchId] || {};
     this._pushLogs(db, [selfMoveEntry({ id: player.matchId, ...match }, this._venuesOf(db), { id: playerId, ...player }, {
       type: 'rechazó',
@@ -1531,6 +1576,8 @@ export class LocalStore {
       actorUid: this._actor().uid,
     }, { mates: this._matesOf(db, player.matchId), roster: this._logRoster(db) })]);
     this._save(db);
+    // v314: con logOnly solo queda el registro; la baja (con saldo a favor) la hace suspendRemoveWithCredit.
+    if (opts?.logOnly === true) return;
     await this.deletePlayer(playerId, { skipLog: true });
   }
   _dropFromTeams(db, matchId, playerId) {
@@ -1719,6 +1766,55 @@ export class LocalStore {
     }
     this._save(db);
     return next.amount;
+  }
+  /**
+   * v314: Guardar pago atómico (modo demo): saldos, pagos, pendientes y el recuerdo payBatches
+   * se aplican sobre una copia y se guardan juntos; si algo falla no queda nada a medias.
+   */
+  async commitPaySave({ moves = [], writes = [], batch = null, who = '' } = {}) {
+    const db = structuredClone(this._load());
+    db.credits ||= {};
+    db.creditHistory ||= {};
+    for (const group of groupCreditMoves(moves, who)) {
+      const prev = Number(db.credits[group.id]?.amount) || 0;
+      const next = nextCredit(prev, group.delta);
+      if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+      if (next.amount <= 0) delete db.credits[group.id];
+      else db.credits[group.id] = { personKey: group.personKey, organizerUid: group.organizerUid, organizerName: group.organizerName, name: group.name, amount: next.amount, updatedAt: Date.now(), updatedBy: String(who || '').slice(0, 40) };
+      for (const move of group.moves) {
+        if (move?.skipHistory === true) continue;
+        const entry = creditHistoryEntry({ ...move, personKey: group.personKey, organizerUid: group.organizerUid, organizerName: group.organizerName, name: String(move.name || '').trim().slice(0, 60) }, this._actor());
+        if (entry) db.creditHistory[rid()] = entry;
+      }
+    }
+    const logs = [];
+    for (const write of writes || []) {
+      if (!write?.id || !db.players[write.id]) continue;
+      if (write.kind === 'awaiting') {
+        db.players[write.id] = { ...db.players[write.id], awaiting: write.awaiting, updatedAt: Date.now() };
+        continue;
+      }
+      const rec = paymentRecord(write.input, who);
+      if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
+      const before = { id: write.id, ...db.players[write.id] };
+      db.players[write.id] = { ...db.players[write.id], ...rec.patch, updatedAt: Date.now() };
+      logs.push([before, { id: write.id, ...db.players[write.id] }]);
+    }
+    let batchId = '';
+    const uid = String(this.actor?.uid || '').trim();
+    if (batch && uid) {
+      const payload = JSON.stringify({ payments: batch.payments || [], credits: batch.credits || [] });
+      if (payload.length <= 100000) {
+        db.payBatches ||= {};
+        let at = Date.now();
+        while (db.payBatches[`${uid}_${at}`]) at += 1;
+        batchId = `${uid}_${at}`;
+        db.payBatches[batchId] = { ownerUid: uid, at, payload };
+      }
+    }
+    for (const [before, after] of logs) this._logPayment(db, before, after);
+    this._save(db);
+    return { batchId };
   }
   async listCreditHistory({ organizerUid, personKeys = [], limit = CREDIT_HISTORY_PAGE, cursor = null } = {}) {
     const uid = String(organizerUid || '').trim();
@@ -5841,6 +5937,31 @@ export class FirebaseStore {
           throw error;
         }
       });
+    } else if (typeof this.fs?.writeBatch === 'function' && typeof this.fs?.increment === 'function') {
+      // v314: el jugador (y su guardia de teléfono) y el +1 de playerCount van en el MISMO lote:
+      // si algo falla no queda el jugador sin sumar ni el contador sumado sin jugador.
+      const newId = opts.id || newPlayerDocId();
+      ref = { id: newId };
+      const { writeBatch, increment } = this.fs;
+      const playerRef = doc(this.db, 'players', newId);
+      if (guardKey && this.actor?.role === 'admin') {
+        const hit = await this._guardConflict(match.id, guardKey, newId);
+        if (hit) throw Object.assign(new Error(selfRow ? ALREADY_SIGNED_UP : phoneTakenText(hit.name, hit.addedBy)), { code: 'already-in-match' });
+      }
+      await saveStep('al guardar el jugador', `players/${newId} + matches/${match.id}`, async () => {
+        const batch = writeBatch(this.db);
+        batch.set(playerRef, player);
+        if (guardKey) batch.set(doc(this.db, GUARD_COLLECTION, phoneGuardId(match.id, guardKey)), phoneGuardDoc(newId, player, guardKey));
+        batch.update(doc(this.db, 'matches', match.id), { playerCount: increment(1), updatedAt: now });
+        try {
+          await batch.commit();
+        } catch (error) {
+          if (guardKey && permissionDenied(error)) {
+            throw (await this._explainGuardDenied(match.id, guardKey, newId, { self: selfRow, rosterId })) || error;
+          }
+          throw error;
+        }
+      });
     } else {
       // v256: cada paso deja su nombre y su documento en el error (diagnóstico para el admin).
       if (guardKey) {
@@ -6486,9 +6607,22 @@ export class FirebaseStore {
     }
     return { player: { ...player, id: playerId }, match, ...(pingFailed ? { pingFailed: true } : {}) };
   }
-  async rejectSelf(playerId) {
+  /** v314: pasa a «a confirmar» a un jugador ya agregado (titular o en espera). El pago no se toca. */
+  async markHold(playerId) {
     const player = this.state.players.find((row) => row.id === playerId);
-    if (!isPendingHold(player)) return;
+    if (!player || !canMarkHold(player)) return false;
+    await this.updatePlayer(playerId, { tentative: true, tentativeAt: Date.now() });
+    const match = this.state.matches.find((row) => row.id === player.matchId) || { id: player.matchId };
+    await this._appendLogs([partidoEntry(this._actor(), match, this.state.venues, {
+      type: 'a confirmar',
+      ...playerLogFields({ ...player, tentative: true }, this.state.players.filter((row) => row.matchId === player.matchId), this._logRoster()),
+      detail: player.waiting === true ? 'Marcado como a confirmar (en lista de espera)' : 'Marcado como a confirmar',
+    })]);
+    return true;
+  }
+  async rejectSelf(playerId, opts = {}) {
+    const player = this.state.players.find((row) => row.id === playerId);
+    if (!isHoldPending(player)) return;
     const match = this.state.matches.find((row) => row.id === player.matchId) || { id: player.matchId };
     await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
       type: 'rechazó',
@@ -6496,6 +6630,7 @@ export class FirebaseStore {
       actorName: this._actor().name,
       actorUid: this._actor().uid,
     }, { mates: this.state.players.filter((row) => row.matchId === player.matchId), roster: this._logRoster() })]);
+    if (opts?.logOnly === true) return;
     await this.deletePlayer(playerId, { skipLog: true });
   }
   async setTeams(id, teams, who) {
@@ -6804,6 +6939,81 @@ export class FirebaseStore {
     });
     return saved;
   }
+  /**
+   * v314: Guardar pago atómico. Saldos (+ creditHistory), pagos, pendientes y el recuerdo payBatches
+   * van en UN writeBatch: o se escribe todo o no se escribe nada. Los saldos se leen antes del lote
+   * (como antes, en su propia transacción) y el registro de pagos se anota después.
+   */
+  async commitPaySave({ moves = [], writes = [], batch = null, who = '' } = {}) {
+    const { doc, writeBatch, getDoc } = this.fs;
+    const groups = groupCreditMoves(moves, who);
+    const prepared = [];
+    for (const write of writes || []) {
+      if (!write?.id) continue;
+      const before = this.state.players.find((item) => item.id === write.id) || null;
+      if (write.kind === 'awaiting') {
+        prepared.push({ id: write.id, before, patch: { awaiting: write.awaiting }, log: false });
+        continue;
+      }
+      const rec = paymentRecord(write.input, who);
+      if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
+      prepared.push({ id: write.id, before, patch: rec.patch, log: true });
+    }
+    const creditWrites = [];
+    for (const group of groups) {
+      const ref = doc(this.db, 'credits', group.id);
+      const snap = await getDoc(ref);
+      const prev = snap.exists() ? Number(snap.data()?.amount) || 0 : 0;
+      const next = nextCredit(prev, group.delta);
+      if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+      creditWrites.push({ group, ref, exists: snap.exists(), amount: next.amount });
+    }
+    const lot = writeBatch(this.db);
+    const now = Date.now();
+    for (const item of creditWrites) {
+      const g = item.group;
+      if (item.amount <= 0) {
+        if (item.exists) lot.delete(item.ref);
+      } else {
+        lot.set(item.ref, { personKey: g.personKey, organizerUid: g.organizerUid, organizerName: g.organizerName, name: g.name, amount: item.amount, updatedAt: now, updatedBy: String(who || '').slice(0, 40) });
+      }
+      for (const move of g.moves) {
+        if (move?.skipHistory === true) continue;
+        const entry = creditHistoryEntry({ ...move, personKey: g.personKey, organizerUid: g.organizerUid, organizerName: g.organizerName, name: String(move.name || '').trim().slice(0, 60) }, this._actor());
+        if (entry) lot.set(doc(this.db, 'creditHistory', String(move?.historyId || '').trim().slice(0, 80) || rid()), entry);
+      }
+    }
+    for (const item of prepared) lot.update(doc(this.db, 'players', item.id), { ...item.patch, updatedAt: now });
+    let batchId = '';
+    const uid = String(this.actor?.uid || '').trim();
+    if (batch && uid) {
+      const payload = JSON.stringify({ payments: batch.payments || [], credits: batch.credits || [] });
+      if (payload.length <= 100000) {
+        let at = Date.now();
+        const idOf = (stamp) => `${uid}_${stamp}`;
+        while ((this.state.payBatches || []).some((row) => row.id === idOf(at))) at += 1;
+        batchId = idOf(at);
+        lot.set(doc(this.db, 'payBatches', batchId), { ownerUid: uid, at, payload });
+      }
+    }
+    await lot.commit();
+    if (batchId) {
+      const at = Number(batchId.slice(uid.length + 1)) || Date.now();
+      this._putPayBatches([presentPayBatch(batchId, { ownerUid: uid, at, payload: JSON.stringify({ payments: batch.payments || [], credits: batch.credits || [] }) })]);
+    }
+    for (const item of prepared) {
+      if (!item.log || !item.before) continue;
+      const after = { ...item.before, ...item.patch };
+      const lines = paymentLines(item.before, after);
+      if (!lines.length) continue;
+      const match = this.state.matches.find((m) => m.id === item.before.matchId) || null;
+      const mates = this.state.players.filter((m) => m.matchId === item.before.matchId);
+      try {
+        await this._appendLogs(lines.map((line) => pagoEntry(this._actor(), match, this.state.venues, after, mates, line, undefined, this._logRoster())));
+      } catch (error) { console.error('registro de pago', error?.code || 'sin-codigo', error); }
+    }
+    return { batchId };
+  }
   async listCreditHistory({ organizerUid, personKeys = [], limit = CREDIT_HISTORY_PAGE, cursor = null } = {}) {
     const uid = String(organizerUid || '').trim();
     const keys = [...new Set((Array.isArray(personKeys) ? personKeys : [personKeys]).map((k) => String(k || '').trim()).filter(Boolean))].slice(0, 30);
@@ -7106,6 +7316,53 @@ export class FirebaseStore {
     const nextTeams = dropPlayer(match?.teams, id);
     const localCount = this.state.players.filter((item) => item.matchId === player?.matchId).length;
     const dropLink = isShortCode(player?.shortCode);
+    // v314: la baja y el -1 de playerCount (leído del servidor, nunca bajo 0) van en una sola transacción.
+    let countedInDelete = false;
+    if (player?.matchId && typeof this.fs?.runTransaction === 'function') {
+      const matchRef = doc(this.db, 'matches', player.matchId);
+      const removeTx = async (withLink, gid) => {
+        let counted = false;
+        await this.fs.runTransaction(this.db, async (tx) => {
+          counted = false;
+          const mSnap = await tx.get(matchRef);
+          tx.delete(doc(this.db, 'players', id));
+          if (player?.confirmToken) tx.delete(doc(this.db, 'confirmations', player.confirmToken));
+          if (withLink) tx.delete(doc(this.db, 'links', player.shortCode));
+          if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
+          if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
+          if (mSnap.exists()) {
+            const prev = Number(mSnap.data()?.playerCount) || 0;
+            const patch = { playerCount: Math.max(0, prev - 1), updatedAt: Date.now() };
+            const dropped = dropPlayer(mSnap.data()?.teams, id);
+            if (dropped.changed) patch.teams = dropped.teams;
+            tx.update(matchRef, patch);
+            counted = true;
+          }
+        });
+        return counted;
+      };
+      const gid = phoneGuardId(player.matchId, guardKeyFor(player, this._rosterPhoneKey(player.rosterId)));
+      const attempt = async (withLink) => {
+        try {
+          return await removeTx(withLink, gid);
+        } catch (error) {
+          if (!gid || !permissionDenied(error)) throw error;
+          return removeTx(withLink, '');
+        }
+      };
+      try {
+        countedInDelete = (await attempt(dropLink)) === true;
+        if (dropLink) this._linksLive = true;
+      } catch (e) {
+        if (!dropLink || e?.code !== 'permission-denied') throw e;
+        this._linksLive = false;
+        countedInDelete = (await attempt(false)) === true;
+      }
+      if (player) await this._syncConfirmGroup(id, { ...player, confirmToken: '' }, match, { skipId: id });
+      if (!countedInDelete && match) await this._adjustMatchCount(match.id, -1, { dropPlayerId: id, localCount, fallbackTeams: nextTeams });
+      if (player && player.waiting !== true) await this.refreshDueAfterExit(player);
+      return;
+    }
     const commit = async (withLink) => this._deleteWithGuard(async (gid) => {
       const batch = writeBatch(this.db);
       batch.delete(doc(this.db, 'players', id));
@@ -8094,9 +8351,31 @@ export class FirebaseStore {
       }
     }
     batch.delete(doc(this.db, 'roster', dropId));
+    // v314: el -1 de playerCount de cada fila repetida que se borra va en el mismo lote de la unión.
+    // Solo si el contador guardado alcanza (si no, queda como antes y se ajusta después sin bajar de 0).
+    const countedInMerge = new Set();
+    const mergeIncrement = this.fs?.increment;
+    if (typeof mergeIncrement === 'function') {
+      const perMatch = new Map();
+      for (const { matchId } of plan.teamReplaces) perMatch.set(matchId, (perMatch.get(matchId) || 0) + 1);
+      for (const [matchId, n] of perMatch) {
+        const stored = (this.state.matches || []).find((item) => item.id === matchId);
+        const count = stored?.playerCount;
+        if (!stored || !Number.isInteger(count) || count < n) continue;
+        const patch = { playerCount: mergeIncrement(-n), updatedAt: now };
+        for (const { matchId: mid, fromPlayerId } of plan.teamReplaces) {
+          if (mid !== matchId) continue;
+          const dropped = dropPlayer(patch.teams || stored.teams, fromPlayerId);
+          if (dropped.changed) patch.teams = dropped.teams;
+        }
+        batch.update(doc(this.db, 'matches', matchId), patch);
+        countedInMerge.add(matchId);
+      }
+    }
     await batch.commit();
     this._evictCachedRosterId(dropId);
     for (const { matchId, fromPlayerId } of plan.teamReplaces) {
+      if (countedInMerge.has(matchId)) continue;
       const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
       await this._adjustMatchCount(matchId, -1, { dropPlayerId: fromPlayerId, localCount });
     }
