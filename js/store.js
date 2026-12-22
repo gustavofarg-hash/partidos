@@ -106,7 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { canMarkHold, canSelfCancel, isHoldPending, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
+import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
@@ -1025,6 +1025,20 @@ export class LocalStore {
     if (today === this._queryDay) return;
     this._queryDay = today;
     if (this.listeners.size) this._emit();
+  }
+  /** v315: corrige matches.playerCount si no coincide con los titulares reales (modo demo). */
+  async repairPlayerCount(matchId) {
+    const db = this._load();
+    const m = db.matches[matchId];
+    if (!m) return { repaired: false, count: null };
+    const players = Object.entries(db.players).map(([id, p]) => ({ ...p, id }));
+    const target = playerCountRepairTarget({ ...m, id: matchId }, players);
+    if (target == null) return { repaired: false, count: Number.isInteger(m.playerCount) ? m.playerCount : null };
+    m.playerCount = target;
+    // Sin _save(): en demo _save recalcula playerCount con otro criterio (incluye la espera).
+    localStorage.setItem(this.key, JSON.stringify(db));
+    this._emit();
+    return { repaired: true, count: target };
   }
   async ensureMatch() {}
   _load() {
@@ -7385,6 +7399,51 @@ export class FirebaseStore {
     await this._adjustMatchCount(match.id, -1, { dropPlayerId: id, localCount, fallbackTeams: nextTeams });
     if (player && player.waiting !== true) await this.refreshDueAfterExit(player);
   }
+  /**
+   * v315: corrige matches.playerCount si no coincide con los titulares reales.
+   * Cuenta en el servidor (dos consultas por matchId: viewers * y viewers propios) y escribe en una
+   * transacción que relee el partido, así no pisa un alta o baja que llegó mientras tanto.
+   */
+  async repairPlayerCount(matchId) {
+    if (!matchId || !this.fs || !this.actor?.uid) return { repaired: false, count: null };
+    const { doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, collection, query, where, runTransaction, updateDoc } = this.fs;
+    const readDoc = typeof getDocFromServer === 'function' ? getDocFromServer : getDoc;
+    const readDocs = typeof getDocsFromServer === 'function' ? getDocsFromServer : getDocs;
+    const matchRef = doc(this.db, 'matches', matchId);
+    const base = collection(this.db, 'players');
+    const uid = this.actor.uid;
+    // Primero los jugadores y después el partido: si hubo un alta o baja en el medio, el partido ya trae
+    // el playerCount nuevo y la transacción lo detecta (no se pisa con un conteo viejo).
+    const [star, mine] = await Promise.all([
+      readDocs(query(base, where('matchId', '==', matchId), where('viewers', 'array-contains', EVERYONE))),
+      readDocs(query(base, where('matchId', '==', matchId), where('viewers', 'array-contains', uid))),
+    ]);
+    const matchSnap = await readDoc(matchRef);
+    if (!matchSnap.exists()) return { repaired: false, count: null };
+    const byId = new Map();
+    for (const d of [...star.docs, ...mine.docs]) byId.set(d.id, { id: d.id, ...d.data() });
+    const players = [...byId.values()];
+    const match = { id: matchId, ...matchSnap.data() };
+    if (playerCountRepairTarget(match, players) == null) return { repaired: false, count: match.playerCount };
+    if (typeof runTransaction === 'function') {
+      let result = { repaired: false, count: null };
+      await runTransaction(this.db, async (tx) => {
+        const fresh = await tx.get(matchRef);
+        if (!fresh.exists()) return;
+        // Si playerCount cambió desde que se contaron los jugadores, hubo un alta o baja: no se pisa.
+        if (fresh.data()?.playerCount !== matchSnap.data()?.playerCount) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
+        const target = playerCountRepairTarget({ id: matchId, ...fresh.data() }, players);
+        if (target == null) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
+        tx.update(matchRef, { playerCount: target, updatedAt: Date.now() });
+        result = { repaired: true, count: target };
+      });
+      return result;
+    }
+    const target = playerCountRepairTarget(match, players);
+    await updateDoc(matchRef, { playerCount: target, updatedAt: Date.now() });
+    return { repaired: true, count: target };
+  }
+
   /** v310: actualiza playerCount (y opcionalmente teams) de forma atómica con runTransaction. */
   async _adjustMatchCount(matchId, delta, { dropPlayerId = '', localCount = 0, fallbackTeams = null } = {}) {
     if (!matchId || !this.fs) return;

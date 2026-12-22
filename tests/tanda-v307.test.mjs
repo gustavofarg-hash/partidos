@@ -84,7 +84,8 @@ test('v307 Punto 2: mensajes de WhatsApp incluyen (partido a confirmar) solo cua
 
   const promoYes = promotionMessage({ player, match: pendingMatch, venue: 'Sede Norte', confirmUrl: 'https://demo.local/c' });
   const promoNo = promotionMessage({ player, match: normalMatch, venue: 'Sede Norte', confirmUrl: 'https://demo.local/c' });
-  assert.ok(promoYes.includes('(partido a confirmar)'));
+  // v315: el aviso de subida desde la espera es corto y ya no lleva «(partido a confirmar)».
+  assert.ok(!promoYes.includes('(partido a confirmar)'));
   assert.ok(!promoNo.includes('(partido a confirmar)'));
 
   const cancelYes = cancelMessage({ player, match: pendingMatch, venue: 'Sede Norte' });
@@ -182,10 +183,10 @@ test('v307 Punto 4: layout de Crédito («Ver detalle» a la derecha del monto, 
   assert.ok(css.includes('.credit-history-amount.neg'));
 });
 
-test('v307: versión f7c-v314 en sw.js, js/app.js y páginas HTML', () => {
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v314';"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v314';"));
+test('v307: versión f7c-v315 en sw.js, js/app.js y páginas HTML', () => {
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v315';"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v315';"));
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.ok(read(page).includes('f7c-v314'), page);
+    assert.ok(read(page).includes('f7c-v315'), page);
   }
 });

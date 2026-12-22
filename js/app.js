@@ -50,7 +50,7 @@ import { compensationFingerprint, dayCompensation, reconcileTransfers, splitMode
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
 import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
-import { canConfirmSpot, canMarkHold, guestLinkSignupState, isForeignPendingSignup, isHoldPending, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
+import { canConfirmSpot, canMarkHold, occupiesSpot, guestLinkSignupState, isForeignPendingSignup, isHoldPending, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
 import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
@@ -64,7 +64,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v314';
+const APP_VERSION = 'f7c-v315';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2781,6 +2781,43 @@ function openMatchSwitch(current) {
   };
 }
 
+// v315: al abrir un partido, si matches.playerCount no coincide con los titulares reales se corrige solo,
+// para que Autoservicio vea el cupo verdadero. Una vez por desfasaje, con datos del servidor y ya cargados.
+const playerCountRepairTried = new Set();
+const playerCountRepairBusy = new Set();
+let playerCountRepairTimer = null;
+function schedulePlayerCountRepair(m) {
+  if (!m || !m.id) return;
+  if (!app.session?.user || app.guestPlayer) return;
+  if (typeof app.store?.repairPlayerCount !== 'function') return;
+  if (app.playersReady !== true || app.fromCache === true || app.pendingWrites === true) return;
+  if (app.store.mode === 'firebase' && app.store.serverOk !== true) return;
+  if (pastRosterPending(m)) return;
+  const who = actor();
+  if (!who.uid || !(isAdminUser() || canAdd(m, who.uid))) return;
+  const real = app.players.filter((p) => p.matchId === m.id && occupiesSpot(p)).length;
+  if (Number.isInteger(m.playerCount) && m.playerCount === real) return;
+  const key = `${m.id}|${Number.isInteger(m.playerCount) ? m.playerCount : 'sin'}|${real}`;
+  if (playerCountRepairTried.has(key) || playerCountRepairBusy.has(m.id)) return;
+  clearTimeout(playerCountRepairTimer);
+  playerCountRepairTimer = setTimeout(() => {
+    const current = route();
+    if (current.name !== 'match' || current.id !== m.id) return;
+    if (!app.session?.user || app.guestPlayer || app.playersReady !== true || app.fromCache === true || app.pendingWrites === true) return;
+    const fresh = matchById(m.id);
+    if (!fresh || pastRosterPending(fresh)) return;
+    const nowReal = app.players.filter((p) => p.matchId === m.id && occupiesSpot(p)).length;
+    if (Number.isInteger(fresh.playerCount) && fresh.playerCount === nowReal) return;
+    const nowKey = `${m.id}|${Number.isInteger(fresh.playerCount) ? fresh.playerCount : 'sin'}|${nowReal}`;
+    if (playerCountRepairTried.has(nowKey) || playerCountRepairBusy.has(m.id)) return;
+    playerCountRepairTried.add(nowKey);
+    playerCountRepairBusy.add(m.id);
+    Promise.resolve(app.store.repairPlayerCount(m.id))
+      .catch((e) => console.warn('playerCount', e))
+      .finally(() => playerCountRepairBusy.delete(m.id));
+  }, 800);
+}
+
 function renderMatch(id) {
   const m = matchById(id);
   if (!m) {
@@ -2809,6 +2846,7 @@ function renderMatch(id) {
     return;
   }
   const everyone = playersOf(id);
+  schedulePlayerCountRepair(m);
   const ps = everyone;
   const cap = capOf(m);
   const who = actor();
@@ -3194,7 +3232,7 @@ function rejectCreditInput(person, match) {
   return base ? { ...base, reason: 'Rechazo de a confirmar (pago a crédito)' } : null;
 }
 
-/** v314: «Marcar como a confirmar» desde el menú de tres puntitos del jugador. */
+/** v314/v315: «Marcar como a confirmar» desde el menú del jugador (botón entre «Ver perfil» y «Confirmar lugar»). */
 async function markPlayerHold(p) {
   if (!p || !canMarkHold(p) || typeof app.store?.markHold !== 'function') return;
   closeSheet();
@@ -3525,7 +3563,6 @@ function playerMoreControl(id, panel, rosterId = '', extra = []) {
   const person = rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null;
   const canReset = !!person && canResetLink(person, staffActor()) && typeof app.store?.resetPlayerLink === 'function';
   const canMerge = id === 'profile-more' && canOfferMerge(person, actor());
-  // v314: opciones propias del jugador dentro del partido (p. ej. «Marcar como a confirmar»).
   const items = [...(extra || []), ...playerMoreItems({ canCredit: canOfferCredit(staffActor()), creditAmount: panel?.shownAmount || 0, canReset, canMerge })];
   const buttons = items.map((item) => `<button type="button" class="more-item" role="menuitem" data-more="${esc(item.key)}"${item.disabled ? ' disabled' : ''}>${esc(item.label)}</button>`).join('');
   return `<div class="more-wrap"><button type="button" class="icon-btn player-more" id="${id}" aria-label="Más opciones" aria-haspopup="menu" aria-expanded="false">${ICON.more}</button><div class="more-pop" id="${id}-menu" role="menu" hidden>${buttons}</div></div>`;
@@ -3563,7 +3600,6 @@ function bindPlayerMore(id, { rosterId, phone, player = null, person = null, pan
       const target = person || (rosterId ? (app.roster || []).find((row) => row.id === rosterId) : null);
       if (target) openMergePicker(target);
     }
-    else if (kind === 'mark-hold' && player) markPlayerHold(app.players.find((item) => item.id === player.id) || player);
     else if (kind === 'credit') openCreditForm({ player, person, panel });
     else if (kind === 'refund' && Number(panel?.shownAmount) > 0) openCreditReturnForm({ player, person, panel });
   };
@@ -10569,7 +10605,7 @@ function openPlayerMenu(m, p) {
     <div class="name-share">
       <h3 class="${suspendedClass(p).trim()}">${suspendedName(p, shownName(p))}</h3>
       ${playerShareButton('pm-share')}
-      ${playerMoreControl('pm-more', panel, shareRosterId(p), canAnnotate && canMarkHold(p) && !isForeignPendingSignup(p, actor().uid) ? [{ key: 'mark-hold', label: 'Marcar como a confirmar', disabled: false }] : [])}
+      ${playerMoreControl('pm-more', panel, shareRosterId(p))}
     </div>
     <div class="player-panel" id="menu-panel">${panel.nickHtml}${panel.balance}${panel.err}${panel.notesHtml}${panel.statsButton}</div>
     <p class="hint">${fullNameBehind(p, app.roster) ? `<span id="menu-full-name" class="${suspendedClass(p).trim()}">${suspendedName(p, p.name)}</span> · ` : ''}${phoneView.phone ? esc(displayFromWa(phoneView.phone)) + ' · ' : phoneHidden(phoneView) ? esc(PRIVATE_WA_TEXT) + ' · ' : ''}Agregó: ${p.addedBy ? orgNameHtml(p.addedBy, p.addedByUid) : '?'}</p>
@@ -10579,6 +10615,7 @@ function openPlayerMenu(m, p) {
       ${canAnnotate ? `<button class="btn" id="pm-pay">${paidAlready ? 'Editar pago' : 'Cargar pago'}</button>` : ''}
       ${phoneView.phone && match ? `<a class="btn" id="pm-wa" href="${esc(waHref(phoneView.phone, waMessage(match, p)))}" target="_blank" rel="noopener"${confirmSenderAttr(p, waMessage(match, p))}>${ICON.wa}Mandar WhatsApp</a>` : phoneHidden(phoneView) ? `<button class="btn" type="button" disabled>${esc(PRIVATE_WA_TEXT)}</button>` : `<button class="btn" id="pm-phone"${own ? '' : ' disabled'}>Cargar WhatsApp</button>`}
       <button class="btn" id="pm-profile">Ver perfil</button>
+      ${canAnnotate && canMarkHold(p) && !isForeignPendingSignup(p, actor().uid) ? '<button class="btn" id="pm-mark-hold">Marcar como a confirmar</button>' : ''}
       ${p.tentative === true && canConfirmSpot(p, actor().uid) ? '<button class="btn" id="pm-confirm-spot">Confirmar lugar</button>' : ''}
       ${canAnnotate && !isWaiting(p) && !isNoPlay(p) ? `<button class="btn" id="pm-attendance">${p.confirmed === 'si' ? 'Quitar confirmación' : 'Confirmó asistencia'}</button>` : ''}
       ${p.tentative === true && p.confirmed === 'no' ? '<p class="hint">No juega · se puede liberar el lugar</p>' : ''}
@@ -10601,6 +10638,8 @@ function openPlayerMenu(m, p) {
   if (menuShare) menuShare.onclick = () => copyPlayerLink(shareRosterId(p));
   bindPlayerMore('pm-more', { rosterId: shareRosterId(p), phone: phoneView.phone || '', player: p, panel });
   $('#pm-profile').onclick = () => { closeSheet(); openPlayerProfile(p, match?.id); };
+  const markHold = $('#pm-mark-hold');
+  if (markHold) markHold.onclick = () => markPlayerHold(app.players.find((item) => item.id === p.id) || p);
   const payBtn = $('#pm-pay');
   if (payBtn) payBtn.onclick = () => openPaymentForm(match, p);
   const signupBox = $('#signed-up-with');

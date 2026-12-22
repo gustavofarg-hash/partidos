@@ -192,13 +192,13 @@ test('v313: playersSeenBy conserva la misma referencia cuando no cambia nada', (
   assert.equal(fourth[0].shortName, 'Lucas P');
 });
 
-// ---------- 4. Precarga en sw.js y versión f7c-v314 ----------
+// ---------- 4. Precarga en sw.js y versión f7c-v315 ----------
 
-test('v313: sw.js SHELL incluye los 8 módulos faltantes y js/auto-drop.js, y versión f7c-v314', () => {
+test('v313: sw.js SHELL incluye los 8 módulos faltantes y js/auto-drop.js, y versión f7c-v315', () => {
   const sw = read('sw.js');
   const app = read('js/app.js');
-  assert.match(sw, /const VERSION = 'f7c-v314';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v314';/);
+  assert.match(sw, /const VERSION = 'f7c-v315';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v315';/);
   const required = [
     'js/usage.js',
     'js/regulars.js',

@@ -1194,14 +1194,16 @@ test('aviso al subir de la espera y lugar reservado', () => {
     venue: 'Polideportivo Colegiales',
     confirmUrl: url,
   });
-  assert.equal(msg, `¡Hola Juan! Se hizo un lugar en el fútbol 7 en Polideportivo Colegiales el jueves 22/10 a las 21:00 hs. ¿Confirmás tu presencia? ¿Querés que te deje anotado? Respondé en este link: ${url}`);
+  // v315: mensaje corto (sin tipo de fútbol, cancha, «hs.» ni «¿Querés que te deje anotado?»).
+  assert.equal(msg, `¡Hola Juan! ¡Se hizo un lugar el Jueves 22/10 a las 21:00! ¿Confirmás tu presencia? Respondé en este link: ${url}`);
   const cinco = promotionMessage({
     player: { name: 'Juan Pérez' },
     match: { date: '2026-10-22', time: '21:00', perTeam: 5 },
     venue: 'Polideportivo Colegiales',
     confirmUrl: url,
   });
-  assert.match(cinco, /en el fútbol 5 en Polideportivo Colegiales/);
+  assert.doesNotMatch(cinco, /fútbol|Polideportivo| hs/);
+  assert.match(cinco, /^¡Hola Juan! ¡Se hizo un lugar (HOY|mañana \S+|el \S+ 22\/10) a las 21:00! ¿Confirmás tu presencia\? Respondé en este link: \S+$/);
   const held = confirmStatus({ tentative: true, confirmed: 'si' });
   assert.equal(held.text, 'Reservado · a confirmar');
   assert.equal(held.cls, 'reserved');
@@ -4062,7 +4064,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v314');
+  assert.equal(version, 'f7c-v315');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);

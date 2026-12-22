@@ -51,6 +51,24 @@ export function occupiesSpot(player) {
 }
 
 /**
+ * v315: titulares reales de un partido (los que ocupan lugar, igual que cuenta Autoservicio).
+ */
+export function realSpotCount(players, matchId) {
+  return (players || []).filter((p) => p && p.matchId === matchId && occupiesSpot(p)).length;
+}
+
+/**
+ * v315: valor al que hay que corregir matches.playerCount, o null si ya coincide
+ * (o si no hay con qué comparar). Un playerCount ausente o no entero se corrige.
+ */
+export function playerCountRepairTarget(match, players) {
+  if (!match || !match.id || !Array.isArray(players)) return null;
+  const real = realSpotCount(players, match.id);
+  if (Number.isInteger(match.playerCount) && match.playerCount === real) return null;
+  return Math.max(0, Math.min(500, real));
+}
+
+/**
  * El partido es de un organizador que tiene esta ficha.
  * Si no hay dueño ni lista de anotadores, se muestra igual (partido abierto viejo).
  */

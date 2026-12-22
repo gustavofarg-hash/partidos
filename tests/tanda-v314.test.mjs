@@ -39,10 +39,10 @@ function setup(ns) {
 }
 
 // ---------- Versión ----------
-test('v314: la versión es f7c-v314 en sw, páginas y app', () => {
+test('v314: la versión es f7c-v315 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v314'), f + ' dice v314');
+    assert.ok(s.includes('f7c-v315'), f + ' dice v314');
     assert.ok(!s.includes('f7c-v313'), f + ' no dice v313');
   }
 });
@@ -133,9 +133,14 @@ test('v314: si el «a confirmar» pagado no confirma, la ❌ deja lo pagado como
 
 test('v314: el menú de tres puntitos ofrece «Marcar como a confirmar» y la ❌ acredita lo pagado', () => {
   const app = read('js/app.js');
-  assert.ok(app.includes("{ key: 'mark-hold', label: 'Marcar como a confirmar'"));
+  // v315: el botón pasó al menú principal del jugador, entre «Ver perfil» y «Confirmar lugar».
+  assert.ok(!app.includes("{ key: 'mark-hold'"));
+  const profileAt = app.indexOf('<button class="btn" id="pm-profile">Ver perfil</button>');
+  const holdAt = app.indexOf('<button class="btn" id="pm-mark-hold">Marcar como a confirmar</button>');
+  const spotAt = app.indexOf('id="pm-confirm-spot">Confirmar lugar');
+  assert.ok(profileAt > 0 && holdAt > profileAt && spotAt > holdAt);
   assert.ok(app.includes('canAnnotate && canMarkHold(p) && !isForeignPendingSignup(p, actor().uid)'));
-  assert.ok(app.includes("kind === 'mark-hold'"));
+  assert.ok(app.includes("$('#pm-mark-hold')"));
   assert.match(app, /waiting rows|confirmTag\(p, \{ buttons: !readOnly \}\)/);
   const rej = app.slice(app.indexOf('async function rejectPendingSpot'), app.indexOf('function rejectCreditInput'));
   assert.ok(rej.includes('rejectSelf(player.id, { logOnly: true })'));
