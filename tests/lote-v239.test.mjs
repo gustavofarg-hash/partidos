@@ -74,7 +74,7 @@ test('#17 los mensajes al jugador usan la primera palabra del Nombre corto', () 
   assert.equal(givenName({ name: 'Luis Gómez' }, []), 'Luis');
   assert.equal(givenName({ name: 'Luis Gómez', shortName: 'Lucho' }, []), 'Lucho');
   const match = { date: '2026-10-22', time: '21:00', notes: 'Lluvia' };
-  assert.match(promotionMessage({ player: ana, match, venue: 'Colegiales', confirmUrl: 'u', roster }), /^¡Hola Ani! Se hizo un lugar/);
+  assert.match(promotionMessage({ player: ana, match, venue: 'Colegiales', confirmUrl: 'u', roster }), /^¡Hola Ani! ¡Se hizo un lugar/);
   assert.match(cancelMessage({ player: ana, match, venue: 'Colegiales', roster }), /^Hola Ani, se canceló/);
   assert.match(decodeURIComponent(cancelLinks({ match, players: [ana], venue: 'Colegiales', roster })[0].waUrl), /Hola Ani, se canceló/);
   // La página de confirmar lee el apodo del documento de confirmación.

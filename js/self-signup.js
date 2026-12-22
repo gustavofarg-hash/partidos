@@ -29,12 +29,43 @@ export function isPendingHold(player) {
   return !!player && player.tentative === true && player.waiting !== true && player.noPlay !== true;
 }
 
+/**
+ * v314: «a confirmar» también en la lista de espera (marcado después desde el menú de tres puntitos).
+ * Para titulares es lo mismo que isPendingHold.
+ */
+export function isHoldPending(player) {
+  return !!player && player.tentative === true && player.noPlay !== true;
+}
+
+/** v314: se puede pasar a «a confirmar» desde el menú si todavía no lo está y no es «No jugó pero pagó». */
+export function canMarkHold(player) {
+  return !!player && player.tentative !== true && player.noPlay !== true;
+}
+
 /** Chip de la ficha y de la lista del partido. */
 export const PENDING_HOLD_LABEL = 'A Confirmar';
 
 /** Ocupa un lugar del partido. El pendiente de confirmación también. La espera no. */
 export function occupiesSpot(player) {
   return !!player && player.waiting !== true && player.noPlay !== true;
+}
+
+/**
+ * v315: titulares reales de un partido (los que ocupan lugar, igual que cuenta Autoservicio).
+ */
+export function realSpotCount(players, matchId) {
+  return (players || []).filter((p) => p && p.matchId === matchId && occupiesSpot(p)).length;
+}
+
+/**
+ * v315: valor al que hay que corregir matches.playerCount, o null si ya coincide
+ * (o si no hay con qué comparar). Un playerCount ausente o no entero se corrige.
+ */
+export function playerCountRepairTarget(match, players) {
+  if (!match || !match.id || !Array.isArray(players)) return null;
+  const real = realSpotCount(players, match.id);
+  if (Number.isInteger(match.playerCount) && match.playerCount === real) return null;
+  return Math.max(0, Math.min(500, real));
 }
 
 /**

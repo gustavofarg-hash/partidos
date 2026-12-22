@@ -1,6 +1,6 @@
 // Recordatorios y links de confirmación. Puro: lo usan la app, la página
 // confirmar.html y las pruebas. No abre WhatsApp ni escribe en Firestore.
-import { attendanceWhen, clockTime, confirmScheduleText, confirmSlotLabel, labelDate, todayISO, toEpoch } from './dates.js';
+import { addDays, attendanceWhen, capitalize, clockTime, confirmScheduleText, confirmSlotLabel, DIAS, labelDate, todayISO, toEpoch, weekdayOf } from './dates.js';
 import { sameOrganizer } from './organizers.js';
 import { givenName, nickOf, ownRosterEntry, personKey, personKeys, sharePersonKey, rosterBase, rosterHolderIds, rosterNameFor, rowById, visibleRosterPhone } from './roster.js';
 import { playerAccess } from './access.js';
@@ -247,16 +247,30 @@ export function confirmSummary(players) {
   };
 }
 
+/**
+ * v315: cómo nombra el día el aviso de subida desde la espera, por días de calendario en Buenos Aires.
+ * Hoy: «HOY». Mañana: «mañana Miércoles». Más adelante (o antes): «el Jueves 24/12».
+ */
+export function promotionDayText(date, now = new Date()) {
+  const iso = String(date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const today = todayISO(now);
+  if (iso === today) return 'HOY';
+  const day = capitalize(DIAS[weekdayOf(iso)] || '');
+  if (iso === addDays(today, 1)) return `mañana ${day}`;
+  const [, m, d] = iso.split('-');
+  return `el ${day} ${d}/${m}`;
+}
+
 /** Aviso para quien sube de la lista de espera. No manda el mensaje: solo lo arma. */
-export function promotionMessage({ player, match, venue, confirmUrl, roster }) {
+export function promotionMessage({ player, match, confirmUrl, roster, now = new Date() }) {
   // v239: el primer término del Nombre corto, como en el recordatorio.
   const name = givenName(player, roster) || 'hola';
-  const when = labelDate(match?.date);
+  // v315: mensaje corto: sin tipo de fútbol, sin cancha, sin «hs.» y sin «¿Querés que te deje anotado?».
+  const when = promotionDayText(match?.date, now);
   const time = match?.time || '--:--';
-  const court = courtLabel(match);
-  const place = court ? `${venue} (${court})` : venue;
-  const pendingTag = match?.toConfirm === true ? ' (partido a confirmar)' : '';
-  return `¡Hola ${name}! Se hizo un lugar en el ${footballPhrase(match)} en ${place} el ${when} a las ${time} hs${pendingTag}. ¿Confirmás tu presencia? ¿Querés que te deje anotado? Respondé en este link: ${confirmUrl}`;
+  const slot = when ? `${when} a las ${time}` : `a las ${time}`;
+  return `¡Hola ${name}! ¡Se hizo un lugar ${slot}! ¿Confirmás tu presencia? Respondé en este link: ${confirmUrl}`;
 }
 
 /** El cartel aparece cuando el partido empieza en 2 horas o menos. */
