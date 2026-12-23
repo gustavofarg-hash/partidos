@@ -37,9 +37,11 @@ test('v308: + y − del nivel escriben el nuevo valor en el campo del perfil', (
 });
 
 test('v308: filtro «Jugadores con crédito» al lado de «Jugadores con deuda», solo crédito con este organizador', () => {
-  assert.ok(app.includes('id="roster-debtors" aria-pressed="' + '$' + '{debtOn ? \'true\' : \'false\'}">Jugadores con deuda</button><button type="button" class="btn chip'));
-  assert.ok(app.includes('>Jugadores con crédito</button>'));
-  assert.ok(app.includes("if (creditOn) people = people.filter((person) => rosterPersonCredit(person) > 0);"));
+  // v316: los chips pasaron a la barra deslizable («Con deuda», «Con crédito»); el filtro vive en roster-filters.js.
+  assert.ok(app.includes("chip('roster-debtors', 'Con deuda', debtOn)"));
+  assert.ok(app.includes("chip('roster-creditors', 'Con crédito', creditOn)"));
+  assert.ok(app.includes('credit: (person) => rosterPersonCredit(person),'));
+  assert.ok(read('js/roster-filters.js').includes('if (credit) list = list.filter((person) => Number(ctx.credit?.(person)) > 0);'));
   assert.ok(app.includes('item.organizerUid === me.uid'));
   // Mismo jugador: crédito con otro organizador no cuenta para el logueado.
   const credits = [
@@ -51,8 +53,8 @@ test('v308: filtro «Jugadores con crédito» al lado de «Jugadores con deuda»
   assert.equal(mine('r:jugDemo2'), 0);
 });
 
-test('v308: versión f7c-v315', () => {
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v315';"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v315';"));
-  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(page).includes('f7c-v315'), page);
+test('v308: versión f7c-v316', () => {
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v316';"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v316';"));
+  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(page).includes('f7c-v316'), page);
 });

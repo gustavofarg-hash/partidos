@@ -588,6 +588,29 @@ export function playerVisibleBackfill(match, { uid, today, name, shareToken } = 
   return { id, patch };
 }
 
+/**
+ * v316: jugadores ya anotados que todavía no llevan el token del enlace del partido.
+ * Un partido oculto guarda a sus anotados sin shareToken; cuando pasa a visible hay que
+ * sellárselo, o el Autoservicio (que lista por shareToken + rosterId) no los ve y muestra «Anotarme».
+ * Devuelve [[playerId, { shareToken }]]. Solo filas de ese partido con rosterId y otro token
+ * (sin tocar el token de una anotación de Autoservicio que ya trae el del enlace de su organizador).
+ */
+export function shareTokenStamps(match, players) {
+  const id = String(match?.id || '').trim();
+  const key = playerLinkKey(match, match?.playerKey);
+  if (!id || !key) return [];
+  const out = [];
+  for (const player of players || []) {
+    if (!player?.id || player.matchId !== id) continue;
+    if (!String(player.rosterId || '').trim()) continue;
+    if (player.shareToken === key) continue;
+    // La anotación del Autoservicio con el enlace de otro organizador conserva el token de ese enlace.
+    if (player.selfSignup === true && String(player.shareToken || '').trim()) continue;
+    out.push([player.id, { shareToken: key }]);
+  }
+  return out;
+}
+
 /** Token del enlace que habilita la ficha. Vacío si el partido no es para jugadores. */
 export function playerLinkKey(match, token) {
   const key = String(token || '').trim();
