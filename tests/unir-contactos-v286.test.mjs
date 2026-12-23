@@ -303,7 +303,7 @@ test('el menú de 3 puntitos de la ficha trae Unir; no hay botón en la ficha', 
   assert.match(app, /canMerge = id === 'profile-more'/);
   assert.match(app, /kind === 'merge'/);
   assert.match(app, /function openMergePayments/);
-  assert.match(app, /Buscar jugadores duplicados/);
+  assert.match(app, /id="roster-dups">Duplicados<\/button>/); // v316: el botón pasó a la barra de filtros
   assert.match(app, /#\/jugadores\/duplicados/);
   assert.match(app, /askConfirm\(overlapAsk\(overlaps\), \{ okText: 'Unir igual' \}\)/);
   assert.match(app, /store\.mergeRoster/);
@@ -312,8 +312,8 @@ test('el menú de 3 puntitos de la ficha trae Unir; no hay botón en la ficha', 
   const v286 = css.indexOf('/* v286:');
   assert.ok(v286 >= 0);
   assert.doesNotMatch(css.slice(v286), /prefers-color-scheme/);
-  assert.match(sw, /const VERSION = 'f7c-v315'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v315'/);
+  assert.match(sw, /const VERSION = 'f7c-v316'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v316'/);
   assert.deepEqual(
     playerMoreItems({ canReset: true, canCredit: true, creditAmount: 10, canMerge: true }).map((i) => i.label),
     ['🔃 Resetear link', 'Compartir link', 'Unir con otro contacto', 'Cargar Crédito', 'Devolver Crédito'],
