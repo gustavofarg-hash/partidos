@@ -55,6 +55,7 @@ import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './c
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
+import { LEVEL_OPS, LEVEL_SCORES, PERIODS, SORTS, activeFilterCount, applyRosterFilters, cleanRosterFilters, defaultRosterFilters, periodLabel, periodRange, playedCountsByRoster, playedLoadRange, sortsByLevel, sortsByPlayed } from './roster-filters.js';
 import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, monthRange, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
 import { DB_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
 import { saveStep, saveStepText, withSaveStep } from './save-step.js';
@@ -64,7 +65,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v315';
+const APP_VERSION = 'f7c-v316';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -218,6 +219,7 @@ const CODE_KEY = 'f7c-code';
 const ICON = {
   wa: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.4.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2l-.4-.2z"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  sliders: '<svg class="icon-sliders" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h9M18 6h3M3 12h3M12 12h9M3 18h11M20 18h1"/><circle cx="15" cy="6" r="2.4"/><circle cx="9" cy="12" r="2.4"/><circle cx="17" cy="18" r="2.4"/></svg>',
   paste: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v14"/></svg>',
   shareNodes: '<svg class="share-nodes" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.1 11.1 15.1 7.2M8.1 12.9 15.1 16.8"/><circle cx="5.6" cy="12" r="2.5"/><circle cx="18.2" cy="5.8" r="2.5"/><circle cx="18.2" cy="18.2" r="2.5"/></svg>',
@@ -264,6 +266,7 @@ const app = {
   historyError: '',
   historyDebtors: false,
   rosterDebtors: false,
+  rosterFilters: defaultRosterFilters(),
   rosterQueryPinned: false,
   rosterPending: null,
   rosterDebtOpen: new Set(),
@@ -1713,7 +1716,7 @@ function render() {
   // v304: datos que no se ven en Próximos: se piden al entrar a su pantalla (si ya llegaron, no cambia nada).
   if (typeof app.store?.ensureData === 'function' && !app.guestPlayer) {
     // v313: Historial (y la ventana de 120 días) se cargan bajo demanda, no al abrir Próximos.
-    if (r.name === 'history' || r.name === 'stats' || r.name === 'profile' || (r.name === 'roster' && app.rosterDebtors === true)) app.store.ensureData('history');
+    if (r.name === 'history' || r.name === 'stats' || r.name === 'profile' || (r.name === 'roster' && (app.rosterDebtors === true || sortsByPlayed(app.rosterFilters)))) app.store.ensureData('history');
     if (r.name === 'history' || r.name === 'stats' || r.name === 'match') app.store.ensureData('compensations');
     if (r.name === 'registro') app.store.ensureData('log');
     if (r.name === 'stats') app.store.ensureData('expenses');
@@ -4813,7 +4816,20 @@ function releasePinnedRosterQuery(input) {
   app.rosterQuery = '';
 }
 
-function rosterRowsHtml(people) {
+/** v316: dato extra en el renglón según el orden o el filtro (partidos jugados o nivel). */
+function rosterExtraHtml(person, { filters, counts } = {}) {
+  if (counts && sortsByPlayed(filters)) {
+    const n = counts.get(person.id) || 0;
+    return `<span class="roster-extra" data-roster-played="${n}">${n} ${n === 1 ? 'partido' : 'partidos'}</span>`;
+  }
+  if (filters && (sortsByLevel(filters) || filters.levelOp)) {
+    const level = storedLevel(person.level);
+    return `<span class="roster-extra" data-roster-level="${level == null ? '' : level}">${level == null ? 'Sin nivel' : `Nivel ${esc(formatLevel(level))}`}</span>`;
+  }
+  return '';
+}
+
+function rosterRowsHtml(people, extra = {}) {
   return people.map((person) => {
     const locked = !canEditRoster(person, actor());
     const fresh = app.rosterRevealId === person.id && Date.now() < (app.rosterRevealUntil || 0) ? ' just-added' : '';
@@ -4821,7 +4837,7 @@ function rosterRowsHtml(people) {
     <li class="slot${fresh}" data-roster="${esc(person.id)}">
       <button type="button" class="who" data-roster-open="${esc(person.id)}">
         <div class="name${fichaSuspended(person)}">${fichaName(person, person.name)}</div>
-        <div class="sub">${cleanShortName(person.shortName) ? `<span class="nick">“${esc(cleanShortName(person.shortName))}”</span>` : ''}${person.phone ? esc(displayFromWa(person.phone)) : phoneHidden(person) ? `<span class="private-wa">${esc(PRIVATE_WA_TEXT)}</span>` : 'Sin número'}${locked ? `<span class="edit-lock">${esc(EDIT_LOCK_TEXT)}</span>` : ''}</div>
+        <div class="sub">${rosterExtraHtml(person, extra)}${cleanShortName(person.shortName) ? `<span class="nick">“${esc(cleanShortName(person.shortName))}”</span>` : ''}${person.phone ? esc(displayFromWa(person.phone)) : phoneHidden(person) ? `<span class="private-wa">${esc(PRIVATE_WA_TEXT)}</span>` : 'Sin número'}${locked ? `<span class="edit-lock">${esc(EDIT_LOCK_TEXT)}</span>` : ''}</div>
       </button>
       ${waButton(person)}
       <button type="button" class="more-btn" data-roster-edit="${esc(person.id)}" aria-label="Editar ${esc(person.name)}"${locked && !canEditRosterNick(person, actorWithRole()) ? ' disabled' : ''}>${ICON.edit}</button>
@@ -4835,10 +4851,68 @@ function rosterMatches() {
   const q = rosterQuery();
   const debtOn = app.rosterDebtors === true;
   const creditOn = app.rosterCreditors === true;
+  const filters = cleanRosterFilters(app.rosterFilters);
   const base = searchRoster(rosterForOrganizer(app.roster, actor()), q);
-  let people = debtOn ? base.filter((person) => rosterPersonDebt(person).total > 0) : base;
-  if (creditOn) people = people.filter((person) => rosterPersonCredit(person) > 0);
-  return { q, debtOn, creditOn, base, people };
+  const counts = sortsByPlayed(filters) ? rosterPlayedCounts(filters) : null;
+  // v316: Con deuda, Con crédito, Suspendidos, Nivel y la búsqueda se combinan; el orden va al final.
+  const people = applyRosterFilters(base, {
+    debt: debtOn,
+    credit: creditOn,
+    filters,
+    ctx: {
+      debt: (person) => rosterPersonDebt(person).total,
+      credit: (person) => rosterPersonCredit(person),
+      suspended: (person) => fichaSuspended(person) !== '',
+      played: (person) => counts?.get(person.id) || 0,
+    },
+  });
+  return { q, debtOn, creditOn, filters, counts, base, people };
+}
+
+/** v316: partidos jugados por ficha en el período elegido. Se recalcula solo si cambian los datos o el período. */
+let rosterPlayedMemo = null;
+function rosterPlayedCounts(filters) {
+  const today = todayISO();
+  const range = periodRange(filters, today);
+  const key = `${filters.period}|${range?.from || ''}|${range?.to || ''}|${today}`;
+  const refs = [app.players, app.statsPlayers, app.matches, app.history, app.statsMatches, app.roster];
+  if (rosterPlayedMemo && rosterPlayedMemo.key === key && refs.every((item, i) => rosterPlayedMemo.refs[i] === item)) return rosterPlayedMemo.counts;
+  const counts = playedCountsByRoster({ roster: app.roster, players: statsPlayerList(), matches: statsMatchList(), range });
+  rosterPlayedMemo = { key, refs, counts };
+  return counts;
+}
+
+/** v316: ¿falta cargar partidos para contar el período elegido? (en demo todo está en memoria) */
+function rosterPlayedPending(filters) {
+  if (!sortsByPlayed(filters)) return false;
+  const range = playedLoadRange(filters, todayISO());
+  if (!range || typeof app.store?.loadStatsRange !== 'function') return false;
+  return !statsRangeReady(range.from, range.to);
+}
+
+/**
+ * v316: «Más/Menos partidos jugados» pide el historial y el rango del período (Estadísticas usa lo mismo).
+ * Si no alcanza a cargar, reintenta unos segundos; al terminar repinta la lista.
+ */
+let rosterPlayedPump = null;
+function ensureRosterPlayedData() {
+  const filters = cleanRosterFilters(app.rosterFilters);
+  if (!sortsByPlayed(filters) || app.guestPlayer) return;
+  app.store?.ensureData?.('history');
+  const load = app.store?.loadStatsRange;
+  const range = playedLoadRange(filters, todayISO());
+  if (typeof load !== 'function' || !range || rosterPlayedPump) return;
+  rosterPlayedPump = (async () => {
+    for (let guard = 0; guard < 8; guard += 1) {
+      if (statsRangeReady(range.from, range.to)) break;
+      const ok = await Promise.resolve(load.call(app.store, range.from, range.to)).catch(() => false);
+      if (ok || statsRangeReady(range.from, range.to)) continue;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  })().finally(() => {
+    rosterPlayedPump = null;
+    if (route().name === 'roster') paintRosterBody();
+  });
 }
 
 /**
@@ -4859,8 +4933,9 @@ function rosterPersonCredit(person) {
   }
 }
 
-function rosterShownCount(people, q, debtOn, creditOn = false) {
-  const key = `${String(q || '').trim()}|${debtOn ? 1 : 0}|${creditOn ? 1 : 0}`;
+function rosterShownCount(people, q, debtOn, creditOn = false, filters = null) {
+  const f = cleanRosterFilters(filters);
+  const key = `${String(q || '').trim()}|${debtOn ? 1 : 0}|${creditOn ? 1 : 0}|${f.suspended ? 1 : 0}|${f.levelOp}${f.levelScore}|${f.sort}|${f.period}${f.from}${f.to}`;
   if (app.rosterShownKey !== key) {
     app.rosterShownKey = key;
     app.rosterShown = ROSTER_PAGE;
@@ -4875,17 +4950,22 @@ function rosterShownCount(people, q, debtOn, creditOn = false) {
 }
 
 function rosterBodyHtml() {
-  const { q, debtOn, creditOn, people } = rosterMatches();
+  const { q, debtOn, creditOn, filters, counts, people } = rosterMatches();
+  const extraOn = filters.suspended || !!filters.levelOp;
   const empty = q
     ? 'Nadie coincide con esa búsqueda.'
-    : (debtOn && creditOn ? 'Ningún jugador tiene deuda y crédito con vos a la vez.'
+    : (extraOn ? 'Nadie coincide con esos filtros.' : debtOn && creditOn ? 'Ningún jugador tiene deuda y crédito con vos a la vez.'
       : creditOn ? 'Ningún jugador tiene crédito con vos.'
         : (debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.'));
   if (!people.length && app.rosterReady === false) return `<div class="loading" id="roster-list">Cargando…</div>`;
   if (!people.length) return `<p class="empty-wait" id="roster-list">${esc(empty)}</p>`;
-  const count = rosterShownCount(people, q, debtOn, creditOn);
+  const count = rosterShownCount(people, q, debtOn, creditOn, filters);
   const more = people.length > count ? '<button type="button" class="btn block" id="roster-more">Cargar más</button>' : '';
-  return `<ul class="slots" id="roster-list">${rosterRowsHtml(people.slice(0, count))}</ul>${more}`;
+  const loading = rosterPlayedPending(filters);
+  const note = sortsByPlayed(filters)
+    ? `<p class="hint roster-played-note" id="roster-played-note">${loading ? 'Cargando partidos jugados… el orden puede cambiar.' : `Partidos jugados ${esc(periodLabel(filters))}.`}</p>`
+    : '';
+  return `${note}<ul class="slots" id="roster-list">${rosterRowsHtml(people.slice(0, count), { filters, counts })}</ul>${more}`;
 }
 
 function showMoreRoster() {
@@ -4942,6 +5022,9 @@ function stageNewRoster(id, fields) {
   app.rosterQuery = '';
   app.rosterQueryPinned = true;
   app.rosterDebtors = false;
+  app.rosterCreditors = false;
+  // v316: el alta nueva tiene que verse: se sueltan Suspendidos y Nivel (el orden se queda).
+  app.rosterFilters = { ...cleanRosterFilters(app.rosterFilters), suspended: false, levelOp: '' };
   app.rosterRevealId = id;
   app.rosterRevealUntil = until;
   app.rosterRevealScrolled = false;
@@ -5020,29 +5103,21 @@ function paintRosterBody() {
 
 function renderRoster() {
   releasePinnedRosterQuery($('#roster-q'));
-  const { q, debtOn, creditOn, base } = rosterMatches();
+  const { q, debtOn, creditOn, filters, base } = rosterMatches();
   app.rosterQuery = q;
+  ensureRosterPlayedData();
   const showAdd = !!q.trim() && base.length === 0;
   const html = `
     <h2 class="section">Jugadores</h2>
     ${app.rosterError ? `<div class="banner error roster-error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
     <label class="field roster-search"><span>Buscar</span><div class="find-row"><input id="roster-q" autocomplete="off" placeholder="Nombre o teléfono" value="${esc(q)}"><button type="button" class="btn find-add" id="roster-add-new"${showAdd ? '' : ' hidden'} aria-label="Agregar jugador">+</button></div></label>
-    <div class="chips" id="roster-filters"><button type="button" class="btn chip${debtOn ? ' on' : ''}" id="roster-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Jugadores con deuda</button><button type="button" class="btn chip${creditOn ? ' on' : ''}" id="roster-creditors" aria-pressed="${creditOn ? 'true' : 'false'}">Jugadores con crédito</button><button type="button" class="btn chip" id="roster-dups">Buscar jugadores duplicados</button></div>
+    ${rosterFilterBarHtml({ debtOn, creditOn, filters })}
     <div id="roster-body">${rosterBodyHtml()}</div>
     <div class="actionbar"><div class="actionbar-inner">
       <button class="btn primary" id="btn-add-roster">${ICON.plus}Agregar jugador</button>
     </div></div>`;
   if (!replaceView(html)) {
-    const debt = $('#roster-debtors');
-    if (debt) {
-      debt.classList.toggle('on', debtOn);
-      debt.setAttribute('aria-pressed', debtOn ? 'true' : 'false');
-    }
-    const creditChip = $('#roster-creditors');
-    if (creditChip) {
-      creditChip.classList.toggle('on', creditOn);
-      creditChip.setAttribute('aria-pressed', creditOn ? 'true' : 'false');
-    }
+    paintRosterFilterBar();
     paintRosterBody();
     revealRosterPlayer();
     return;
@@ -5056,25 +5131,131 @@ function renderRoster() {
     if (!text) return;
     openRosterForm(null, { name: text });
   };
-  const debtFilter = $('#roster-debtors');
-  if (debtFilter) debtFilter.onclick = () => {
-    app.rosterDebtors = !app.rosterDebtors;
-    if (app.rosterDebtors) app.store?.ensureData?.('history');
-    debtFilter.classList.toggle('on', app.rosterDebtors);
-    debtFilter.setAttribute('aria-pressed', app.rosterDebtors ? 'true' : 'false');
+  const filterBar = $('#roster-filters');
+  if (filterBar) filterBar.onclick = (e) => {
+    const chip = e.target.closest('button');
+    if (!chip) return;
+    if (chip.id === 'roster-filters-open') { openRosterFiltersSheet(); return; }
+    if (chip.id === 'roster-dups') { location.hash = '#/jugadores/duplicados'; return; }
+    if (chip.id === 'roster-debtors') {
+      app.rosterDebtors = !app.rosterDebtors;
+      if (app.rosterDebtors) app.store?.ensureData?.('history');
+    } else if (chip.id === 'roster-creditors') {
+      app.rosterCreditors = !app.rosterCreditors;
+    } else if (chip.id === 'roster-suspended') {
+      app.rosterFilters = { ...cleanRosterFilters(app.rosterFilters), suspended: !cleanRosterFilters(app.rosterFilters).suspended };
+    } else return;
+    paintRosterFilterBar();
     paintRosterBody();
   };
-  const creditFilter = $('#roster-creditors');
-  if (creditFilter) creditFilter.onclick = () => {
-    app.rosterCreditors = !app.rosterCreditors;
-    creditFilter.classList.toggle('on', app.rosterCreditors);
-    creditFilter.setAttribute('aria-pressed', app.rosterCreditors ? 'true' : 'false');
-    paintRosterBody();
-  };
-  const dupsBtn = $('#roster-dups');
-  if (dupsBtn) dupsBtn.onclick = () => { location.hash = '#/jugadores/duplicados'; };
   bindRosterList();
   revealRosterPlayer();
+}
+
+/* ───────── v316: barra de filtros y ventana «Filtros» de Jugadores ───────── */
+function rosterFilterBarHtml({ debtOn, creditOn, filters }) {
+  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters });
+  const chip = (id, label, on) => `<button type="button" class="btn chip${on ? ' on' : ''}" id="${id}" aria-pressed="${on ? 'true' : 'false'}">${label}</button>`;
+  return `<div class="roster-filterbar" id="roster-filters" role="toolbar" aria-label="Filtros de Jugadores">
+      <button type="button" class="btn chip filters-btn${n ? ' on' : ''}" id="roster-filters-open" aria-haspopup="dialog">${ICON.sliders}<span id="roster-filters-label">Filtros${n ? ` (${n})` : ''}</span></button>
+      ${chip('roster-debtors', 'Con deuda', debtOn)}${chip('roster-creditors', 'Con crédito', creditOn)}${chip('roster-suspended', 'Suspendidos', filters.suspended)}
+      <button type="button" class="btn chip" id="roster-dups">Duplicados</button>
+    </div>`;
+}
+
+/** Actualiza la barra sin volver a dibujarla (así no pierde el desplazamiento). */
+function paintRosterFilterBar() {
+  const filters = cleanRosterFilters(app.rosterFilters);
+  const debtOn = app.rosterDebtors === true;
+  const creditOn = app.rosterCreditors === true;
+  const mark = (id, on) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  };
+  mark('#roster-debtors', debtOn);
+  mark('#roster-creditors', creditOn);
+  mark('#roster-suspended', filters.suspended);
+  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters });
+  const label = $('#roster-filters-label');
+  if (label) label.textContent = `Filtros${n ? ` (${n})` : ''}`;
+  const open = $('#roster-filters-open');
+  if (open) open.classList.toggle('on', n > 0);
+}
+
+function rosterFiltersSheetHtml() {
+  const f = cleanRosterFilters(app.rosterFilters);
+  const opt = (list, current) => list.map((item) => `<option value="${esc(item.value)}"${item.value === current ? ' selected' : ''}>${esc(item.label)}</option>`).join('');
+  const scores = LEVEL_SCORES.map((n) => `<option value="${n}"${n === f.levelScore ? ' selected' : ''}>${n}</option>`).join('');
+  const check = (name, label, on) => `<label class="checkline"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${label}</span></label>`;
+  return `<form id="roster-filters-form" novalidate>
+      <h3>Filtros</h3>
+      <div class="rf-checks">${check('debt', 'Con deuda', app.rosterDebtors === true)}${check('credit', 'Con crédito', app.rosterCreditors === true)}${check('suspended', 'Suspendidos', f.suspended)}</div>
+      <div class="field"><span>Nivel de juego</span>
+        <div class="row rf-level">
+          <select name="levelOp" id="rf-level-op" aria-label="Condición del nivel">${opt(LEVEL_OPS, f.levelOp)}</select>
+          <select name="levelScore" id="rf-level-score" aria-label="Puntaje del nivel"${f.levelOp ? '' : ' hidden'}>${scores}</select>
+        </div>
+      </div>
+      <label class="field"><span>Ordenar por</span><select name="sort" id="rf-sort">${opt(SORTS, f.sort)}</select></label>
+      <div class="field" id="rf-period-box"${sortsByPlayed(f) ? '' : ' hidden'}>
+        <span>Partidos jugados</span>
+        <select name="period" id="rf-period" aria-label="Período">${opt(PERIODS, f.period)}</select>
+        <div class="row" id="rf-range"${f.period === 'range' ? '' : ' hidden'}>
+          <label class="field"><span>Desde</span><input type="date" name="from" id="rf-from" value="${esc(f.from)}"></label>
+          <label class="field"><span>Hasta</span><input type="date" name="to" id="rf-to" value="${esc(f.to)}"></label>
+        </div>
+      </div>
+      <div class="field"><div class="err" id="rf-filters-err"></div></div>
+      <div class="sheet-actions"><button type="button" class="btn" id="rf-clear">Limpiar filtros</button><button class="btn primary" type="submit" id="rf-apply">Aplicar</button></div>
+    </form>`;
+}
+
+function openRosterFiltersSheet() {
+  openSheet(rosterFiltersSheetHtml());
+  const form = $('#roster-filters-form');
+  if (!form) return;
+  const sync = () => {
+    $('#rf-level-score').hidden = !form.levelOp.value;
+    $('#rf-period-box').hidden = !(form.sort.value === 'most' || form.sort.value === 'least');
+    $('#rf-range').hidden = form.period.value !== 'range';
+  };
+  form.levelOp.onchange = sync;
+  form.sort.onchange = sync;
+  form.period.onchange = sync;
+  $('#rf-clear').onclick = () => {
+    app.rosterDebtors = false;
+    app.rosterCreditors = false;
+    app.rosterFilters = defaultRosterFilters();
+    closeSheet();
+    paintRosterFilterBar();
+    paintRosterBody();
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const next = cleanRosterFilters({
+      suspended: form.suspended.checked,
+      levelOp: form.levelOp.value,
+      levelScore: form.levelScore.value,
+      sort: form.sort.value,
+      period: form.period.value,
+      from: form.from.value,
+      to: form.to.value,
+    });
+    if (sortsByPlayed(next) && next.period === 'range' && !next.from && !next.to) {
+      $('#rf-filters-err').textContent = 'Poné al menos una fecha (Desde o Hasta).';
+      return;
+    }
+    app.rosterDebtors = form.debt.checked;
+    app.rosterCreditors = form.credit.checked;
+    app.rosterFilters = next;
+    if (app.rosterDebtors) app.store?.ensureData?.('history');
+    closeSheet();
+    ensureRosterPlayedData();
+    paintRosterFilterBar();
+    paintRosterBody();
+  };
 }
 
 function rosterFormError(error, formId) {

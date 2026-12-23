@@ -100,7 +100,7 @@ import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIn
 
 // v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
 const PLAYER_CONTACT_CHUNK = 30;
-import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
+import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, shareTokenStamps, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
 import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidAmountToCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
@@ -5737,8 +5737,19 @@ export class FirebaseStore {
       for (const [playerId, playerPatch] of playerPatches) playersBatch.update(doc(this.db, 'players', playerId), playerPatch);
       await playersBatch.commit();
     }
+    // v316: un partido que pasa a visible les sella el token del enlace a los jugadores que ya estaban anotados
+    // (se anotaron con el partido oculto y quedaron sin shareToken: el Autoservicio no los veía).
+    const stamps = next.playerVisible !== false ? shareTokenStamps(next, this.state.players) : [];
+    if (stamps.length) {
+      try {
+        const stampBatch = writeBatch(this.db);
+        for (const [playerId, stamp] of stamps) stampBatch.update(doc(this.db, 'players', playerId), stamp);
+        await stampBatch.commit();
+      } catch (e) { console.error(e?.code || 'sin-codigo', e); }
+    }
+    const tokenOf = new Map(stamps);
     for (const player of this.state.players.filter((p) => p.matchId === id && p.confirmToken)) {
-      await this._writeConfirmation(player.confirmToken, player.id, { ...player, ...copied }, next);
+      await this._writeConfirmation(player.confirmToken, player.id, { ...player, ...copied, ...(tokenOf.get(player.id) || {}) }, next);
     }
     if (access && this._contactsLive) {
       const { doc: docRef, updateDoc } = this.fs;
