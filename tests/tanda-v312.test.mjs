@@ -248,15 +248,15 @@ test('v312: resyncRosterCache funciona con _rosterStarted en false y en true', a
   s._stop();
 });
 
-test('v312: app.js pide Jugadores al toque en toda pantalla salvo Próximos y «a confirmar»; versión f7c-v316', () => {
+test('v312: app.js pide Jugadores al toque en toda pantalla salvo Próximos y «a confirmar»; versión f7c-v317', () => {
   const app = read('js/app.js');
   const store = read('js/store.js');
   assert.ok(app.includes("if (r.name !== 'home' && r.name !== 'pending') app.store.ensureData('roster');"));
   assert.ok(!/void this\._listenRoster\(\);\n    watch\('roster-redirects'/.test(store), '_listen ya no llama _listenRoster directo');
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v316';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v316';/);
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v317';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v317';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v316/, page);
+    assert.match(read(page), /f7c-v317/, page);
     assert.ok(!read(page).includes('f7c-v311'), page);
   }
 });

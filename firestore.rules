@@ -2002,6 +2002,37 @@ service cloud.firestore {
       allow delete: if isAdmin() || resource.data.createdByUid == request.auth.uid;
     }
 
+    // v317: aviso al titular de una ficha cuando otro organizador baja a su jugador
+    // en un caso sancionable. Lo crea quien baja (staff activo) para un titular de la ficha;
+    // solo el titular destinatario (o el admin) lo lee y lo borra al aplicarlo o descartarlo.
+    function sanctionPingOk(d) {
+      return d.keys().hasOnly(['targetUid', 'rosterId', 'playerId', 'playerName', 'matchId', 'matchLabel', 'byUid', 'byName', 'reason', 'points', 'suggestSuspend', 'createdAt'])
+          && d.targetUid is string && d.targetUid.size() > 0 && d.targetUid.size() <= 128
+          && d.rosterId is string && d.rosterId.size() > 0 && d.rosterId.size() <= 200
+          && d.playerId is string && d.playerId.size() > 0 && d.playerId.size() <= 200
+          && d.playerName is string && d.playerName.size() > 0 && d.playerName.size() <= 80
+          && d.matchId is string && d.matchId.size() <= 80
+          && d.matchLabel is string && d.matchLabel.size() <= 80
+          && d.byUid is string && d.byUid == request.auth.uid && d.byUid.size() <= 128
+          && d.byName is string && d.byName.size() > 0 && d.byName.size() <= 40
+          && d.reason is string && d.reason.size() > 0 && d.reason.size() <= 200
+          && d.points is number && d.points >= -10 && d.points <= 0
+          && d.suggestSuspend is bool
+          && d.createdAt is int && d.createdAt > 0;
+    }
+    match /sanctionPings/{pingId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isActiveStaff() && resource.data.targetUid == request.auth.uid;
+      allow create: if isActiveStaff() && sanctionPingOk(request.resource.data)
+          && pingId == request.resource.data.rosterId + '_' + request.resource.data.playerId + '_' + request.resource.data.targetUid
+          && request.resource.data.targetUid != request.auth.uid
+          && exists(rosterPath(request.resource.data.rosterId))
+          && rosterHolders(request.resource.data.rosterId).hasAny([request.resource.data.targetUid])
+          && !rosterHolders(request.resource.data.rosterId).hasAny([request.auth.uid]);
+      allow update: if false;
+      allow delete: if isActiveStaff() && resource.data.targetUid == request.auth.uid;
+    }
+
     match /rosterRedirects/{fromId} {
       allow read, write: if isAdmin();
       allow get, list: if isActiveStaff();
