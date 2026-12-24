@@ -1142,6 +1142,8 @@ export class LocalStore {
     const suspensionHistory = Object.entries(db.suspensionHistory || {}).map(([id, row]) => ({ id, ...row }));
     const payBatches = Object.entries(db.payBatches || {}).map(([id, row]) => presentPayBatch(id, row));
     const behavior = Object.entries(db.behavior || {}).map(([id, row]) => ({ id, rosterId: row.rosterId, ...row }));
+    // v317: avisos de sanción para este organizador (titular de la ficha).
+    const sanctionPings = Object.entries(db.sanctionPings || {}).map(([id, row]) => ({ ...row, id })).filter((row) => !!uid && row.targetUid === uid);
     const organizers = Object.entries(db.organizers).map(([id, o]) => ({ id, ...o }));
     const venues = Object.entries(db.venues || {}).map(([id, venue]) => ({ id, ...venue }));
     const prices = db.settings?.prices || null;
@@ -1158,7 +1160,7 @@ export class LocalStore {
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
-      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
+      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, sanctionPings, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
       credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
       rosterLocks: db.rosterLocks || {},
@@ -2629,6 +2631,30 @@ export class LocalStore {
     this._pushLogs(db, [behaviorLog(this._actor(), this._logRoster(db).find((row) => row.id === id) || { id, name: cur.name || '' }, { ...entry, matchLabel: input?.matchLabel })]);
     this._save(db);
     return docId;
+  }
+
+  // ── v317 (demo): avisos de sanción al titular de la ficha ──
+  async addSanctionPings(list) {
+    const db = this._load();
+    db.sanctionPings ||= {};
+    const uid = this.actor?.uid || '';
+    for (const item of list || []) {
+      const id = String(item?.id || '');
+      const data = item?.data;
+      if (!id || !data || data.byUid !== uid) continue;
+      db.sanctionPings[id] = { ...data };
+    }
+    this._save(db);
+  }
+  async deleteSanctionPing(id) {
+    const db = this._load();
+    const row = db.sanctionPings?.[id];
+    if (!row) return;
+    if (this.actor?.role !== 'admin' && row.targetUid !== (this.actor?.uid || '')) {
+      throw Object.assign(new Error('No podés cerrar este aviso.'), { code: 'permission-denied' });
+    }
+    delete db.sanctionPings[id];
+    this._save(db);
   }
   async deleteBehavior(docId) {
     const db = this._load();
@@ -4962,6 +4988,7 @@ export class FirebaseStore {
     }
     this._listenDated('players', 'matchDate');
     this._listenDated('confirmations', 'date');
+    this._listenSanctionPings();
     const deferListen = () => {
       if (this._lazyWanted.has('history')) this._listenHistory();
       // v304: Registro y compensaciones se escuchan al entrar a su pantalla (ensureData) o poco después del arranque.
@@ -8166,6 +8193,36 @@ export class FirebaseStore {
     await setDoc(doc(this.db, 'behavior', docId), entry);
     await this._appendLogs([behaviorLog(this._actor(), cur, { ...entry, matchLabel: input?.matchLabel })]);
     return docId;
+  }
+
+  // ── v317: avisos de sanción al titular de la ficha ──
+  _listenSanctionPings() {
+    if (!this.fs) return;
+    const uid = this.actor?.uid || '';
+    if (!uid) return;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const un = onSnapshot(query(collection(this.db, 'sanctionPings'), where('targetUid', '==', uid)), (snap) => {
+      this.state.sanctionPings = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      this._emit();
+    }, () => {
+      // Sin reglas publicadas todavía: no se muestran avisos y la app sigue igual.
+      this.state.sanctionPings = [];
+      this._emit();
+    });
+    this._swap('sanction-pings', un);
+  }
+  async addSanctionPings(list) {
+    if (!this.fs || !(list || []).length) return;
+    const { doc, setDoc } = this.fs;
+    for (const item of list) {
+      if (!item?.id || !item?.data) continue;
+      await setDoc(doc(this.db, 'sanctionPings', item.id), item.data);
+    }
+  }
+  async deleteSanctionPing(id) {
+    if (!this.fs || !id) return;
+    const { doc, deleteDoc } = this.fs;
+    await deleteDoc(doc(this.db, 'sanctionPings', id));
   }
   async deleteBehavior(docId) {
     const row = (this.state.behavior || []).find((item) => item.id === docId);

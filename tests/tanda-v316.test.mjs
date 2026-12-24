@@ -29,10 +29,10 @@ function installMemoryLocalStorage() {
 }
 
 // ---------- Versión ----------
-test('v316: la versión es f7c-v316 en sw, páginas y app', () => {
+test('v316: la versión es f7c-v317 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v316'), f + ' dice v316');
+    assert.ok(s.includes('f7c-v317'), f + ' dice v316');
     assert.ok(!s.includes('f7c-v315'), f + ' ya no dice v315');
   }
   assert.ok(sw.includes("'js/roster-filters.js'"), 'el módulo nuevo está en el precache');
