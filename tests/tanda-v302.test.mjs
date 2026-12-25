@@ -199,8 +199,8 @@ test('CDA-56: «Este mes jugó…» con la parte de la promo y su cartel; los to
   assert.match(app, /venues: app\.venues,\n\s+staff: [^\n]+\n\s+roster: app\.roster,\n\s+\}\);/);
 });
 
-test('versión f7c-v317; reglas y funciones sin cambios', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v317';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v317';/);
+test('versión f7c-v318; reglas y funciones sin cambios', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v318';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v318';/);
   for (const f of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.doesNotMatch(read(f), /f7c-v301/, f);
 });

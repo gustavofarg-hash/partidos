@@ -93,7 +93,7 @@
 // así un importador puede hacer upsert sin duplicar.
 import { ORGANIZERS, firebaseConfig } from '../config.js';
 import { blocksProductionFirebase, isTrialPage } from './trial.js';
-import { toEpoch, todayISO } from './dates.js';
+import { toEpoch, todayISO, addDays } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
 import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIndexedDbAvailable, isRosterCacheFresh, loadRosterCache, rosterDeltaSince, saveRosterCache } from './roster-cache.js';
@@ -132,7 +132,7 @@ import {
   DEFAULT_VENUE_ID, DEFAULT_VENUE_NAME, VENUES_DENIED_READ, cleanCourt, cleanVenueName, isVenueDenied, matchSize, sameVenueName, venueSlug,
 } from './venues.js';
 import { BACKUP_COLLECTIONS, BACKUP_WRITE_BATCH, COLLECTION_LABELS, RESET_STALLED, TRIAL_WRITE_PARALLEL, backupReadError, backupWriteError, buildBackup, firestoreRestFields, hostsBeforeGuests, parseBackup, plainValue, remapTrialBackup, requireAdmin, reviveValue, trialLinkStages, trialMockToken, trialOpKey, trialPlayerPlan, trialShouldReplace, withDeadline } from './backup.js';
-import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, weekRange, rangeMillis } from './log.js';
+import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, weekRange, rangeMillis } from './log.js';
 import { behaviorDeleteLog, behaviorLog, cleanBehaviorEntry } from './behavior.js';
 import { statsFetchRange } from './stats-range.js';
 import { expenseRecord } from './expenses.js';
@@ -956,6 +956,25 @@ function localCollections(db) {
 }
 
 /* ───────────── Modo demo (localStorage) ───────────── */
+/** v318: fecha (Buenos Aires) de un momento del registro. */
+function logDayOf(ms) {
+  return todayISO(new Date(Number(ms) || 0));
+}
+
+/**
+ * v318: Registro carga más días hacia atrás al llegar al final.
+ * Devuelve el nuevo «Desde»: 20 días antes o, si el registro anterior de esa
+ * sección está más lejos, el día de ese registro (así no hay tandas vacías).
+ * Devuelve null si no hay registros anteriores.
+ */
+function olderLogFrom(range, olderAt) {
+  if (olderAt == null) return null;
+  const stepped = addDays(range.from, -LOG_DAYS);
+  const day = logDayOf(olderAt);
+  const from = day < stepped ? day : stepped;
+  return from < range.from ? from : null;
+}
+
 export class LocalStore {
   constructor() { this.key = DEMO_STORAGE_KEY; this.mode = 'demo'; this.listeners = new Set(); this.actor = null; this._historyFilter = null; this._queryDay = todayISO(); this._logRange = weekRange(); }
 
@@ -987,6 +1006,20 @@ export class LocalStore {
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
     if (this.listeners.size) this._emit();
+  }
+  async loadOlderLog(range, section) {
+    const current = range?.from ? range : (this._logRange || weekRange());
+    const { start } = rangeMillis(current);
+    const db = this._load();
+    const uid = this.actor?.uid || '';
+    const matches = Object.entries(db.matches || {}).map(([id, m]) => ({ id, ...m }));
+    const older = Object.values(db.log || {})
+      .filter((row) => (section === 'pagos' ? row?.section === 'pagos' : row?.section !== 'pagos'))
+      .filter((row) => canSeeLog(row, uid, matches) && Number(row?.at || 0) < start)
+      .map((row) => Number(row.at || 0));
+    const from = olderLogFrom(current, older.length ? Math.max(...older) : null);
+    if (from) this._logLimit = (this._logLimit || LOG_LIMIT) + LOG_LIMIT;
+    return from;
   }
   _actor() {
     return { uid: this.actor?.uid || '', name: this.actor?.name || '' };
@@ -1154,7 +1187,7 @@ export class LocalStore {
       .map(([id, row]) => ({ id, ...row }))
       .filter((row) => canSeeLog(row, uid, matches) && inLogRange(row, this._logRange))
       .sort((a, b) => (b.at || 0) - (a.at || 0) || String(b.id).localeCompare(String(a.id)))
-      .slice(0, LOG_LIMIT);
+      .slice(0, this._logLimit || LOG_LIMIT);
     const windowed = historyWindow(matches, this._historyFilter, Date.now(), this._historyPages || 1);
     const history = windowed.matches;
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
@@ -4435,7 +4468,7 @@ export class FirebaseStore {
       where('at', '>=', start),
       where('at', '<=', end),
       orderBy('at', 'desc'),
-      limit(LOG_LIMIT),
+      limit(this._logLimit || LOG_LIMIT),
     );
     const un = onSnapshot(q, (snap) => {
       this._lazySeen ||= new Set(); this._lazySeen.add('log');
@@ -5672,6 +5705,37 @@ export class FirebaseStore {
     this._lazyWanted ||= new Set();
     this._lazyWanted.add('log');
     if (this.fs) this._listenLog();
+  }
+  async loadOlderLog(range, section) {
+    const current = range?.from ? range : (this._logRange || weekRange());
+    const uid = this.actor?.uid || '';
+    if (!this.fs || !uid) return null;
+    const { start } = rangeMillis(current);
+    const { collection, query, where, orderBy, limit, getDocs } = this.fs;
+    if (!getDocs) return null;
+    const wantPagos = section === 'pagos';
+    let cursor = start;
+    // Se mira hacia atrás de a tandas hasta encontrar un registro visible de esta sección.
+    for (let step = 0; step < 10; step++) {
+      const snap = await getDocs(query(
+        collection(this.db, 'log'),
+        where('editors', 'array-contains-any', [uid, '*']),
+        where('at', '<', cursor),
+        orderBy('at', 'desc'),
+        limit(100),
+      ));
+      const rows = snap.docs.map((item) => ({ id: item.id, ...item.data() }));
+      const hit = rows.find((row) => (wantPagos ? row.section === 'pagos' : row.section !== 'pagos') && canSeeLog(row, uid, this.state.matches));
+      if (hit) {
+        const from = olderLogFrom(current, Number(hit.at || 0));
+        if (from) this._logLimit = (this._logLimit || LOG_LIMIT) + LOG_LIMIT;
+        return from;
+      }
+      if (rows.length < 100) return null;
+      cursor = Number(rows[rows.length - 1].at || 0);
+      if (!(cursor < start)) return null;
+    }
+    return null;
   }
   async _appendLogs(entries) {
     if (!this.fs || !entries?.length) return;

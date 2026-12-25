@@ -179,9 +179,9 @@ test('v310 Punto 7: detección liviana de redibujos sin JSON.stringify masivo', 
   assert.ok(app.includes('hasViewChanged(app.viewSlots, nextSlots)'));
 });
 
-test('v310: versión f7c-v317 y js/view-diff.js en precache del Service Worker', () => {
+test('v310: versión f7c-v318 y js/view-diff.js en precache del Service Worker', () => {
   const sw = read('sw.js');
-  assert.match(sw, /const VERSION = 'f7c-v317';/);
+  assert.match(sw, /const VERSION = 'f7c-v318';/);
   assert.ok(sw.includes("'js/view-diff.js'"));
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v317';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v318';/);
 });

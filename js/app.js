@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v317';
+const APP_VERSION = 'f7c-v318';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2588,7 +2588,7 @@ function bindCompensation(root) {
 
 function renderHistory() {
   const filter = app.historyFilter || {};
-  const caption = app.historyMeta?.caption || 'Partidos pasados, los más recientes primero.';
+  const caption = app.historyMeta?.caption || '';
   const active = !!(filter.day || filter.from || filter.to);
   const venues = historyVenueState();
   const debtOn = app.historyDebtors === true;
@@ -2606,50 +2606,31 @@ function renderHistory() {
   const emptyLead = venueNarrow && !(venues.selected || []).length
     ? 'Elegí una sede o Todas.'
     : (filtering ? 'Nada en ese filtro.' : 'Todavía no hay partidos pasados.');
-  const chips = `<div class="chips history-venues" id="hist-venues" role="group" aria-label="Filtros del historial">
-      <button type="button" class="btn chip${venues.all ? ' on' : ''}" data-venue="all" aria-pressed="${venues.all ? 'true' : 'false'}">Todas</button>
-      ${venues.options.map((venue) => {
-        const on = !venues.all && (venues.selected || []).includes(venue.id);
-        return `<button type="button" class="btn chip${on ? ' on' : ''}" data-venue="${esc(venue.id)}" aria-pressed="${on ? 'true' : 'false'}">${esc(venue.name)}</button>`;
-      }).join('')}
-      <button type="button" class="btn chip${debtOn ? ' on' : ''}" id="hist-debtors" aria-pressed="${debtOn ? 'true' : 'false'}">Partidos con deudores</button>
-    </div>`;
-  if (!replaceView(`
-    <h2 class="section">Historial de partidos</h2>
-    <form id="history-filter" class="history-filter">
-      <p class="hint roster-lead">Por defecto muestra los últimos 30 partidos</p>
-      <label class="field"><span>Una fecha</span><input type="date" id="hist-day" value="${esc(filter.day || '')}"></label>
-      <div class="row">
-        <label class="field"><span>Desde</span><input type="date" id="hist-from" value="${esc(filter.from || '')}"></label>
-        <label class="field"><span>Hasta</span><input type="date" id="hist-to" value="${esc(filter.to || '')}"></label>
-      </div>
-      <div class="history-actions">
-        <button type="submit" class="btn primary" id="hist-apply">Ver</button>
-        <button type="button" class="btn" id="hist-clear"${active ? '' : ' hidden'}>Limpiar</button>
-      </div>
-    </form>
-    ${chips}
-    ${venueNarrow && !(venues.selected || []).length ? '<p class="hint" id="hist-venue-empty">Elegí una sede o Todas para ver los partidos.</p>' : ''}
-    <p class="hint" id="hist-caption">${esc(caption)}</p>
-    <button type="button" class="btn block" id="btn-hist-import">Importar partidos desde texto</button>
-    ${app.historyError ? `<div class="banner error" id="hist-error">${esc(app.historyError)}</div>` : ''}
-    ${app.rosterError ? `<div class="banner error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
-    ${past.length ? `<ul class="match-list" id="list-history">${historyWithCompensation(past)}</ul>` : (rosterWait ? '' : (app.historyReady === false ? loadingHtml('hist-wait') : `
-      <div class="empty" id="list-history"><div class="big">📅</div><p><b>${esc(emptyLead)}</b></p>
-      <p class="small">${active ? 'Limpiar vuelve a los últimos 30.' : 'Cuando pase el día, el partido sale de Próximos partidos y queda acá.'}</p></div>`))}
-    ${rosterWait ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : ''}
-    ${app.historyHasMore ? `<button type="button" class="btn block" id="hist-more"${app.historyLoading ? ' disabled' : ''}>${app.historyLoading ? 'Cargando…' : 'Cargar más'}</button>` : ''}`)) return;
-  $('#history-filter').onsubmit = (e) => {
-    e.preventDefault();
-    const day = $('#hist-day').value;
-    const from = $('#hist-from').value;
-    const to = $('#hist-to').value;
-    const next = day ? { day } : ((from || to) ? { from, to } : null);
-    app.historyFilter = next;
-    app.store.setHistoryFilter(next);
-  };
-  const histImport = $('#btn-hist-import');
-  if (histImport) histImport.onclick = () => openHistoryImport();
+  // v318: barra fija con «Filtros» (fechas y sede van al modal) y chips rápidos a la derecha.
+  const filterCount = (active ? 1 : 0) + (venueNarrow ? 1 : 0);
+  const bar = '<div class="history-stick" id="hist-stick">'
+    + '<div class="roster-filterbar history-filterbar" id="hist-filterbar" role="toolbar" aria-label="Filtros del historial">'
+    + '<button type="button" class="btn chip filters-btn' + (filterCount ? ' on' : '') + '" id="hist-filters-open" aria-haspopup="dialog">' + ICON.sliders + '<span id="hist-filters-label">Filtros' + (filterCount ? ' (' + filterCount + ')' : '') + '</span></button>'
+    + '<div class="history-quick" id="hist-quick" role="group" aria-label="Filtros rápidos del historial">'
+    + '<button type="button" class="btn chip' + (debtOn ? ' on' : '') + '" id="hist-debtors" aria-pressed="' + (debtOn ? 'true' : 'false') + '">Partidos con deudores</button>'
+    + '</div></div></div>';
+  // v318: sin los textos por defecto; solo queda el aviso de la fecha o el rango elegido.
+  const mode = app.historyMeta?.mode;
+  const showCaption = !!caption && (mode === 'day' || mode === 'range');
+  if (!replaceView([
+    '<h2 class="section">Historial de partidos</h2>',
+    bar,
+    venueNarrow && !(venues.selected || []).length ? '<p class="hint" id="hist-venue-empty">Elegí una sede o Todas para ver los partidos.</p>' : '',
+    showCaption ? '<p class="hint" id="hist-caption">' + esc(caption) + '</p>' : '',
+    app.historyError ? '<div class="banner error" id="hist-error">' + esc(app.historyError) + '</div>' : '',
+    app.rosterError ? '<div class="banner error" id="roster-error">' + esc(app.rosterError) + '</div>' : '',
+    past.length ? '<ul class="match-list" id="list-history">' + historyWithCompensation(past) + '</ul>' : (rosterWait ? '' : (app.historyReady === false ? loadingHtml('hist-wait') : [
+      '<div class="empty" id="list-history"><div class="big">📅</div><p><b>' + esc(emptyLead) + '</b></p>',
+      '<p class="small">' + (active ? 'Limpiar vuelve a los últimos 30.' : 'Cuando pase el día, el partido sale de Próximos partidos y queda acá.') + '</p></div>'].join(''))),
+    rosterWait ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : '',
+    app.historyHasMore ? '<button type="button" class="btn block" id="hist-more"' + (app.historyLoading ? ' disabled' : '') + '>' + (app.historyLoading ? 'Cargando…' : 'Cargar más') + '</button>' : '',
+  ].join('\n'))) return;
+  $('#hist-filters-open').onclick = () => openHistoryFiltersSheet();
   bindCompensation($('#list-history'));
   const more = $('#hist-more');
   if (more) more.onclick = () => app.store.loadMoreHistory?.();
@@ -2658,34 +2639,96 @@ function renderHistory() {
     window.addEventListener('scroll', () => historyNearEnd(), { passive: true });
   }
   requestAnimationFrame(() => historyNearEnd());
-  const clear = $('#hist-clear');
-  if (clear) clear.onclick = () => {
-    app.historyFilter = null;
-    app.store.setHistoryFilter(null);
+  const quick = $('#hist-quick');
+  if (quick) quick.onclick = (e) => {
+    if (!e.target.closest('#hist-debtors')) return;
+    app.historyDebtors = !app.historyDebtors;
+    renderHistory();
+  };
+}
+
+/** v318: modal «Filtros» de Historial: Una fecha, Desde, Hasta y Sede. */
+function historyFiltersSheetHtml() {
+  const filter = app.historyFilter || {};
+  const venues = historyVenueState();
+  const venueChip = (id, label, on) => '<button type="button" class="btn chip' + (on ? ' on' : '') + '" data-venue="' + esc(id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(label) + '</button>';
+  return [
+    '<form id="history-filter" class="history-filter" novalidate>',
+    '<h3>Filtros</h3>',
+    '<label class="field"><span>Una fecha</span><input type="date" id="hist-day" value="' + esc(filter.day || '') + '"></label>',
+    '<div class="row">',
+    '<label class="field"><span>Desde</span><input type="date" id="hist-from" value="' + esc(filter.from || '') + '"></label>',
+    '<label class="field"><span>Hasta</span><input type="date" id="hist-to" value="' + esc(filter.to || '') + '"></label>',
+    '</div>',
+    '<div class="field" id="hist-venue-field"><span>Sede</span>',
+    '<div class="chips history-venues" id="hist-venues" role="group" aria-label="Sedes">',
+    venueChip('all', 'Todas', venues.all),
+    venues.options.map((venue) => venueChip(venue.id, venue.name, !venues.all && (venues.selected || []).includes(venue.id))).join(''),
+    '</div></div>',
+    '<div class="sheet-actions"><button type="button" class="btn" id="hist-clear">Limpiar filtros</button><button type="submit" class="btn primary" id="hist-apply">Aplicar</button></div>',
+    '</form>',
+  ].join('\n');
+}
+
+function openHistoryFiltersSheet() {
+  // Las sedes se eligen en borrador y se aplican con «Aplicar».
+  let draft = Array.isArray(app.historyVenues) ? [...app.historyVenues] : null;
+  openSheet(historyFiltersSheetHtml());
+  const form = $('#history-filter');
+  if (!form) return;
+  const draftState = () => {
+    const options = historyVenueOptions(app.venues);
+    const ids = options.map((item) => item.id);
+    const picked = Array.isArray(draft) ? draft.filter((id) => ids.includes(id)) : null;
+    const all = picked == null || (ids.length > 0 && ids.every((id) => picked.includes(id)));
+    return { options, all, selected: all ? [] : picked };
+  };
+  const paintVenues = () => {
+    const now = draftState();
+    form.querySelectorAll('[data-venue]').forEach((btn) => {
+      const id = btn.dataset.venue;
+      const on = id === 'all' ? now.all : (!now.all && now.selected.includes(id));
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   };
   const venueBox = $('#hist-venues');
   if (venueBox) venueBox.onclick = (e) => {
-    if (e.target.closest('#hist-debtors')) {
-      app.historyDebtors = !app.historyDebtors;
-      renderHistory();
-      return;
-    }
     const btn = e.target.closest('[data-venue]');
     if (!btn) return;
     const id = btn.dataset.venue;
-    const now = historyVenueState();
-    if (id === 'all') app.historyVenues = null;
-    else if (now.all) app.historyVenues = [id];
+    const now = draftState();
+    if (id === 'all') draft = null;
+    else if (now.all) draft = [id];
     else {
       const set = new Set(now.selected || []);
       if (set.has(id)) set.delete(id);
       else set.add(id);
       const ids = now.options.map((item) => item.id);
-      if (!set.size) app.historyVenues = [];
-      else if (ids.length && ids.every((item) => set.has(item))) app.historyVenues = null;
-      else app.historyVenues = [...set];
+      if (!set.size) draft = [];
+      else if (ids.length && ids.every((item) => set.has(item))) draft = null;
+      else draft = [...set];
     }
-    renderHistory();
+    paintVenues();
+  };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const day = $('#hist-day').value;
+    const from = $('#hist-from').value;
+    const to = $('#hist-to').value;
+    const next = day ? { day } : ((from || to) ? { from, to } : null);
+    app.historyVenues = draft;
+    closeSheet();
+    app.historyFilter = next;
+    app.store.setHistoryFilter(next);
+    if (route().name === 'history') renderHistory();
+  };
+  $('#hist-clear').onclick = () => {
+    app.historyVenues = null;
+    closeSheet();
+    app.historyFilter = null;
+    app.store.setHistoryFilter(null);
+    if (route().name === 'history') renderHistory();
   };
 }
 
@@ -3920,6 +3963,7 @@ function openSettings() {
     <div class="menu" id="set-sections">
       <button type="button" class="btn" id="set-share-app">Compartir app</button>
       <button type="button" class="btn" id="set-venues">Sedes</button>
+      ${app.role === 'admin' ? '<button type="button" class="btn" id="set-hist-import">Importar partidos desde texto</button>' : ''}
       ${app.role === 'admin' ? '<a class="btn" id="set-organizers" href="#/usuarios">Organizadores</a>' : ''}
     </div>
     ${app.role === 'admin' ? `<div class="menu" id="set-db">
@@ -4010,6 +4054,9 @@ function openSettings() {
   if (themePick) themePick.onchange = () => { saveTheme(themePick.value); requestAnimationFrame(placeBars); };
   const venuesBtn = $('#set-venues');
   if (venuesBtn) venuesBtn.onclick = () => openVenues();
+  // v318: «Importar partidos desde texto» vive en Ajustes, solo para el admin.
+  const histImportBtn = $('#set-hist-import');
+  if (histImportBtn) histImportBtn.onclick = () => { if (app.role === 'admin') openHistoryImport(); };
   const shareAppBtn = $('#set-share-app');
   if (shareAppBtn) shareAppBtn.onclick = () => { void shareApp(); };
   const backupBtn = $('#set-backup');
@@ -5179,8 +5226,10 @@ function renderRoster() {
   const html = `
     <h2 class="section" id="roster-title">${esc(rosterTitleText())}</h2>
     ${app.rosterError ? `<div class="banner error roster-error" id="roster-error">${esc(app.rosterError)}</div>` : ''}
+    <div class="roster-stick" id="roster-stick">
     <label class="field roster-search"><span>Buscar</span><div class="find-row"><input id="roster-q" autocomplete="off" placeholder="Nombre o teléfono" value="${esc(q)}"><button type="button" class="btn find-add" id="roster-add-new"${showAdd ? '' : ' hidden'} aria-label="Agregar jugador">+</button></div></label>
     ${rosterFilterBarHtml({ debtOn, creditOn, filters })}
+    </div>
     <div id="roster-body">${rosterBodyHtml()}</div>
     <div class="actionbar"><div class="actionbar-inner">
       <button class="btn primary" id="btn-add-roster">${ICON.plus}Agregar jugador</button>
@@ -5922,7 +5971,7 @@ function statsPlayerBody(id) {
   let list = '';
   if (!person) {
     if (!browsing && !q) {
-      list = '<p class="empty-wait" id="stats-hint">Buscá por nombre o teléfono.</p>';
+      list = '';
     } else {
       const people = searchRoster(mine, q);
       const rows = people.map((item) => `<li class="slot"><a class="who" href="${statsHash('jugador', item.id)}"><div class="name${fichaSuspended(item)}">${fichaName(item, item.name)}</div></a></li>`).join('');
@@ -6378,8 +6427,8 @@ function renderRegistro(r) {
         <label class="field"><span>Hasta</span><input type="date" id="log-to" value="${esc(range.to)}" aria-label="Hasta"></label>
         <button type="submit" class="btn" id="log-apply">Ver</button>
       </form>
-      <p class="hint" id="log-hint">Últimos 20 días, hasta hoy. Tocá Ver para usar otras fechas.</p>
       ${list}
+      ${logOlderDone(section) ? '' : '<div class="log-more" id="log-more" aria-hidden="true"></div>'}
     </div>`)) return;
   const form = $('#log-range');
   const apply = () => {
@@ -6387,10 +6436,54 @@ function renderRegistro(r) {
     const to = $('#log-to').value;
     if (!from || !to || from > to) return;
     app.logRange = { from, to };
+    app.logOlderDone = {};
     app.store?.setLogRange?.(app.logRange);
     render();
   };
   form.onsubmit = (e) => { e.preventDefault(); apply(); };
+  // v318: al llegar al final, se cargan más días hacia atrás (como Jugadores e Historial).
+  if (!app.logScrollBound) {
+    app.logScrollBound = true;
+    window.addEventListener('scroll', () => { void logNearEnd(); }, { passive: true });
+  }
+  requestAnimationFrame(() => { void logNearEnd(); });
+}
+
+function logOlderDone(section) {
+  return !!(app.logOlderDone && app.logOlderDone[section]);
+}
+
+/** v318: Registro carga bloques de días anteriores al llegar al final de la lista. */
+async function logNearEnd() {
+  const r = route();
+  if (r.name !== 'registro' || !$('#log-more') || app.logMoreBusy) return;
+  if (app.logReady === false || app.logError) return;
+  const section = r.section === 'pagos' ? 'pagos' : 'partidos';
+  if (logOlderDone(section)) return;
+  const scroller = document.scrollingElement || document.documentElement;
+  const remain = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  if (remain >= 800) return;
+  if (typeof app.store?.loadOlderLog !== 'function') return;
+  app.logMoreBusy = true;
+  const range = app.logRange || weekRange();
+  try {
+    const from = await app.store.loadOlderLog(range, section);
+    if (route().name !== 'registro') return;
+    if (!from || from >= range.from) {
+      app.logOlderDone = { ...(app.logOlderDone || {}), [section]: true };
+      $('#log-more')?.remove();
+      return;
+    }
+    app.logRange = { from, to: range.to };
+    app.store.setLogRange(app.logRange);
+    render();
+  } catch {
+    app.logOlderDone = { ...(app.logOlderDone || {}), [section]: true };
+    $('#log-more')?.remove();
+  } finally {
+    app.logMoreBusy = false;
+    requestAnimationFrame(() => { void logNearEnd(); });
+  }
 }
 
 function renderUsers() {
