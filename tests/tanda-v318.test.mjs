@@ -22,13 +22,13 @@ const between = (src, start, end) => {
 };
 
 // ---------- Versión ----------
-test('v318: la versión es f7c-v318 en sw, páginas y app', () => {
+test('v318: la versión es f7c-v319 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v318'), f + ' dice v318');
+    assert.ok(s.includes('f7c-v319'), f + ' dice v318');
     assert.ok(!s.includes('f7c-v317'), f + ' ya no dice v317');
   }
-  assert.ok(sw.includes('f7c-v318'));
+  assert.ok(sw.includes('f7c-v319'));
 });
 
 test('v318: no cambian las reglas ni los índices de la base', () => {
@@ -41,7 +41,7 @@ test('v318 ítem 1: buscador, «Filtros» y chips rápidos de Jugadores quedan f
   const stick = between(roster, '<div class="roster-stick" id="roster-stick">', '</div>\n    <div id="roster-body">');
   assert.ok(stick.includes('id="roster-q"'), 'el buscador está dentro del bloque fijo');
   assert.ok(stick.includes('rosterFilterBarHtml('), 'la barra de Filtros y chips está dentro del bloque fijo');
-  assert.match(css, /\.roster-stick \{[^}]*position: sticky;[^}]*top: calc\(var\(--header-h, 64px\) \+ var\(--tabbar-h, 56px\)\);/);
+  assert.match(css, /\.roster-stick \{[^}]*position: sticky;[^}]*top: calc\(var\(--trial-banner-h, 0px\) \+ var\(--header-h, 64px\) \+ var\(--tabbar-h, 56px\)\);/);
   assert.match(css, /\.roster-stick \.roster-search \{ position: static;/);
 });
 
@@ -115,7 +115,7 @@ test('v318 ítem 6: Registro sin el texto de los 20 días y con carga automátic
   const near = between(app, 'async function logNearEnd() {', '\nfunction renderUsers');
   assert.ok(near.includes('app.store.loadOlderLog(range, section)'));
   assert.ok(near.includes('remain >= 800'));
-  assert.equal((store.match(/async loadOlderLog\(range, section\)/g) || []).length, 2, 'demo y firebase');
+  assert.equal((store.match(/async loadOlderLog\(/g) || []).length, 2, 'demo y firebase');
 });
 
 function memoryStorage() {
@@ -128,7 +128,7 @@ function memoryStorage() {
   };
 }
 
-test('v318 ítem 6: loadOlderLog (demo) retrocede de a 20 días y termina cuando no hay registros anteriores', async () => {
+test('v318 ítem 6: loadOlderLog (demo) carga registros anteriores y termina cuando no hay más', async () => {
   memoryStorage();
   const s = new LocalStore();
   s.actor = { uid: 'uid-inventado-gus', name: 'Gus' };
@@ -144,11 +144,7 @@ test('v318 ítem 6: loadOlderLog (demo) retrocede de a 20 días y termina cuando
   db.matches ||= {};
   localStorage.setItem(s.key, JSON.stringify(db));
   assert.equal(LOG_DAYS, 20);
+  // v319: pagina con cursor de a 50 registros (antes retrocedía de a 20 días).
   const next = await s.loadOlderLog(range, 'partidos');
-  assert.equal(next, addDays(range.from, -20), 'hay uno 5 días antes: retrocede 20');
-  const far = await s.loadOlderLog({ from: next, to: range.to }, 'partidos');
-  assert.equal(far, addDays(range.from, -50), 'el siguiente está más lejos: salta a su día');
-  assert.equal(await s.loadOlderLog({ from: far, to: range.to }, 'partidos'), null, 'no hay más anteriores');
-  assert.equal(await s.loadOlderLog(range, 'pagos'), addDays(range.from, -20), 'Pagos mira solo su sección');
-  assert.equal(await s.loadOlderLog({ from: addDays(range.from, -20), to: range.to }, 'pagos'), null);
+  assert.deepEqual(next, { added: 3, done: true }, 'suma los 3 anteriores visibles y termina');
 });

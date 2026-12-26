@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v318';
+const APP_VERSION = 'f7c-v319';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -6467,21 +6467,21 @@ async function logNearEnd() {
   app.logMoreBusy = true;
   const range = app.logRange || weekRange();
   try {
-    const from = await app.store.loadOlderLog(range, section);
+    // v319: cursor: suma solo los siguientes 50 registros anteriores, sin releer los cargados.
+    const res = await app.store.loadOlderLog(range, section);
     if (route().name !== 'registro') return;
-    if (!from || from >= range.from) {
+    if (!res || res.done) {
       app.logOlderDone = { ...(app.logOlderDone || {}), [section]: true };
       $('#log-more')?.remove();
       return;
     }
-    app.logRange = { from, to: range.to };
-    app.store.setLogRange(app.logRange);
-    render();
+    if (res.added) render();
   } catch {
     app.logOlderDone = { ...(app.logOlderDone || {}), [section]: true };
     $('#log-more')?.remove();
   } finally {
     app.logMoreBusy = false;
+    // Si la página no sumó filas visibles (p. ej. de la otra sección), se sigue con la próxima.
     requestAnimationFrame(() => { void logNearEnd(); });
   }
 }
@@ -6935,6 +6935,13 @@ function renderProfile(id) {
       // v298: vaciar el nivel propio vuelve al de la ficha.
       if (parsed.ok && parsed.level == null && levelPrivate && person.ownLevel === true) {
         saveLevel(null);
+        return;
+      }
+      // v319: vaciar el nivel de la ficha lo deja «sin especificar».
+      if (parsed.ok && parsed.level == null && !levelPrivate) {
+        levelInput.value = '';
+        syncLevelButtons();
+        if (level != null) saveLevel(null);
         return;
       }
       if (!parsed.ok || parsed.level == null) {

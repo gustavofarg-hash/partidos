@@ -132,7 +132,7 @@ import {
   DEFAULT_VENUE_ID, DEFAULT_VENUE_NAME, VENUES_DENIED_READ, cleanCourt, cleanVenueName, isVenueDenied, matchSize, sameVenueName, venueSlug,
 } from './venues.js';
 import { BACKUP_COLLECTIONS, BACKUP_WRITE_BATCH, COLLECTION_LABELS, RESET_STALLED, TRIAL_WRITE_PARALLEL, backupReadError, backupWriteError, buildBackup, firestoreRestFields, hostsBeforeGuests, parseBackup, plainValue, remapTrialBackup, requireAdmin, reviveValue, trialLinkStages, trialMockToken, trialOpKey, trialPlayerPlan, trialShouldReplace, withDeadline } from './backup.js';
-import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, weekRange, rangeMillis } from './log.js';
+import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, LOG_PAGE, weekRange, rangeMillis } from './log.js';
 import { behaviorDeleteLog, behaviorLog, cleanBehaviorEntry } from './behavior.js';
 import { statsFetchRange } from './stats-range.js';
 import { expenseRecord } from './expenses.js';
@@ -967,6 +967,18 @@ function logDayOf(ms) {
  * sección está más lejos, el día de ese registro (así no hay tandas vacías).
  * Devuelve null si no hay registros anteriores.
  */
+/** v319: orden del Registro: más nuevo primero; a igual momento, por id. */
+function logOrder(a, b) {
+  return (b.at || 0) - (a.at || 0) || String(b.id).localeCompare(String(a.id));
+}
+
+/** v319: junta la tanda inicial con las páginas anteriores ya cargadas, sin repetir. */
+function mergeOlderLog(base, older) {
+  if (!older || !older.length) return base;
+  const seen = new Set(base.map((row) => row.id));
+  return [...base, ...older.filter((row) => !seen.has(row.id))].sort(logOrder);
+}
+
 function olderLogFrom(range, olderAt) {
   if (olderAt == null) return null;
   const stepped = addDays(range.from, -LOG_DAYS);
@@ -1005,21 +1017,35 @@ export class LocalStore {
     const next = range?.from && range?.to ? { from: range.from, to: range.to } : weekRange();
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
+    this._logOlder = [];
+    this._logOlderDone = false;
     if (this.listeners.size) this._emit();
   }
-  async loadOlderLog(range, section) {
-    const current = range?.from ? range : (this._logRange || weekRange());
-    const { start } = rangeMillis(current);
+  /**
+   * v319: al llegar al final, suma los siguientes LOG_PAGE registros anteriores al último
+   * cargado (cursor), sin volver a leer los que ya estaban. Devuelve { added, done }.
+   */
+  async loadOlderLog() {
     const db = this._load();
     const uid = this.actor?.uid || '';
     const matches = Object.entries(db.matches || {}).map(([id, m]) => ({ id, ...m }));
-    const older = Object.values(db.log || {})
-      .filter((row) => (section === 'pagos' ? row?.section === 'pagos' : row?.section !== 'pagos'))
-      .filter((row) => canSeeLog(row, uid, matches) && Number(row?.at || 0) < start)
-      .map((row) => Number(row.at || 0));
-    const from = olderLogFrom(current, older.length ? Math.max(...older) : null);
-    if (from) this._logLimit = (this._logLimit || LOG_LIMIT) + LOG_LIMIT;
-    return from;
+    const { end } = rangeMillis(this._logRange || weekRange());
+    const all = Object.entries(db.log || {})
+      .map(([id, row]) => ({ id, ...row }))
+      .filter((row) => canSeeLog(row, uid, matches) && Number(row?.at || 0) <= end)
+      .sort(logOrder);
+    const loaded = mergeOlderLog(
+      all.filter((row) => inLogRange(row, this._logRange)).slice(0, this._logLimit || LOG_LIMIT),
+      this._logOlder || [],
+    );
+    const last = loaded[loaded.length - 1] || null;
+    const rest = last ? all.filter((row) => logOrder(last, row) < 0) : all;
+    const page = rest.slice(0, LOG_PAGE);
+    this._logOlder = [...(this._logOlder || []), ...page];
+    const done = rest.length <= LOG_PAGE;
+    this._logOlderDone = done;
+    if (page.length && this.listeners.size) this._emit();
+    return { added: page.length, done };
   }
   _actor() {
     return { uid: this.actor?.uid || '', name: this.actor?.name || '' };
@@ -1186,15 +1212,16 @@ export class LocalStore {
     const log = Object.entries(db.log || {})
       .map(([id, row]) => ({ id, ...row }))
       .filter((row) => canSeeLog(row, uid, matches) && inLogRange(row, this._logRange))
-      .sort((a, b) => (b.at || 0) - (a.at || 0) || String(b.id).localeCompare(String(a.id)))
+      .sort(logOrder)
       .slice(0, this._logLimit || LOG_LIMIT);
+    const logShown = mergeOlderLog(log, this._logOlder);
     const windowed = historyWindow(matches, this._historyFilter, Date.now(), this._historyPages || 1);
     const history = windowed.matches;
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
       players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, sanctionPings, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
-      credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log, logError: '',
+      credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log: logShown, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
       rosterLocks: db.rosterLocks || {},
     }));
@@ -2570,10 +2597,15 @@ export class LocalStore {
     if ('shortName' in patch) nameChange.shortName = patch.shortName;
     const plan = rosterNamePlan(cur, uid, nameChange, this.actor);
     if (nameChange.name && nameChange.name !== cleanPersonName(seen.name)) namePatches = rosterNamePatches(rosterPlayers(db), id, nameChange.name, this.actor);
+    let clearLevel = false;
     if ('level' in patch) {
-      const level = storedLevel(patch.level);
-      if (level == null) throw Object.assign(new Error('El nivel va de 1 a 10, con un solo decimal.'), { code: 'invalid-level' });
-      next.level = level;
+      // v319: null o vacío borra el nivel de la ficha (vuelve a «sin especificar»).
+      if (patch.level == null || patch.level === '') clearLevel = true;
+      else {
+        const level = storedLevel(patch.level);
+        if (level == null) throw Object.assign(new Error('El nivel va de 1 a 10, con un solo decimal.'), { code: 'invalid-level' });
+        next.level = level;
+      }
     }
     if ('positions' in patch) next.positions = patch.positions || [];
     if ('notes' in patch) this._writeOwnNotes(db, id, patch.notes);
@@ -2591,6 +2623,7 @@ export class LocalStore {
     }
     const now = Date.now();
     Object.assign(cur, next, { updatedAt: now });
+    if (clearLevel) delete cur.level;
     if ('name' in nameChange || 'shortName' in nameChange) applyNamePlan(cur, plan, 'shortName' in patch);
     delete cur.phone;
     if ('phone' in patch) writeContact(db, 'roster', id, phone, cur, cur.createdByUid || this.actor?.uid || '');
@@ -4473,7 +4506,9 @@ export class FirebaseStore {
     const un = onSnapshot(q, (snap) => {
       this._lazySeen ||= new Set(); this._lazySeen.add('log');
       const rows = snap.docs.map((item) => ({ id: item.id, ...item.data() }));
-      this.state.log = rows.filter((row) => canSeeLog(row, uid, this.state.matches));
+      // v319: cursor para las páginas siguientes: el último documento de la tanda inicial.
+      this._logBase = { count: snap.docs.length, last: snap.docs.length ? snap.docs[snap.docs.length - 1] : null };
+      this.state.log = mergeOlderLog(rows.filter((row) => canSeeLog(row, uid, this.state.matches)), this._logOlder);
       this.state.logError = '';
       this.state.logReady = true;
       this._emit();
@@ -5702,40 +5737,52 @@ export class FirebaseStore {
     const next = range?.from && range?.to ? { from: range.from, to: range.to } : weekRange();
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
+    // v319: otras fechas: se descartan las páginas anteriores cargadas con cursor.
+    this._logOlder = [];
+    this._logOlderSnap = null;
+    this._logOlderDone = false;
+    this._logBase = null;
     this._lazyWanted ||= new Set();
     this._lazyWanted.add('log');
     if (this.fs) this._listenLog();
   }
-  async loadOlderLog(range, section) {
-    const current = range?.from ? range : (this._logRange || weekRange());
+  /**
+   * v319: al llegar al final, pide con getDocs solo los siguientes LOG_PAGE registros
+   * anteriores al último cargado (startAfter con ese documento), sin releer los anteriores.
+   * Misma consulta que la tanda inicial (editors + at desc), así que no hace falta otro índice.
+   * Devuelve { added, done }.
+   */
+  async loadOlderLog() {
     const uid = this.actor?.uid || '';
-    if (!this.fs || !uid) return null;
-    const { start } = rangeMillis(current);
-    const { collection, query, where, orderBy, limit, getDocs } = this.fs;
-    if (!getDocs) return null;
-    const wantPagos = section === 'pagos';
-    let cursor = start;
-    // Se mira hacia atrás de a tandas hasta encontrar un registro visible de esta sección.
-    for (let step = 0; step < 10; step++) {
-      const snap = await getDocs(query(
-        collection(this.db, 'log'),
-        where('editors', 'array-contains-any', [uid, '*']),
-        where('at', '<', cursor),
-        orderBy('at', 'desc'),
-        limit(100),
-      ));
-      const rows = snap.docs.map((item) => ({ id: item.id, ...item.data() }));
-      const hit = rows.find((row) => (wantPagos ? row.section === 'pagos' : row.section !== 'pagos') && canSeeLog(row, uid, this.state.matches));
-      if (hit) {
-        const from = olderLogFrom(current, Number(hit.at || 0));
-        if (from) this._logLimit = (this._logLimit || LOG_LIMIT) + LOG_LIMIT;
-        return from;
-      }
-      if (rows.length < 100) return null;
-      cursor = Number(rows[rows.length - 1].at || 0);
-      if (!(cursor < start)) return null;
+    if (!this.fs || !uid) return { added: 0, done: true };
+    const { collection, query, where, orderBy, limit, getDocs, startAfter } = this.fs;
+    if (!getDocs) return { added: 0, done: true };
+    if (this.state.logReady === false || !this._logBase) return { added: 0, done: false };
+    if (this._logOlderDone) return { added: 0, done: true };
+    const { start, end } = rangeMillis(this._logRange || weekRange());
+    const parts = [
+      collection(this.db, 'log'),
+      where('editors', 'array-contains-any', [uid, '*']),
+      where('at', '<=', end),
+      orderBy('at', 'desc'),
+    ];
+    const cursor = this._logOlderSnap || this._logBase.last;
+    if (cursor && typeof startAfter === 'function') parts.push(startAfter(cursor));
+    else if (!cursor) parts.push(where('at', '<', start));
+    else return { added: 0, done: true };
+    parts.push(limit(LOG_PAGE));
+    const snap = await getDocs(query(...parts));
+    const rows = snap.docs.map((item) => ({ id: item.id, ...item.data() }));
+    if (snap.docs.length) this._logOlderSnap = snap.docs[snap.docs.length - 1];
+    const visible = rows.filter((row) => canSeeLog(row, uid, this.state.matches));
+    this._logOlder = [...(this._logOlder || []), ...visible];
+    const done = snap.docs.length < LOG_PAGE;
+    this._logOlderDone = done;
+    if (visible.length) {
+      this.state.log = mergeOlderLog(this.state.log || [], visible);
+      this._emit();
     }
-    return null;
+    return { added: visible.length, done };
   }
   async _appendLogs(entries) {
     if (!this.fs || !entries?.length) return;
@@ -8010,10 +8057,15 @@ export class FirebaseStore {
     if ('shortName' in patch) nameChange.shortName = patch.shortName;
     const plan = rosterNamePlan(cur, this.actor?.uid || '', nameChange, this.actor);
     if (nameChange.name && nameChange.name !== cleanPersonName(cur.name)) namePatches = rosterNamePatches(this.state.players || [], id, nameChange.name, this.actor);
+    let clearLevel = false;
     if ('level' in patch) {
-      const level = storedLevel(patch.level);
-      if (level == null) throw Object.assign(new Error('El nivel va de 1 a 10, con un solo decimal.'), { code: 'invalid-level' });
-      next.level = level;
+      // v319: null o vacío borra el nivel de la ficha (vuelve a «sin especificar»).
+      if (patch.level == null || patch.level === '') clearLevel = true;
+      else {
+        const level = storedLevel(patch.level);
+        if (level == null) throw Object.assign(new Error('El nivel va de 1 a 10, con un solo decimal.'), { code: 'invalid-level' });
+        next.level = level;
+      }
     }
     if ('positions' in patch) next.positions = patch.positions || [];
     if ('notes' in patch) await this._writeRosterNotes(id, patch.notes);
@@ -8029,6 +8081,7 @@ export class FirebaseStore {
       }
     }
     const { doc, updateDoc, deleteField, writeBatch } = this.fs;
+    if (clearLevel) next.level = deleteField();
     if ('name' in nameChange || 'shortName' in nameChange) firestoreNameFields(plan, next, deleteField, 'shortName' in patch);
     if ('phone' in patch) {
       try {

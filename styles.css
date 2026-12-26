@@ -1630,6 +1630,9 @@ html:root .btn { border-radius: 16px; }
 html:root .btn.danger { border-radius: 16px; }
 html:root .btn.ghost { border-color: transparent; background: transparent; }
 html:root h2.section { text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--text); }
+/* v319: «html:root h2.section» pisa el color de arriba; el nombre del suspendido en la ficha va en rojo (claro y oscuro). */
+html:root h2.section.suspended,
+html:root .name-share > h2.section.suspended { color: var(--danger); }
 html:root .field input,
 html:root .field textarea,
 html:root .field select,
@@ -2125,7 +2128,7 @@ html.dark:root .badge.to-confirm {
 /* v318: en Jugadores quedan fijos juntos el buscador, «Filtros» y los chips rápidos. */
 .roster-stick {
   position: sticky;
-  top: calc(var(--header-h, 64px) + var(--tabbar-h, 56px));
+  top: calc(var(--trial-banner-h, 0px) + var(--header-h, 64px) + var(--tabbar-h, 56px));
   z-index: 6;
   background: var(--bg);
   padding-bottom: 2px;
@@ -2136,7 +2139,8 @@ html.dark:root .badge.to-confirm {
 /* v318: Historial con la misma barra fija: «Filtros» y, a la derecha, chips rápidos deslizables. */
 .history-stick {
   position: sticky;
-  top: calc(var(--header-h, 64px) + var(--tabbar-h, 56px));
+  /* v319: en /prueba/ el cartel rojo fijo corre el encabezado hacia abajo; sin esto la barra quedaba tapada. */
+  top: calc(var(--trial-banner-h, 0px) + var(--header-h, 64px) + var(--tabbar-h, 56px));
   z-index: 6;
   background: var(--bg);
   padding: 6px 0 4px;
