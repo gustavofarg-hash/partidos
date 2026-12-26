@@ -111,10 +111,10 @@ test('v305 punto 4: store.js usa consultas directas de rosterContacts y _claimRo
   assert.match(store, /const alreadyHeld = rosterHeldBy\(existing, this\.actor\);\s*const next = \{ updatedAt: Date\.now\(\) \};\s*if \(!alreadyHeld\) next\.holders = withHolder\(existing, uid\);/);
 });
 
-test('v305: versión f7c-v321 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v321';/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v321';/);
+test('v305: versión f7c-v322 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v322';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v322';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v321/, page);
+    assert.match(read(page), /f7c-v322/, page);
   }
 });

@@ -35,10 +35,10 @@ const GUS = { uid: 'uid-gus-inventado', name: 'Gus', role: 'admin' };
 const MAR = { uid: 'uid-mar-inventado', name: 'Mar', role: 'organizer' };
 
 // ---------- Versión ----------
-test('v317: la versión es f7c-v321 en sw, páginas y app', () => {
+test('v317: la versión es f7c-v322 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v321'), f + ' dice v317');
+    assert.ok(s.includes('f7c-v322'), f + ' dice v317');
     assert.ok(!s.includes('f7c-v316'), f + ' ya no dice v316');
   }
   assert.ok(sw.includes("'js/sanction-pings.js'"), 'el módulo nuevo está en el precache');

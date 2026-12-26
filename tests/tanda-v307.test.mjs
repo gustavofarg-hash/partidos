@@ -183,10 +183,10 @@ test('v307 Punto 4: layout de Crédito («Ver detalle» a la derecha del monto, 
   assert.ok(css.includes('.credit-history-amount.neg'));
 });
 
-test('v307: versión f7c-v321 en sw.js, js/app.js y páginas HTML', () => {
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v321';"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v321';"));
+test('v307: versión f7c-v322 en sw.js, js/app.js y páginas HTML', () => {
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v322';"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v322';"));
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.ok(read(page).includes('f7c-v321'), page);
+    assert.ok(read(page).includes('f7c-v322'), page);
   }
 });

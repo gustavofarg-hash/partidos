@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v321';
+const APP_VERSION = 'f7c-v322';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3253,8 +3253,48 @@ function clearReservedSpot(player) {
   confirmPlayerPlace(player, 'Lugar confirmado');
 }
 const REJECT_HOLD_ASK = '¿Seguro que lo rechazás?';
+/**
+ * v322: invitado «agendado con WhatsApp»: tiene ficha en Jugadores (rosterId) con teléfono cargado
+ * y no es un invitado automático («Invitado N (…)»).
+ */
+function guestScheduledWithWhatsApp(guest) {
+  if (!guest || guest.guestAuto === true || isAutoGuestName(guest.name)) return false;
+  const rid = String(guest.rosterId || '').trim();
+  if (!rid) return false;
+  if (guest.hasPhone === true) return true;
+  const person = (app.roster || []).find((row) => row?.id === rid);
+  return !!person && (person.hasPhone === true || !!String(person.phone || '').trim() || /^[0-9a-f]{64}$/.test(String(person.phoneKey || '')));
+}
+
+/** v322: a quién le queda como saldo a favor lo pagado por cada uno al rechazar al anfitrión a confirmar. */
+function rejectCreditBeneficiary(person, host) {
+  if (!person || person.id === host.id) return host;
+  return guestScheduledWithWhatsApp(person) ? person : host;
+}
+
+function rejectHostGuests(player) {
+  if (!player || player.invitedBy) return [];
+  return guestsOf(player.matchId, player.id);
+}
+
+function rejectHostAskText(host, guests) {
+  const lines = [`¿Seguro que lo rechazás?`, `También se sacan del partido todos sus invitados (${guests.map((g) => shownName(g)).join(', ')}).`];
+  const paid = [host, ...guests].filter((person) => paidAmountToCredit(person) > 0);
+  if (paid.length) {
+    const toHost = paid.filter((person) => rejectCreditBeneficiary(person, host).id === host.id);
+    const own = paid.filter((person) => rejectCreditBeneficiary(person, host).id !== host.id);
+    if (toHost.length) {
+      lines.push(`Lo pagado por ${toHost.map((person) => shownName(person)).join(', ')} queda como saldo a favor de ${shownName(host)}.`);
+    }
+    for (const person of own) lines.push(`Lo pagado por ${shownName(person)} (agendado con WhatsApp) queda como saldo a favor propio de ${shownName(person)}.`);
+  }
+  return lines.join('\n');
+}
+
 async function rejectPendingSpot(player) {
   if (!player || !isHoldPending(player) || !canConfirmSpot(player, actor().uid)) return;
+  const guests = rejectHostGuests(player);
+  if (guests.length) return rejectPendingHostWithGuests(player, guests);
   if (!(await askConfirm(REJECT_HOLD_ASK))) return;
   return run((async () => {
     try { await refundAutoCredit(player); } catch { /* la baja sigue */ }
@@ -3277,6 +3317,57 @@ async function rejectPendingSpot(player) {
     }
     await app.store.rejectSelf(player.id);
   })(), 'Rechazado');
+}
+
+/**
+ * v322: ❌ sobre un anfitrión «a confirmar» con invitados: avisa que también saca a sus invitados y,
+ * al confirmar, los saca a todos. Lo pagado pasa a saldo a favor del anfitrión, salvo lo pagado por un
+ * invitado agendado con WhatsApp, que queda como saldo a favor propio de ese invitado.
+ * Misma mecánica que el rechazo simple (rejectSelf + suspendRemoveWithCredit).
+ */
+async function rejectPendingHostWithGuests(host, guests) {
+  if (!(await askConfirm(rejectHostAskText(host, guests)))) return;
+  return run((async () => {
+    const match = knownMatches().find((item) => item.id === host.matchId) || null;
+    const group = [...guests, host];
+    for (const person of group) {
+      try { await refundAutoCredit(person); } catch { /* la baja sigue */ }
+    }
+    for (const person of group) {
+      const fresh = app.players.find((item) => item.id === person.id);
+      if (!fresh) continue;
+      const beneficiary = rejectCreditBeneficiary(fresh, app.players.find((item) => item.id === host.id) || host);
+      const amount = paidAmountToCredit(fresh);
+      const me = actor();
+      const key = amount > 0 && me.uid ? (creditKeyFor(beneficiary, me.uid) || personKey(beneficiary, app.players)) : '';
+      const creditInput = key ? {
+        personKey: key,
+        organizerUid: me.uid,
+        organizerName: me.name || app.who || '',
+        name: beneficiary.name || '',
+        rosterId: beneficiary.rosterId || '',
+        delta: amount,
+        reason: 'Rechazo de a confirmar (pago a crédito)',
+        match,
+      } : null;
+      if (fresh.id === host.id && isHoldPending(fresh)) {
+        try { await app.store.rejectSelf(fresh.id, { logOnly: true }); } catch { /* el registro no frena la baja */ }
+      }
+      if (typeof app.store?.suspendRemoveWithCredit === 'function') {
+        const res = await app.store.suspendRemoveWithCredit(fresh.id, { match, creditInput, who: app.who });
+        if (res?.credited > 0) {
+          await app.store.recordCreditLoad({ match, player: { ...beneficiary, creditTo: me.name || app.who || '' }, amount: res.credited, solo: true });
+        }
+      } else {
+        if (creditInput) {
+          await app.store.adjustCredit(creditInput, app.who);
+          await app.store.recordCreditLoad({ match, player: { ...beneficiary, creditTo: me.name || app.who || '' }, amount, solo: true });
+        }
+        await app.store.deletePlayer(fresh.id);
+      }
+    }
+    for (const person of group) if (person.waiting !== true) await retargetPromoAfterExit(person);
+  })(), guests.length ? 'Rechazado. También se sacaron sus invitados' : 'Rechazado');
 }
 
 /** v314: lo pagado por un «a confirmar» que se rechaza con ❌ pasa a saldo a favor con este organizador. */

@@ -7,9 +7,9 @@ import { FirebaseStore } from '../js/store.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('versión f7c-v321', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v321'/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v321'/);
+test('versión f7c-v322', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v322'/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v322'/);
 });
 
 test('la hoja de intercambio se redibuja cuando cambian los jugadores con la hoja abierta', () => {
