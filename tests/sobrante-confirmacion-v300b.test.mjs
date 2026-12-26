@@ -27,6 +27,6 @@ test('v300b: al Cancelar o cambiar un campo vuelven el texto y los botones', () 
 });
 
 test('v300b: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v320'/);
-  assert.match(app, /APP_VERSION = 'f7c-v320'/);
+  assert.match(sw, /const VERSION = 'f7c-v321'/);
+  assert.match(app, /APP_VERSION = 'f7c-v321'/);
 });

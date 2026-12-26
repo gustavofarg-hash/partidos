@@ -8883,8 +8883,9 @@ export class FirebaseStore {
     const { doc, runTransaction } = this.fs;
     const ids = [...new Set((moves || []).map((mv) => mv?.id).filter(Boolean))];
     if (!ids.length) throw Object.assign(new Error('No hay jugadores para mover.'), { code: 'swap-invalid' });
-    const cached = (id) => (this.state.players || []).find((item) => item.id === id) || null;
+    let applied = null;
     await runTransaction(this.db, async (tx) => {
+      applied = null;
       const playerSnaps = new Map();
       for (const id of ids) playerSnaps.set(id, await tx.get(doc(this.db, 'players', id)));
       const players = [];
@@ -8968,8 +8969,55 @@ export class FirebaseStore {
         if (changed) patch.teams = teams;
         if (Object.keys(patch).length) tx.update(doc(this.db, 'matches', matchId), { ...patch, updatedAt: now });
       }
+      applied = { moved: plan.moved, matchIds: plan.matchIds, now };
     });
+    // v321: la transacción ya quedó guardada; se refleja al instante en lo cargado en la app, sin esperar
+    // al listener (y aunque otra copia en memoria, como la de Jugadores/Historial, pise la lista general).
+    if (applied) this._applyMovedPlayersLocally(applied);
     return ids.length;
+  }
+
+  /** v321: pasa en memoria los jugadores movidos al otro partido (todas las copias) y ajusta equipos y playerCount. */
+  _applyMovedPlayersLocally({ moved, matchIds, now }) {
+    const dest = new Map(moved.map((mv) => [mv.id, mv]));
+    const patchPlayer = (row) => {
+      const mv = row?.id ? dest.get(row.id) : null;
+      if (!mv) return row;
+      return { ...row, matchId: mv.to.id, matchDate: mv.to.date || row.matchDate || '', updatedAt: now };
+    };
+    const patchMatch = (row) => {
+      if (!row?.id || !matchIds.includes(row.id)) return row;
+      const next = { ...row };
+      const out = moved.filter((mv) => mv.from.id === row.id && occupiesSpot(mv.player)).length;
+      const inn = moved.filter((mv) => mv.to.id === row.id && occupiesSpot(mv.player)).length;
+      if (Number.isInteger(row.playerCount)) next.playerCount = Math.max(0, Math.min(500, row.playerCount - out + inn));
+      let teams = row.teams;
+      let changed = false;
+      for (const mv of moved) {
+        if (mv.from.id !== row.id || !teams) continue;
+        const dropped = dropPlayer(teams, mv.id);
+        if (dropped.changed) { teams = dropped.teams; changed = true; }
+      }
+      if (changed) next.teams = teams;
+      return next;
+    };
+    const pb = this._buckets?.players;
+    if (pb) for (const key of Object.keys(pb)) if (Array.isArray(pb[key])) pb[key] = pb[key].map(patchPlayer);
+    const mb = this._buckets?.matches;
+    if (mb) for (const key of Object.keys(mb)) if (Array.isArray(mb[key])) mb[key] = mb[key].map(patchMatch);
+    if (this._rosterParts?.players) {
+      for (const item of Object.values(this._rosterParts.players)) {
+        for (const part of ['star', 'mine']) if (Array.isArray(item?.[part])) item[part] = item[part].map(patchPlayer);
+      }
+    }
+    if (pb || mb) {
+      if (pb) this._rebuild('players');
+      if (mb) this._rebuild('matches');
+      if (pb && mb) return;
+    }
+    if (Array.isArray(this.state.players)) this.state.players = this.state.players.map(patchPlayer);
+    if (Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
+    this._emit();
   }
 }
 

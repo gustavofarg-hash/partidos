@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v320';
+const APP_VERSION = 'f7c-v321';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3968,6 +3968,9 @@ function openSwapSheet(leftId, rightId) {
   }
   bindRows();
   paintBar();
+  // v321: si llegan cambios de los jugadores con la hoja abierta (otro dispositivo, listener),
+  // se redibujan las dos columnas al instante.
+  app.refreshSwapSheet = () => { if ($('#swap-sheet')) repaint(); };
 }
 
 const sheet = $('#sheet');
@@ -9475,7 +9478,8 @@ function openPaymentForm(m, p, opts = {}) {
     box.hidden = !note.text;
     box.textContent = note.text;
   };
-  const refreshPayHints = () => { paintPromoSplit(); paintOverpay(); };
+  // v321: al proponer el monto con un tap también se recalculan los resúmenes de deudas viejas y de dividir con invitados.
+  const refreshPayHints = () => { paintGuestSplit(); paintOldest(); paintPromoSplit(); paintOverpay(); };
   for (const input of [form.cash, form.transfer, form.pending]) bindAmountField(input, { fillPrice: true, amountFor: suggestedAmount, onFilled: refreshPayHints });
   bindAmountField(form.fromCredit);
   const splitBox = $('#pay-split-guests');
@@ -12542,6 +12546,7 @@ async function boot() {
     scheduleRetroactiveAutoCredit();
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
+    if (sheet.open && app.refreshSwapSheet) app.refreshSwapSheet();
     // no redibujar debajo de un formulario abierto para no perder lo que se escribe
     if (!sheet.open || !sheet.querySelector('input, textarea, select')) render(); else pendingRender = true;
     fixOverflow();
@@ -12732,6 +12737,7 @@ sheet.addEventListener('close', () => {
   restoreTabs();
   placeBars();
   app.refreshPaySheet = null;
+  app.refreshSwapSheet = null;
   pendingRender = false;
   render();
   consumeOweScroll();
