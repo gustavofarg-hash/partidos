@@ -1630,6 +1630,9 @@ html:root .btn { border-radius: 16px; }
 html:root .btn.danger { border-radius: 16px; }
 html:root .btn.ghost { border-color: transparent; background: transparent; }
 html:root h2.section { text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--text); }
+/* v319: «html:root h2.section» pisa el color de arriba; el nombre del suspendido en la ficha va en rojo (claro y oscuro). */
+html:root h2.section.suspended,
+html:root .name-share > h2.section.suspended { color: var(--danger); }
 html:root .field input,
 html:root .field textarea,
 html:root .field select,
@@ -2121,3 +2124,48 @@ html.dark:root .badge.to-confirm {
 .sanction-ping { cursor: default; }
 .sanction-ping-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sanction-ping-actions .btn { min-height: 38px; }
+
+/* v318: en Jugadores quedan fijos juntos el buscador, «Filtros» y los chips rápidos. */
+.roster-stick {
+  position: sticky;
+  top: calc(var(--trial-banner-h, 0px) + var(--header-h, 64px) + var(--tabbar-h, 56px));
+  z-index: 6;
+  background: var(--bg);
+  padding-bottom: 2px;
+}
+.roster-stick .roster-search { position: static; top: auto; margin-bottom: 8px; }
+.roster-stick .roster-filterbar { margin-bottom: 6px; }
+
+/* v318: Historial con la misma barra fija: «Filtros» y, a la derecha, chips rápidos deslizables. */
+.history-stick {
+  position: sticky;
+  /* v319: en /prueba/ el cartel rojo fijo corre el encabezado hacia abajo; sin esto la barra quedaba tapada. */
+  top: calc(var(--trial-banner-h, 0px) + var(--header-h, 64px) + var(--tabbar-h, 56px));
+  z-index: 6;
+  background: var(--bg);
+  padding: 6px 0 4px;
+  margin: 0 0 8px;
+}
+.history-filterbar { margin-bottom: 0; overflow: hidden; }
+.history-filterbar .filters-btn { flex: 0 0 auto; }
+.history-quick {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+  flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px 0;
+}
+.history-quick::-webkit-scrollbar { display: none; }
+.history-quick .chip { flex: 0 0 auto; white-space: nowrap; }
+.history-filter { min-width: 0; }
+#hist-venue-field { margin: 4px 0 8px; }
+.history-filter .row { display: flex; gap: 8px; min-width: 0; }
+.history-filter .row > .field { flex: 1 1 0; min-width: 0; }
+.history-filter input[type="date"] { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+
+/* v318: Registro: Desde, Hasta y Ver entran en el ancho del teléfono. */
+#log-view { min-width: 0; max-width: 100%; }
+.log-range { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-width: 0; max-width: 100%; }
+.log-range .field { min-width: 0; max-width: 100%; }
+.log-range input[type="date"] { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.log-range .btn { min-width: 0; }
+.log-more { height: 1px; }
