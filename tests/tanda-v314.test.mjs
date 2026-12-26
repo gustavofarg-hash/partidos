@@ -39,10 +39,10 @@ function setup(ns) {
 }
 
 // ---------- Versión ----------
-test('v314: la versión es f7c-v319 en sw, páginas y app', () => {
+test('v314: la versión es f7c-v320 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v319'), f + ' dice v314');
+    assert.ok(s.includes('f7c-v320'), f + ' dice v314');
     assert.ok(!s.includes('f7c-v313'), f + ' no dice v313');
   }
 });

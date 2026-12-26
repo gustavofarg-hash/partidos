@@ -43,7 +43,7 @@ import { hasViewChanged } from './view-diff.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
-import { PRICES_DENIED_WRITE, allocateGuestPromo, normalizePrices, parsePriceInput, priceOfMatch, playerPromoKey, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, splitPaymentAcross } from './prices.js';
+import { PRICES_DENIED_WRITE, allocateGuestPromo, guestPromoCap, normalizePrices, parsePriceInput, priceOfMatch, playerPromoKey, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, splitPaymentAcross } from './prices.js';
 import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v319';
+const APP_VERSION = 'f7c-v320';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2971,6 +2971,7 @@ function renderMatch(id) {
     ${readOnly ? '<p class="hint" id="match-readonly">Solo lectura. No podés anotar ni cambiar este partido.</p>' : ''}
     ${reminderBanners([m])}
     ${readOnly || m.cancelled ? '' : '<button type="button" class="btn block remind-open" id="btn-remind">Enviar recordatorios</button>'}
+    ${!readOnly && !m.cancelled && simultaneousMatches(m).length ? '<button type="button" class="btn block swap-open" id="btn-swap">Mover jugadores a otro partido</button>' : ''}
     <h2 class="section">Jugadores</h2>
     <ul class="slots" id="slots">${slots.join('')}</ul>
     ${waitingSection(m, everyone.length >= cap, readOnly)}
@@ -2985,6 +2986,11 @@ function renderMatch(id) {
     </div></div>`)) return;
 
   if ($('#btn-remind')) $('#btn-remind').onclick = () => openReminders(m);
+  if ($('#btn-swap')) $('#btn-swap').onclick = () => {
+    const others = simultaneousMatches(m);
+    if (others.length === 1) openSwapSheet(m.id, others[0].id);
+    else if (others.length > 1) openSwapChooser(m, others);
+  };
   bindReminderBanners();
   bindCompensation($('#view'));
   if ($('#btn-add-player')) $('#btn-add-player').onclick = (event) => {
@@ -3767,6 +3773,203 @@ async function shareApp() {
 }
 
 /* ───────── sheet (dialog) ───────── */
+/* ───────── v320: mover e intercambiar jugadores entre partidos simultáneos ───────── */
+const swapClock = (t) => { const s = String(t || '').trim(); return s.length === 4 ? '0' + s : s; };
+/** Otros partidos del mismo día, hora y sede donde el usuario puede anotar (participa como organizador). */
+function simultaneousMatches(m) {
+  if (!m || m.cancelled === true) return [];
+  const uid = actor().uid;
+  if (!canAdd(m, uid)) return [];
+  return knownMatches()
+    .filter((other) => other && other.id !== m.id && other.cancelled !== true
+      && other.date === m.date && swapClock(other.time) === swapClock(m.time)
+      && matchVenueId(other) === matchVenueId(m) && canAdd(other, uid))
+    .sort((a, b) => String(courtLabel(a) || '').localeCompare(String(courtLabel(b) || ''), 'es', { numeric: true }) || String(a.id).localeCompare(String(b.id)));
+}
+function swapMatchTitle(m, index = 0) {
+  return courtLabel(m) || (m?.note ? String(m.note) : `Partido ${index + 1}`);
+}
+function openSwapChooser(m, others) {
+  openSheet(`<h3>Mover jugadores</h3><p class="hint">${esc(fmtWhen(m))} · Elegí con qué partido querés mover o intercambiar jugadores.</p>
+    <div class="swap-choices">${others.map((other, i) => `<button type="button" class="btn block" data-swap-with="${esc(other.id)}">${esc(swapMatchTitle(m, 0))} ↔ ${esc(swapMatchTitle(other, i + 1))}</button>`).join('')}</div>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button></div>`);
+  sheet.querySelectorAll('[data-swap-with]').forEach((btn) => {
+    btn.onclick = () => openSwapSheet(m.id, btn.dataset.swapWith);
+  });
+}
+function openSwapSheet(leftId, rightId) {
+  const left = matchById(leftId);
+  const right = matchById(rightId);
+  if (!left || !right) return;
+  const selected = { left: new Set(), right: new Set() };
+  const sideOf = (matchId) => (matchId === left.id ? 'left' : 'right');
+  const title = { left: swapMatchTitle(left, 0), right: swapMatchTitle(right, 1) };
+  if (title.left === title.right) { title.left = `${title.left} (1)`; title.right = `${title.right} (2)`; }
+  const listOf = (match) => playersOf(match.id);
+  const rowHtml = (p, side, i) => `<li class="swap-row${selected[side].has(p.id) ? ' checked' : ''}" data-swap-player="${esc(p.id)}" data-side="${side}">
+      <input type="checkbox" class="swap-cb" tabindex="-1" data-swap-check="${esc(p.id)}" aria-label="Marcar ${esc(shownName(p))}"${selected[side].has(p.id) ? ' checked' : ''}>
+      <span class="swap-num">${i + 1}</span>
+      <span class="swap-name${suspendedClass(p)}">${suspendedName(p, shownName(p))}</span>
+    </li>`;
+  const colHtml = (match, side) => {
+    const list = listOf(match);
+    return `<div class="swap-col swap-${side}" data-swap-col="${side}" data-match="${esc(match.id)}">
+      <div class="swap-colh"><span class="swap-dot"></span><span class="swap-colname">${esc(title[side])}</span> <span class="swap-count">(${list.length}/${capOf(match)})</span></div>
+      <ul class="swap-list">${list.map((p, i) => rowHtml(p, side, i)).join('') || '<li class="swap-empty muted">Sin jugadores</li>'}</ul>
+    </div>`;
+  };
+  openSheet(`<div class="swap-sheet" id="swap-sheet">
+    <h3>Mover jugadores</h3>
+    <p class="hint">${esc(fmtWhen(left))} · Marcá jugadores y tocá el botón, o arrastrá un jugador a la otra columna (si lo soltás sobre otro jugador, se intercambian).</p>
+    <div class="swap-cols" id="swap-cols">${colHtml(left, 'left')}${colHtml(right, 'right')}</div>
+    <div class="swap-bar">
+      <div class="swap-marked" id="swap-marked"></div>
+      <div class="err" id="swap-err"></div>
+      <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button><button type="button" class="btn primary" id="swap-go" hidden></button></div>
+    </div>
+  </div>`);
+  const root = $('#swap-sheet');
+  const paintBar = () => {
+    const l = selected.left.size;
+    const r = selected.right.size;
+    const go = $('#swap-go');
+    const marked = $('#swap-marked');
+    if (marked) marked.innerHTML = `<span>${esc(title.left)}: <b>${l}</b> ${l === 1 ? 'marcado' : 'marcados'}</span><span>${esc(title.right)}: <b>${r}</b> ${r === 1 ? 'marcado' : 'marcados'}</span>`;
+    if (!go) return;
+    go.hidden = !(l || r);
+    if (l && r) go.textContent = `⇄ Intercambiar (${l} ↔ ${r})`;
+    else if (l) go.textContent = 'Pasar →';
+    else if (r) go.textContent = '← Pasar';
+  };
+  const repaint = () => {
+    const cols = $('#swap-cols');
+    if (!cols) return;
+    // Si alguien ya no está (lo movió otro), sale de la selección.
+    for (const side of ['left', 'right']) {
+      const ids = new Set(listOf(side === 'left' ? left : right).map((p) => p.id));
+      for (const id of [...selected[side]]) if (!ids.has(id)) selected[side].delete(id);
+    }
+    cols.innerHTML = colHtml(matchById(left.id) || left, 'left') + colHtml(matchById(right.id) || right, 'right');
+    bindRows();
+    paintBar();
+  };
+  let busy = false;
+  const applyMoves = async (moves, okMsg) => {
+    if (busy || !moves.length) return;
+    busy = true;
+    const err = $('#swap-err');
+    if (err) err.textContent = '';
+    try {
+      await app.store.movePlayersBetweenMatches(moves, app.who);
+      selected.left.clear();
+      selected.right.clear();
+      if (okMsg) toast(okMsg);
+    } catch (error) {
+      const text = error?.code === 'swap-invalid' || error?.code === 'already-in-match' ? error.message : '';
+      if (text && $('#swap-err')) $('#swap-err').textContent = text;
+      else toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
+    } finally {
+      busy = false;
+      if ($('#swap-sheet')) repaint();
+    }
+  };
+  const go = $('#swap-go');
+  if (go) go.onclick = () => {
+    const moves = [
+      ...[...selected.left].map((id) => ({ id, to: right.id })),
+      ...[...selected.right].map((id) => ({ id, to: left.id })),
+    ];
+    const l = selected.left.size;
+    const r = selected.right.size;
+    const msg = l && r ? 'Jugadores intercambiados' : 'Jugadores pasados';
+    applyMoves(moves, msg);
+  };
+  function bindRows() {
+    root.querySelectorAll('.swap-row[data-swap-player]').forEach((row) => {
+      const id = row.dataset.swapPlayer;
+      const side = row.dataset.side;
+      row.addEventListener('click', (event) => {
+        if (row.dataset.dragged === '1') { row.dataset.dragged = ''; return; }
+        if (selected[side].has(id)) selected[side].delete(id);
+        else selected[side].add(id);
+        const on = selected[side].has(id);
+        row.classList.toggle('checked', on);
+        const cb = row.querySelector('.swap-cb');
+        if (cb) cb.checked = on;
+        paintBar();
+        event.preventDefault();
+      });
+      bindDrag(row, id, side);
+    });
+  }
+  function bindDrag(row, id, side) {
+    let start = null;
+    let ghost = null;
+    let dragging = false;
+    const clearMarks = () => root.querySelectorAll('.swap-drop, .swap-drop-col').forEach((el) => el.classList.remove('swap-drop', 'swap-drop-col'));
+    const targetAt = (x, y) => {
+      if (ghost) ghost.style.visibility = 'hidden';
+      const el = document.elementFromPoint(x, y);
+      if (ghost) ghost.style.visibility = '';
+      const col = el?.closest?.('[data-swap-col]');
+      if (!col || !root.contains(col) || col.dataset.swapCol === side) return null;
+      const overRow = el.closest('[data-swap-player]');
+      return { col, row: overRow && col.contains(overRow) ? overRow : null };
+    };
+    const finish = () => {
+      if (ghost) ghost.remove();
+      ghost = null;
+      dragging = false;
+      start = null;
+      row.classList.remove('dragging');
+      clearMarks();
+    };
+    row.addEventListener('pointerdown', (event) => {
+      if (event.button != null && event.button !== 0) return;
+      start = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    });
+    row.addEventListener('pointermove', (event) => {
+      if (!start || event.pointerId !== start.id) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < 10) return;
+        dragging = true;
+        row.classList.add('dragging');
+        try { row.setPointerCapture(event.pointerId); } catch { /* sin captura */ }
+        ghost = document.createElement('div');
+        ghost.className = 'swap-ghost';
+        ghost.textContent = row.querySelector('.swap-name')?.textContent || '';
+        document.body.appendChild(ghost);
+      }
+      event.preventDefault();
+      ghost.style.left = `${event.clientX + 8}px`;
+      ghost.style.top = `${event.clientY + 8}px`;
+      clearMarks();
+      const target = targetAt(event.clientX, event.clientY);
+      if (target?.row) target.row.classList.add('swap-drop');
+      else if (target?.col) target.col.classList.add('swap-drop-col');
+    });
+    const end = (event) => {
+      if (!start || event.pointerId !== start.id) return;
+      if (!dragging) { start = null; return; }
+      const target = targetAt(event.clientX, event.clientY);
+      row.dataset.dragged = '1';
+      setTimeout(() => { row.dataset.dragged = ''; }, 300);
+      finish();
+      if (!target) return;
+      const dest = side === 'left' ? right : left;
+      const moves = [{ id, to: dest.id }];
+      if (target.row) moves.push({ id: target.row.dataset.swapPlayer, to: side === 'left' ? left.id : right.id });
+      applyMoves(moves, target.row ? 'Jugadores intercambiados' : 'Jugador pasado');
+    };
+    row.addEventListener('pointerup', end);
+    row.addEventListener('pointercancel', () => { if (dragging) row.dataset.dragged = '1'; finish(); });
+  }
+  bindRows();
+  paintBar();
+}
+
 const sheet = $('#sheet');
 const tabbar = $('#tabbar');
 const tabSlot = $('#tab-slot');
@@ -9171,10 +9374,12 @@ function openPaymentForm(m, p, opts = {}) {
       return priceOfMatch(matches.find((item) => item.id === person.matchId) || m, prices);
     };
     const owed = roundMoney(guestPayees().reduce((sum, person) => sum + (amountOwed(person, opts) > 0 ? realPrice(person) : 0), 0));
+    // v320: con «Cancelar primero las deudas más viejas» también tildado, se suman las deudas viejas del anfitrión.
+    const oldOwed = bothOn() ? oldDebtsOnly().reduce((sum, row) => sum + (Number(row.owed) || 0), 0) : 0;
     const others = roundMoney([form.cash, form.transfer, form.pending, form.fromCredit]
       .filter((field) => field && field !== input)
       .reduce((sum, field) => { const read = readMoney(field.value); return sum + (read.ok ? read.amount : 0); }, 0));
-    const left = roundMoney(owed - others);
+    const left = roundMoney(owed + oldOwed - others);
     return left > 0 ? left : null;
   };
   const suggestedAmount = (input) => {
@@ -9250,7 +9455,7 @@ function openPaymentForm(m, p, opts = {}) {
     const box = $('#pay-over');
     if (!box) return;
     if (splitBox?.checked && guestsOf(m.id, p.id).length) {
-      const plan = guestSplit();
+      const plan = bothOn() ? combinedPlan()?.split : guestSplit();
       const notes = plan ? leftoverNotes(plan) : [];
       const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
       box.hidden = !(extra > 0);
@@ -9324,6 +9529,16 @@ function openPaymentForm(m, p, opts = {}) {
     const preview = $('#pay-oldest-preview');
     if (!preview) return;
     if (!oldestBox?.checked || debts.length < 2) { preview.hidden = true; preview.innerHTML = ''; return; }
+    if (bothOn()) {
+      const both = combinedPlan();
+      if (!both) { preview.hidden = true; return; }
+      const oldRows = both.old.rows;
+      const oldLines = oldRows.map((row) => '<li><span>' + esc(row.label) + '</span><b>' + esc(formatARS(row.applied)) + '</b></li>').join('');
+      const oldEmpty = oldRows.length ? '' : '<p class="hint">Con ese monto no se cubre ninguna deuda vieja.</p>';
+      preview.hidden = false;
+      preview.innerHTML = '<p class="hint" id="pay-both-old">1. Primero las deudas más viejas de ' + esc(shownName(p)) + '.</p><ul class="pay-split-preview">' + oldLines + '</ul>' + oldEmpty;
+      return;
+    }
     const plan = oldestPlan();
     if (!plan) { preview.hidden = true; return; }
     // v300e: el efectivo y la transferencia que sobran quedan como saldo a favor con el organizador que anotó al jugador:
@@ -9337,6 +9552,52 @@ function openPaymentForm(m, p, opts = {}) {
     const empty = plan.rows.length ? '' : '<p class="hint">Con ese monto no se cubre ninguna deuda.</p>';
     preview.hidden = false;
     preview.innerHTML = `<p class="hint">Primero los partidos más viejos.</p><ul class="pay-split-preview">${lines}</ul>${empty}${extra}`;
+  };
+  // v320: «Cancelar primero las deudas más viejas» y «Dividir el pago entre él y sus invitados» juntos.
+  // Primero se cancelan las deudas viejas solo del anfitrión (partidos anteriores al actual, sin contar los
+  // partidos que cubre el reparto de hoy, por ejemplo la promo del día); con lo que queda se reparte entre
+  // el anfitrión y sus invitados en el partido actual; lo que sobra queda como saldo a favor del anfitrión.
+  const bothOn = () => oldestBox?.checked === true && splitBox?.checked === true
+    && debtsOf().length >= 2 && guestsOf(m.id, p.id).length > 0;
+  const oldDebtsOnly = () => {
+    const covered = new Set([p.id]);
+    for (const person of guestPayees()) {
+      covered.add(person.id);
+      const cap = guestPromoCap({ person, players: app.players, matches: knownMatches(), prices: livePrices(), roster: app.roster });
+      for (const row of cap.rows || []) if (row.player?.id) covered.add(row.player.id);
+    }
+    const clock = (value) => { const t = String(value || '').trim(); return t.length === 4 ? '0' + t : t; };
+    const curDate = String(m.date || '');
+    const curTime = clock(m.time);
+    return debtsOf().filter((row) => {
+      if (covered.has(row.id) || row.player?.matchId === m.id) return false;
+      const d = String(row.date || '');
+      if (d !== curDate) return d < curDate;
+      return clock(row.time) < curTime;
+    });
+  };
+  const combinedPlan = () => {
+    const cash = readMoney(form.cash.value);
+    const transfer = readMoney(form.transfer.value);
+    const pending = readMoney(form.pending.value);
+    const credit = readMoney(form.fromCredit.value);
+    if (!cash.ok || !transfer.ok || !pending.ok || !credit.ok) return null;
+    const old = settleOldestDebts({
+      cash: cash.amount, transfer: transfer.amount, pending: pending.amount, credit: credit.amount,
+      debts: oldDebtsOnly(),
+    });
+    const split = allocateGuestPromo({
+      people: guestPayees(),
+      players: app.players,
+      roster: app.roster,
+      matches: knownMatches(),
+      prices: livePrices(),
+      cash: old.cashLeft,
+      transfer: old.transferLeft,
+      pending: old.pendingLeft,
+      credit: old.creditLeft,
+    });
+    return { old, split };
   };
   const guestPayees = () => [p, ...guestsOf(m.id, p.id).slice().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || String(a.id).localeCompare(String(b.id)))];
   const guestSplit = () => {
@@ -9363,8 +9624,10 @@ function openPaymentForm(m, p, opts = {}) {
     const preview = $('#pay-split-preview');
     if (!preview) return;
     if (!splitBox?.checked || !guests.length) { preview.hidden = true; preview.innerHTML = ''; return; }
-    const plan = guestSplit();
+    const both = bothOn();
+    const plan = both ? combinedPlan()?.split : guestSplit();
     if (!plan) { preview.hidden = true; return; }
+    const step = both ? '<p class="hint" id="pay-both-split">2. Después, lo que queda se divide entre él y sus invitados en este partido.</p>' : '';
     const lines = plan.rows.map((row) => {
       const bits = [];
       if (row.cash > 0) bits.push(`Efectivo ${formatARS(row.cash)}`);
@@ -9379,11 +9642,10 @@ function openPaymentForm(m, p, opts = {}) {
     const pendingNote = plan.pendingLeft > 0 ? `<p class="hint">Sobra ${esc(formatARS(plan.pendingLeft))} de transfiere después: no queda como saldo porque todavía no se cobró.</p>` : '';
     const unusedCredit = plan.creditLeft > 0 ? `<p class="hint">Sobra ${esc(formatARS(plan.creditLeft))} de crédito: no se descuenta.</p>` : '';
     preview.hidden = false;
-    preview.innerHTML = `<ul class="pay-split-preview">${lines}</ul>${extra}${pendingNote}${unusedCredit}`;
+    preview.innerHTML = `${step}<ul class="pay-split-preview">${lines}</ul>${extra}${pendingNote}${unusedCredit}`;
   };
   if (splitBox) {
     splitBox.onchange = () => {
-      if (splitBox.checked && oldestBox) oldestBox.checked = false;
       paintGuestSplit();
       paintOldest();
       paintPromoSplit();
@@ -9396,7 +9658,6 @@ function openPaymentForm(m, p, opts = {}) {
   }
   if (oldestBox) {
     oldestBox.onchange = () => {
-      if (oldestBox.checked && splitBox) splitBox.checked = false;
       paintGuestSplit();
       paintOldest();
       paintPromoSplit();
@@ -9551,6 +9812,112 @@ function openPaymentForm(m, p, opts = {}) {
         : savePayments(entries, okMsg);
       leave(job);
     };
+    if (bothOn()) {
+      const both = combinedPlan();
+      if (!both) { $('#pay-err').textContent = 'Revisá los montos.'; return; }
+      const oldRows = both.old.rows;
+      const splitPlan = both.split;
+      const splitRows = (splitPlan?.rows || []).filter((row) => row.cash + row.transfer + row.pending + row.credit > 0);
+      if (!oldRows.length && !splitRows.length) { $('#pay-err').textContent = 'Con ese monto no se cubre ninguna deuda.'; return; }
+      const entries = oldRows.map((row) => {
+        const prev = paymentParts(row.player);
+        const { cash, transfer, credit: creditAmt, pending: pendingAmt } = partsAfterOldDebt(prev, { ...row, keepPending: otherPending(row.player) });
+        const keepParts = row.transfer === 0 && Array.isArray(row.player.transferParts) && row.player.transferParts.length > 1;
+        return {
+          id: row.player.id,
+          input: {
+            ...payInput({ cash, transfer, pending: pendingAmt, credit: creditAmt }),
+            cashTo: cash > 0 ? named(row.cash > 0 ? form.cashTo.value : (row.player.cashTo || form.cashTo.value)) : null,
+            transferTo: transfer > 0 ? named(row.transfer > 0 ? form.transferTo.value : (row.player.transferTo || form.transferTo.value)) : null,
+            pendingTo: pendingAmt > 0 ? named(row.pending > 0 ? form.pendingTo.value : (row.player.pendingTo || form.pendingTo.value)) : null,
+            creditTo: creditAmt > 0 ? creditTo : null,
+            transferParts: keepParts ? row.player.transferParts : null,
+          },
+        };
+      });
+      for (const row of splitRows) {
+        const targets = row.matches?.length ? row.matches : [{ player: row.person, cash: row.cash, transfer: row.transfer, pending: row.pending, credit: row.credit }];
+        for (const share of targets) {
+          if (!(share.cash + share.transfer + share.pending + share.credit > 0)) continue;
+          if (entries.some((entry) => entry.id === share.player.id)) continue;
+          entries.push({ id: share.player.id, input: payInput(share) });
+        }
+      }
+      if (!entries.length) { $('#pay-err').textContent = 'Con ese monto no se cubre ninguna deuda.'; return; }
+      const notes = leftoverNotes(splitPlan);
+      const grants = [];
+      for (const item of notes) {
+        const found = creditRecipient(p, m);
+        if (!found.uid) { $('#pay-err').textContent = 'No encuentro al organizador que anotó al jugador para dejarle lo que sobra.'; return; }
+        grants.push({
+          personKey: creditKeyFor(p, found.uid),
+          organizerUid: found.uid,
+          organizerName: found.name,
+          name: p.name,
+          delta: item.amount,
+        });
+      }
+      const people = entries.map((entry) => app.players.find((item) => item.id === entry.id)).filter(Boolean);
+      const summary = [settlementSummary(oldRows), splitRows.length ? 'Pago dividido' : ''].filter(Boolean).join('. ');
+      if (grants.length) {
+        if (grants.some((grant) => !grant.personKey)) {
+          $('#pay-err').textContent = 'No se puede guardar el saldo sin identificar al jugador.';
+          return;
+        }
+        const extra = roundMoney(notes.reduce((sum, item) => sum + item.amount, 0));
+        const bits = notes.map((item) => `${formatARS(item.amount)} quedan como saldo a favor con ${item.name}`).join(' y ');
+        const ask = document.createElement('div');
+        ask.id = 'pay-over-ask';
+        ask.innerHTML = `<p class="hint">${esc(`Paga ${formatARS(extra)} de más. ¿Guardar y ${bits}?`)}</p><div class="sheet-actions"><button type="button" class="btn" id="pay-over-no">Cancelar</button><button type="button" class="btn primary" id="pay-over-yes">Sí</button></div>`;
+        const dock = form.querySelector(':scope > .sheet-actions');
+        if (dock) form.insertBefore(ask, dock);
+        else form.appendChild(ask);
+        const overInfo = $('#pay-over');
+        const infoWasHidden = overInfo ? overInfo.hidden : true;
+        if (dock) dock.hidden = true;
+        if (overInfo) overInfo.hidden = true;
+        const yes = await new Promise((resolve) => {
+          const done = (ok) => {
+            form.removeEventListener('input', onEdit, true);
+            form.removeEventListener('change', onEdit, true);
+            ask.remove();
+            if (dock) dock.hidden = false;
+            if (overInfo && !ok) overInfo.hidden = infoWasHidden;
+            resolve(ok);
+          };
+          const onEdit = (event) => { if (event.target !== ask && !ask.contains(event.target)) done(false); };
+          form.addEventListener('input', onEdit, true);
+          form.addEventListener('change', onEdit, true);
+          $('#pay-over-yes').onclick = () => done(true);
+          $('#pay-over-no').onclick = () => done(false);
+        });
+        if (!yes) return;
+      }
+      const delta = creditDelta(people, entries);
+      if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
+        $('#pay-err').textContent = 'No alcanza el saldo a favor.';
+        return;
+      }
+      if ((delta || grants.length) && !personKey(p, app.players)) {
+        $('#pay-err').textContent = 'No se puede descontar el crédito sin identificar al jugador.';
+        return;
+      }
+      const moves = mergeCreditMoves([...(delta ? [creditMoveFor(p, delta)] : []), ...grants]);
+      const msg = [summary, ...notes.map((item) => item.text)].filter(Boolean).join('. ').replace(/\.\./g, '.');
+      if (grants.length) {
+        const job = (async () => {
+          await applyPaySave(entries, moves);
+          for (const grant of grants) {
+            await app.store.recordCreditLoad({ match: null, player: { ...p, creditTo: grant.organizerName }, amount: grant.delta, solo: true });
+          }
+        })();
+        leave(run(job, msg));
+        return;
+      }
+      const job = moves.length ? savePaymentsSpendingCredit(entries, msg, moves) : savePayments(entries, msg);
+      leave(job);
+      return;
+    }
     if (oldestBox?.checked && debtsOf().length >= 2) {
       const plan = oldestPlan();
       const rows = plan?.rows || [];

@@ -2935,6 +2935,41 @@ export class LocalStore {
     localStorage.setItem(this.key, JSON.stringify(db));
     this._emit();
   }
+
+  /**
+   * v320: pasa o intercambia jugadores entre dos partidos simultáneos (misma fecha, hora y sede).
+   * moves: [{ id, to }]. Cambia solo matchId del jugador (y su guardia de teléfono y la tarjeta de
+   * confirmación, que llevan el partido); pago, estado, invitado/anfitrión, etc. quedan igual.
+   */
+  async movePlayersBetweenMatches(moves, who = '') {
+    const db = this._load();
+    const players = dbPlayers(db);
+    const matches = dbMatches(db);
+    const rosterKey = (rid) => String((db.roster || {})[String(rid || '')]?.phoneKey || '');
+    const plan = planPlayerMoves({ moves, players, matches, rosterKey });
+    const now = Date.now();
+    for (const mv of plan.moved) {
+      const row = db.players[mv.id];
+      row.matchId = mv.to.id;
+      row.matchDate = mv.to.date || row.matchDate || '';
+      row.updatedAt = now;
+      if (who) row.updatedBy = who;
+    }
+    for (const matchId of plan.matchIds) {
+      const match = db.matches[matchId];
+      if (!match) continue;
+      let teams = match.teams;
+      let changed = false;
+      for (const mv of plan.moved) {
+        if (mv.from.id !== matchId || !teams) continue;
+        const next = dropPlayer(teams, mv.id);
+        if (next.changed) { teams = next.teams; changed = true; }
+      }
+      if (changed) match.teams = teams;
+    }
+    this._save(db);
+    return plan.moved.length;
+  }
 }
 
 /** v301: el aviso al organizador (signupPings) es de mejor esfuerzo, pero un fallo queda en la consola. */
@@ -2957,6 +2992,65 @@ function assertRosterDeletable(store, person, players, matches, credits, prices)
 
 function isOwnUserDoc(segments, uid) {
   return !!uid && Array.isArray(segments) && segments.length === 2 && segments[0] === 'users' && segments[1] === uid;
+}
+
+/**
+ * v320: valida y arma el plan para pasar o intercambiar jugadores entre dos partidos simultáneos.
+ * moves: [{ id, to }] (to = id del partido destino). Devuelve los jugadores movidos con su partido
+ * de origen y destino. Tira error con mensaje claro si algo no se puede.
+ */
+function planPlayerMoves({ moves, players, matches, rosterKey = () => '' }) {
+  const fail = (message, code = 'swap-invalid') => Object.assign(new Error(message), { code });
+  const list = (moves || []).filter((mv) => mv && mv.id && mv.to);
+  if (!list.length) throw fail('No hay jugadores para mover.');
+  const byId = new Map((players || []).map((p) => [p.id, p]));
+  const matchById = new Map((matches || []).map((m) => [m.id, m]));
+  const moved = [];
+  const seen = new Set();
+  for (const mv of list) {
+    if (seen.has(mv.id)) continue;
+    seen.add(mv.id);
+    const player = byId.get(mv.id);
+    if (!player) throw fail('Uno de los jugadores ya no está.');
+    const from = matchById.get(player.matchId);
+    const to = matchById.get(mv.to);
+    if (!from || !to) throw fail('Uno de los partidos ya no está.');
+    if (from.id === to.id) continue;
+    if (player.waiting === true || player.noPlay === true) throw fail('Solo se pueden mover jugadores de la lista del partido.');
+    moved.push({ id: player.id, player, from, to });
+  }
+  if (!moved.length) throw fail('No hay jugadores para mover.');
+  const matchIds = [...new Set(moved.flatMap((mv) => [mv.from.id, mv.to.id]))];
+  if (matchIds.length !== 2) throw fail('Solo se pueden mover jugadores entre dos partidos.');
+  const [a, b] = matchIds.map((id) => matchById.get(id));
+  const venue = (m) => String(m?.venueId || 'colegiales');
+  const clock = (t) => { const s = String(t || '').trim(); return s.length === 4 ? '0' + s : s; };
+  if (a.date !== b.date || clock(a.time) !== clock(b.time) || venue(a) !== venue(b)) {
+    throw fail('Los partidos tienen que ser el mismo día, a la misma hora y en la misma sede.');
+  }
+  if (a.cancelled === true || b.cancelled === true) throw fail('Uno de los partidos está cancelado.');
+  // Después del movimiento, nadie puede quedar dos veces en el mismo partido.
+  const finalMatch = new Map((players || []).map((p) => [p.id, p.matchId]));
+  for (const mv of moved) finalMatch.set(mv.id, mv.to.id);
+  const keysOf = (p) => {
+    const keys = [];
+    if (p?.rosterId) keys.push('r:' + p.rosterId);
+    const k = guardKeyFor(p, rosterKey(p?.rosterId));
+    if (k) keys.push('k:' + k);
+    return keys;
+  };
+  for (const mv of moved) {
+    const mine = keysOf(mv.player);
+    if (!mine.length) continue;
+    for (const other of players || []) {
+      if (other.id === mv.id || finalMatch.get(other.id) !== mv.to.id) continue;
+      const theirs = keysOf(other);
+      if (mine.some((k) => theirs.includes(k))) {
+        throw fail(`${mv.player.name || 'Ese jugador'} ya está en el otro partido.`, 'already-in-match');
+      }
+    }
+  }
+  return { moved, matchIds };
 }
 
 /* ───────────── Firebase / Firestore ───────────── */
@@ -8779,6 +8873,104 @@ export class FirebaseStore {
     const { doc, deleteDoc } = this.fs;
     await deleteDoc(doc(this.db, 'expenses', id));
   }
+  /**
+   * v320: pasa o intercambia jugadores entre dos partidos simultáneos, todo en una transacción.
+   * Cambia solo el partido del jugador (matchId): pago, estado, invitado/anfitrión, etc. quedan igual.
+   * Acompaña la guardia de teléfono y la tarjeta de confirmación (llevan el partido), saca al jugador
+   * de los equipos del partido de origen y ajusta playerCount de los dos partidos.
+   */
+  async movePlayersBetweenMatches(moves, who = '') {
+    const { doc, runTransaction } = this.fs;
+    const ids = [...new Set((moves || []).map((mv) => mv?.id).filter(Boolean))];
+    if (!ids.length) throw Object.assign(new Error('No hay jugadores para mover.'), { code: 'swap-invalid' });
+    const cached = (id) => (this.state.players || []).find((item) => item.id === id) || null;
+    await runTransaction(this.db, async (tx) => {
+      const playerSnaps = new Map();
+      for (const id of ids) playerSnaps.set(id, await tx.get(doc(this.db, 'players', id)));
+      const players = [];
+      for (const [id, snap] of playerSnaps) if (snap.exists()) players.push({ id, ...snap.data() });
+      const matchIds = new Set();
+      for (const p of players) matchIds.add(p.matchId);
+      for (const mv of moves || []) if (mv?.to) matchIds.add(mv.to);
+      const matchSnaps = new Map();
+      for (const id of matchIds) matchSnaps.set(id, await tx.get(doc(this.db, 'matches', id)));
+      const matches = [...matchSnaps].filter(([, snap]) => snap.exists()).map(([id, snap]) => ({ id, ...snap.data() }));
+      // Para saber si la misma persona ya está en el destino alcanza con lo cargado en la app
+      // (los dos partidos son del mismo día) más los jugadores que se mueven, leídos del servidor.
+      const known = new Map((this.state.players || []).map((p) => [p.id, p]));
+      for (const p of players) known.set(p.id, p);
+      const rosterKey = (rid) => this._rosterPhoneKey(rid);
+      const plan = planPlayerMoves({ moves, players: [...known.values()], matches, rosterKey });
+      const guardReads = [];
+      for (const mv of plan.moved) {
+        const key = guardKeyFor(mv.player, rosterKey(mv.player.rosterId));
+        if (!key) continue;
+        const oldId = phoneGuardId(mv.from.id, key);
+        const newId = phoneGuardId(mv.to.id, key);
+        const oldSnap = await tx.get(doc(this.db, GUARD_COLLECTION, oldId));
+        const newSnap = await tx.get(doc(this.db, GUARD_COLLECTION, newId));
+        guardReads.push({ mv, key, oldId, newId, oldSnap, newSnap });
+      }
+      const confirmReads = [];
+      for (const mv of plan.moved) {
+        const token = String(mv.player.confirmToken || '');
+        if (!token) continue;
+        const snap = await tx.get(doc(this.db, 'confirmations', token));
+        confirmReads.push({ mv, token, snap });
+      }
+      const now = Date.now();
+      // Guardias: primero se sacan las viejas y después se escriben las nuevas (en un intercambio,
+      // la guardia nueva de uno puede ser la vieja del otro solo si comparten número, que ya se rechazó).
+      const guardSets = [];
+      for (const g of guardReads) {
+        if (g.oldSnap.exists() && g.oldSnap.data()?.playerId === g.mv.id) tx.delete(doc(this.db, GUARD_COLLECTION, g.oldId));
+      }
+      for (const g of guardReads) {
+        if (g.newSnap.exists()) {
+          const owner = g.newSnap.data()?.playerId;
+          const ownerAfter = owner && owner !== g.mv.id ? plan.moved.find((mv) => mv.id === owner) : null;
+          const ownerLeaves = ownerAfter && ownerAfter.from.id === g.mv.to.id;
+          if (owner && owner !== g.mv.id && !ownerLeaves) {
+            const live = (this.state.players || []).find((p) => p.id === owner);
+            if (!live || live.matchId === g.mv.to.id) {
+              throw Object.assign(new Error(`${g.mv.player.name || 'Ese jugador'} ya está en el otro partido.`), { code: 'already-in-match' });
+            }
+          }
+        }
+        guardSets.push(g);
+      }
+      for (const g of guardSets) {
+        tx.set(doc(this.db, GUARD_COLLECTION, g.newId), phoneGuardDoc(g.mv.id, { ...g.mv.player, matchId: g.mv.to.id }, g.key, now));
+      }
+      for (const mv of plan.moved) {
+        const patch = { matchId: mv.to.id, matchDate: mv.to.date || mv.player.matchDate || '', updatedAt: now };
+        if (who) patch.updatedBy = who;
+        tx.update(doc(this.db, 'players', mv.id), patch);
+      }
+      for (const c of confirmReads) {
+        if (c.snap.exists()) tx.update(doc(this.db, 'confirmations', c.token), { matchId: c.mv.to.id });
+      }
+      for (const matchId of plan.matchIds) {
+        const snap = matchSnaps.get(matchId);
+        if (!snap?.exists()) continue;
+        const data = snap.data() || {};
+        const out = plan.moved.filter((mv) => mv.from.id === matchId && occupiesSpot(mv.player)).length;
+        const inn = plan.moved.filter((mv) => mv.to.id === matchId && occupiesSpot(mv.player)).length;
+        const patch = {};
+        if (Number.isInteger(data.playerCount)) patch.playerCount = Math.max(0, Math.min(500, data.playerCount - out + inn));
+        let teams = data.teams;
+        let changed = false;
+        for (const mv of plan.moved) {
+          if (mv.from.id !== matchId || !teams) continue;
+          const next = dropPlayer(teams, mv.id);
+          if (next.changed) { teams = next.teams; changed = true; }
+        }
+        if (changed) patch.teams = teams;
+        if (Object.keys(patch).length) tx.update(doc(this.db, 'matches', matchId), { ...patch, updatedAt: now });
+      }
+    });
+    return ids.length;
+  }
 }
 
 /** Une listas del mismo id. Las últimas claves de priority pisan a las anteriores. */
@@ -8796,6 +8988,7 @@ export function mergeDocsById(buckets, priority = []) {
     }
   }
   return [...byId.values()];
+
 }
 
 /** Store de localStorage, sin Firebase. Lo usa el modo demo y las pruebas. */

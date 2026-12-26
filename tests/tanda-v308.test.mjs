@@ -53,8 +53,8 @@ test('v308: filtro «Jugadores con crédito» al lado de «Jugadores con deuda»
   assert.equal(mine('r:jugDemo2'), 0);
 });
 
-test('v308: versión f7c-v319', () => {
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v319';"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v319';"));
-  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(page).includes('f7c-v319'), page);
+test('v308: versión f7c-v320', () => {
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v320';"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v320';"));
+  for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(page).includes('f7c-v320'), page);
 });
