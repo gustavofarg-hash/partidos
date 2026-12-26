@@ -11,6 +11,8 @@ import { rootInviterId } from './guests.js';
 export const LOG_LIMIT = 200;
 /** Días hacia atrás, sin contar hoy. El rango es ese día inclusive hasta hoy. */
 export const LOG_DAYS = 20;
+/** v319: registros que se suman cada vez que se llega al final de la lista (paginado con cursor). */
+export const LOG_PAGE = 50;
 
 const METHODS = {
   efectivo: 'Efectivo',
