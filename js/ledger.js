@@ -617,3 +617,39 @@ export function playerMoneyAll({ person, players, matches, prices, roster, staff
     text: [paidPart, owedPart].filter(Boolean).join(' · ') || 'Sin pagos cargados',
   };
 }
+
+/**
+ * v324: jugadores marcados «Transfiere después» (pendingTransfer > 0) en los partidos donde participa
+ * el organizador con sesión (`participates(match)`). Entran agendados, no agendados e invitados.
+ * Una fila por persona (misma clave que los resúmenes), con el total pendiente y sus partidos.
+ */
+export function pendingTransferPeople({ players, matches, roster, participates = null } = {}) {
+  const byId = new Map((matches || []).filter((match) => match?.id).map((match) => [match.id, match]));
+  const groups = new Map();
+  for (const player of players || []) {
+    if (!player || player.waiting === true) continue;
+    const pending = roundARS(paymentParts(player).pending);
+    if (!(pending > 0)) continue;
+    const match = byId.get(player.matchId);
+    if (!match || match.cancelled === true) continue;
+    if (typeof participates === 'function' && !participates(match)) continue;
+    const key = summaryKey(player, roster, players) || `id:${player.id || ''}`;
+    if (!groups.has(key)) groups.set(key, { key, players: [], rows: [], total: 0 });
+    const group = groups.get(key);
+    group.players.push(player);
+    const when = [numericDate(match.date), shortHour(match.time)].filter(Boolean).join(' · ');
+    group.rows.push({ matchId: match.id, playerId: player.id || '', date: match.date || '', time: match.time || '', owed: pending, text: `${when} · ${formatARS(pending)}` });
+    group.total = roundARS(group.total + pending);
+  }
+  const out = [];
+  for (const group of groups.values()) {
+    group.rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.matchId).localeCompare(String(b.matchId)));
+    const withRoster = group.players.find((player) => player.rosterId && (roster || []).some((person) => person.id === player.rosterId));
+    const saved = (withRoster && (roster || []).find((person) => person.id === withRoster.rosterId))
+      || (roster || []).find((person) => phoneIdentity(person) && group.players.some((player) => phoneIdentity(player) === phoneIdentity(person)))
+      || (roster || []).find((person) => group.players.some((player) => playerMatchesPerson(player, person)))
+      || null;
+    out.push({ key: group.key, rosterId: saved?.id || '', person: saved, player: withRoster || group.players[0], total: group.total, rows: group.rows });
+  }
+  return out;
+}
