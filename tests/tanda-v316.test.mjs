@@ -29,10 +29,10 @@ function installMemoryLocalStorage() {
 }
 
 // ---------- Versión ----------
-test('v316: la versión es f7c-v323 en sw, páginas y app', () => {
+test('v316: la versión es f7c-v324 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v323'), f + ' dice v316');
+    assert.ok(s.includes('f7c-v324'), f + ' dice v316');
     assert.ok(!s.includes('f7c-v315'), f + ' ya no dice v315');
   }
   assert.ok(sw.includes("'js/roster-filters.js'"), 'el módulo nuevo está en el precache');
@@ -397,7 +397,7 @@ test('v316: la lista usa filtros + orden juntos, pide el historial para contar y
   assert.ok(app.includes('const people = applyRosterFilters(base, {'));
   assert.ok(app.includes("suspended: (person) => fichaSuspended(person) !== '',"), 'Suspendidos = la misma marca roja de la app (suspensión vigente)');
   assert.ok(app.includes('const counts = sortsByPlayed(filters) ? rosterPlayedCounts(filters) : null;'));
-  assert.ok(app.includes("(r.name === 'roster' && (app.rosterDebtors === true || sortsByPlayed(app.rosterFilters)))) app.store.ensureData('history');"));
+  assert.ok(app.includes("(r.name === 'roster' && (app.rosterDebtors === true || app.rosterTransferLater === true || sortsByPlayed(app.rosterFilters)))) app.store.ensureData('history');"));
   assert.ok(app.includes('load.call(app.store, range.from, range.to)'), 'reusa loadStatsRange de Estadísticas');
   assert.ok(app.includes('data-roster-played="'));
   assert.ok(app.includes("'Cargando partidos jugados… el orden puede cambiar.'"));
