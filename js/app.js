@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v324';
+const APP_VERSION = 'f7c-v325';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1965,6 +1965,12 @@ function historyShown(matches) {
 function historyNearEnd() {
   if (route().name !== 'history' || !app.historyHasMore || app.historyLoading) return;
   if (app.store?.mode === 'firebase' && (app.history || []).some((match) => (app.rosterWatch || []).includes(match.date) && !(app.rosterCovered || []).includes(match.id))) return;
+  // v325: con «Partidos con deudores» no hay botón «Cargar más», así que sigue trayendo páginas solo,
+  // aunque la lista filtrada sea larga. Si falló la carga, no reintenta en loop (queda el aviso de error).
+  if (app.historyDebtors === true) {
+    if (!app.historyError) app.store.loadMoreHistory?.();
+    return;
+  }
   const scroller = document.scrollingElement || document.documentElement;
   const remain = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
   if (remain < 800) app.store.loadMoreHistory?.();
@@ -2621,6 +2627,10 @@ function renderHistory() {
     const prices = livePrices();
     past = past.filter((match) => organizerMatchDebt({ match, players: app.players, roster: app.roster, matches, prices, organizer, ...rosterGate() }).total > 0);
   }
+  // v325: con «Partidos con deudores» la lista queda corta y la carga automática sigue trayendo páginas
+  // (y los jugadores de cada una): mientras eso pasa no se muestra «Cargando jugadores…» ni «Cargar más»,
+  // y tampoco «Nada en ese filtro.» hasta que ya no quede nada por cargar.
+  const debtPending = debtOn && !app.historyError && (rosterWait || app.historyHasMore === true || app.historyLoading === true);
   const venueNarrow = !venues.all;
   const filtering = active || venueNarrow || debtOn;
   const emptyLead = venueNarrow && !(venues.selected || []).length
@@ -2644,11 +2654,11 @@ function renderHistory() {
     showCaption ? '<p class="hint" id="hist-caption">' + esc(caption) + '</p>' : '',
     app.historyError ? '<div class="banner error" id="hist-error">' + esc(app.historyError) + '</div>' : '',
     app.rosterError ? '<div class="banner error" id="roster-error">' + esc(app.rosterError) + '</div>' : '',
-    past.length ? '<ul class="match-list" id="list-history">' + historyWithCompensation(past) + '</ul>' : (rosterWait ? '' : (app.historyReady === false ? loadingHtml('hist-wait') : [
+    past.length ? '<ul class="match-list" id="list-history">' + historyWithCompensation(past) + '</ul>' : ((rosterWait || debtPending) ? '' : (app.historyReady === false ? loadingHtml('hist-wait') : [
       '<div class="empty" id="list-history"><div class="big">📅</div><p><b>' + esc(emptyLead) + '</b></p>',
       '<p class="small">' + (active ? 'Limpiar vuelve a los últimos 30.' : 'Cuando pase el día, el partido sale de Próximos partidos y queda acá.') + '</p></div>'].join(''))),
-    rosterWait ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : '',
-    app.historyHasMore ? '<button type="button" class="btn block" id="hist-more"' + (app.historyLoading ? ' disabled' : '') + '>' + (app.historyLoading ? 'Cargando…' : 'Cargar más') + '</button>' : '',
+    rosterWait && !debtOn ? '<p class="hint" id="hist-loading">Cargando jugadores…</p>' : '',
+    app.historyHasMore && !debtOn ? '<button type="button" class="btn block" id="hist-more"' + (app.historyLoading ? ' disabled' : '') + '>' + (app.historyLoading ? 'Cargando…' : 'Cargar más') + '</button>' : '',
   ].join('\n'))) return;
   $('#hist-filters-open').onclick = () => openHistoryFiltersSheet();
   bindCompensation($('#list-history'));

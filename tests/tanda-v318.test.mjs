@@ -22,13 +22,13 @@ const between = (src, start, end) => {
 };
 
 // ---------- Versión ----------
-test('v318: la versión es f7c-v324 en sw, páginas y app', () => {
+test('v318: la versión es f7c-v325 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v324'), f + ' dice v318');
+    assert.ok(s.includes('f7c-v325'), f + ' dice v318');
     assert.ok(!s.includes('f7c-v317'), f + ' ya no dice v317');
   }
-  assert.ok(sw.includes('f7c-v324'));
+  assert.ok(sw.includes('f7c-v325'));
 });
 
 test('v318: no cambian las reglas ni los índices de la base', () => {
