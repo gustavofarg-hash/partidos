@@ -176,7 +176,7 @@ test('CDA-54: el historial no se corre mientras cargan los jugadores', () => {
 
 test('CDA-55: con «Dividir…», Efectivo/Transferencia vacío propone lo que falta del grupo', () => {
   assert.match(app, /const guestSplitDefault = \(input\) => \{[\s\S]*?promoForPlayer\(\{ player: person[\s\S]*?amountOwed\(person, opts\) > 0 \? realPrice\(person\) : 0[\s\S]*?field !== input[\s\S]*?return left > 0 \? left : null;/);
-  assert.match(app, /if \(\(input === form\.cash \|\| input === form\.transfer\) && splitBox\?\.checked && guestsOf\(m\.id, p\.id\)\.length\) return guestSplitDefault\(input\);/);
+  assert.match(app, /if \(\(input === form\.cash \|\| input === form\.transfer \|\| input === form\.pending\) && splitBox\?\.checked && guestsOf\(m\.id, p\.id\)\.length\) return guestSplitDefault\(input\);/);
   assert.match(app, /const price = typeof amountFor === 'function' \? amountFor\(input\) : priceOfMatch\(m, livePrices\(\)\);\n\s+\/\/ v302[^\n]*\n\s+if \(price == null\) return;/);
 });
 
@@ -199,8 +199,8 @@ test('CDA-56: «Este mes jugó…» con la parte de la promo y su cartel; los to
   assert.match(app, /venues: app\.venues,\n\s+staff: [^\n]+\n\s+roster: app\.roster,\n\s+\}\);/);
 });
 
-test('versión f7c-v322; reglas y funciones sin cambios', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v322';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v322';/);
+test('versión f7c-v323; reglas y funciones sin cambios', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v323';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v323';/);
   for (const f of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.doesNotMatch(read(f), /f7c-v301/, f);
 });

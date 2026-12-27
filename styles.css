@@ -2194,3 +2194,153 @@ html.dark:root .badge.to-confirm {
 .swap-bar { margin-top: 10px; }
 .swap-marked { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
 .swap-bar .sheet-actions .btn.primary { flex: 1 1 auto; }
+
+/* v323: stepper de número de cancha (0 = vacío / sin asignar) */
+.court-stepper { justify-content: flex-start; gap: 12px; }
+.court-stepper .btn { min-width: 44px; min-height: 44px; font-size: 1.25rem; font-weight: 800; }
+.court-stepper .val { min-width: 4.5ch; text-align: center; font-variant-numeric: tabular-nums; }
+.court-stepper .val:empty::after { content: 'Sin asignar'; font-size: 0.875rem; font-weight: 500; color: var(--muted); }
+
+/* v323: botón volver discreto de Equipos solo visible en modo horizontal (landscape) */
+.teams-landscape-back { display: none; }
+
+/* v323: modo horizontal (landscape) a pantalla completa para Intercambiar jugadores y Equipos */
+@media (orientation: landscape) and (max-height: 560px) {
+  /* Intercambiar jugadores a pantalla completa */
+  dialog.sheet.sheet-swap-full,
+  dialog.sheet:has(#swap-sheet) {
+    padding: 0;
+    align-items: stretch;
+  }
+  dialog.sheet.sheet-swap-full > .tabbar,
+  dialog.sheet:has(#swap-sheet) > .tabbar {
+    display: none;
+  }
+  dialog.sheet.sheet-swap-full .sheet-body,
+  dialog.sheet:has(#swap-sheet) .sheet-body {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    padding: 6px max(12px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  dialog.sheet.sheet-swap-full .sheet-body::before,
+  dialog.sheet:has(#swap-sheet) .sheet-body::before {
+    display: none;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet,
+  dialog.sheet:has(#swap-sheet) #swap-sheet {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet h3,
+  dialog.sheet:has(#swap-sheet) #swap-sheet h3 {
+    font-size: 1rem;
+    margin: 0 0 2px;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .hint,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .hint {
+    font-size: 0.78rem;
+    margin: 0 0 6px;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .swap-cols,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .swap-cols {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 10px;
+    overflow: hidden;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .swap-col,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .swap-col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .swap-list,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .swap-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .swap-bar,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .swap-bar {
+    flex: 0 0 auto;
+    margin-top: 6px;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .swap-marked,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .swap-marked {
+    margin-bottom: 4px;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .sheet-actions,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .sheet-actions {
+    margin-top: 0;
+  }
+  dialog.sheet.sheet-swap-full #swap-sheet .sheet-actions .btn,
+  dialog.sheet:has(#swap-sheet) #swap-sheet .sheet-actions .btn {
+    min-height: 38px;
+    padding: 6px 12px;
+  }
+
+  /* Equipos a pantalla completa con tanteador arriba de todo */
+  html.view-teams .topstack,
+  html.view-teams .topbar,
+  html.view-teams .tabbar,
+  html.view-teams .detail-head,
+  html.view-teams #tanteador {
+    display: none !important;
+  }
+  html.view-teams main,
+  html.view-teams #view {
+    max-width: 100vw;
+    width: 100%;
+    margin: 0;
+    padding-top: 4px;
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+  }
+  html.view-teams .team-board {
+    position: relative;
+  }
+  html.view-teams .teams-landscape-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    top: 6px;
+    left: max(6px, env(safe-area-inset-left, 0px));
+    z-index: 30;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 1rem;
+    font-weight: 800;
+    opacity: 0.9;
+  }
+  html.view-teams .scoreboard {
+    margin-top: 0;
+    padding-left: 42px;
+    padding-right: 42px;
+  }
+  html.view-teams .team-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+  }
+  html.view-teams h2.section.team-heading {
+    top: 0;
+  }
+}

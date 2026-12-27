@@ -8,9 +8,9 @@ import { LocalStore } from '../js/store.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('versión f7c-v322', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v322'/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v322'/);
+test('versión f7c-v323', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v323'/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v323'/);
 });
 
 test('ítem 1: los dos checkboxes del Pago ya no se destildan entre sí y hay plan combinado', () => {
@@ -62,7 +62,7 @@ test('ítem 2: mover e intercambiar conserva el pago y solo cambia el partido', 
 test('ítem 2: botón debajo de recordatorios y sin «Limpiar»', () => {
   const app = read('js/app.js');
   const remind = app.indexOf('id="btn-remind">Enviar recordatorios');
-  const swap = app.indexOf('id="btn-swap">Mover jugadores a otro partido');
+  const swap = app.indexOf('id="btn-swap">⇄ Intercambiar jugadores');
   assert.ok(remind > 0 && swap > remind, 'el botón va debajo de Enviar recordatorios');
   assert.match(app, /'Pasar →'/);
   assert.match(app, /'← Pasar'/);
