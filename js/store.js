@@ -988,7 +988,7 @@ function olderLogFrom(range, olderAt) {
 }
 
 export class LocalStore {
-  constructor() { this.key = DEMO_STORAGE_KEY; this.mode = 'demo'; this.listeners = new Set(); this.actor = null; this._historyFilter = null; this._queryDay = todayISO(); this._logRange = weekRange(); }
+  constructor() { this.key = DEMO_STORAGE_KEY; this.mode = 'demo'; this.listeners = new Set(); this.actor = null; this._historyFilter = null; this._queryDay = todayISO(); this._logRange = { from: '', to: '' }; }
 
   setLogStaff(users) {
     const list = Array.isArray(users)
@@ -1014,7 +1014,7 @@ export class LocalStore {
     this._emit();
   }
   setLogRange(range) {
-    const next = range?.from && range?.to ? { from: range.from, to: range.to } : weekRange();
+    const next = { from: String(range?.from || '').trim(), to: String(range?.to || '').trim() };
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
     this._logOlder = [];
@@ -1025,17 +1025,18 @@ export class LocalStore {
    * v319: al llegar al final, suma los siguientes LOG_PAGE registros anteriores al último
    * cargado (cursor), sin volver a leer los que ya estaban. Devuelve { added, done }.
    */
-  async loadOlderLog() {
+  async loadOlderLog(range) {
     const db = this._load();
     const uid = this.actor?.uid || '';
     const matches = Object.entries(db.matches || {}).map(([id, m]) => ({ id, ...m }));
-    const { end } = rangeMillis(this._logRange || weekRange());
+    const activeRange = range && (range.from || range.to) ? range : (this._logRange || { from: '', to: '' });
+    const { end } = rangeMillis(activeRange);
     const all = Object.entries(db.log || {})
       .map(([id, row]) => ({ id, ...row }))
       .filter((row) => canSeeLog(row, uid, matches) && Number(row?.at || 0) <= end)
       .sort(logOrder);
     const loaded = mergeOlderLog(
-      all.filter((row) => inLogRange(row, this._logRange)).slice(0, this._logLimit || LOG_LIMIT),
+      all.filter((row) => inLogRange(row, activeRange)).slice(0, this._logLimit || LOG_LIMIT),
       this._logOlder || [],
     );
     const last = loaded[loaded.length - 1] || null;
@@ -3089,7 +3090,7 @@ export class FirebaseStore {
     this._rosterStartTimer = 0;
     this._rosterFallbackTimer = 0;
     this._rosterMaintTimer = 0;
-    this._logRange = weekRange();
+    this._logRange = { from: '', to: '' };
   }
   setHistoryFilter(filter) {
     this._historyFilter = filter && (filter.day || filter.from || filter.to) ? filter : null;
@@ -4587,7 +4588,7 @@ export class FirebaseStore {
     }
     // v253: hasta el primer snapshot de estas fechas, Registro dice «Cargando…».
     this.state.logReady = false;
-    const { start, end } = rangeMillis(this._logRange || weekRange());
+    const { start, end } = rangeMillis(this._logRange || {});
     const { collection, query, where, orderBy, limit, onSnapshot } = this.fs;
     const q = query(
       collection(this.db, 'log'),
@@ -5828,7 +5829,7 @@ export class FirebaseStore {
   _ids() { return new Set(this.state.matches.map((m) => m.id)); }
   _actor() { return { uid: this.actor?.uid || '', name: this.actor?.name || '' }; }
   setLogRange(range) {
-    const next = range?.from && range?.to ? { from: range.from, to: range.to } : weekRange();
+    const next = { from: String(range?.from || '').trim(), to: String(range?.to || '').trim() };
     if (this._logRange && this._logRange.from === next.from && this._logRange.to === next.to) return;
     this._logRange = next;
     // v319: otras fechas: se descartan las páginas anteriores cargadas con cursor.
@@ -5853,7 +5854,7 @@ export class FirebaseStore {
     if (!getDocs) return { added: 0, done: true };
     if (this.state.logReady === false || !this._logBase) return { added: 0, done: false };
     if (this._logOlderDone) return { added: 0, done: true };
-    const { start, end } = rangeMillis(this._logRange || weekRange());
+    const { start, end } = rangeMillis(this._logRange || {});
     const parts = [
       collection(this.db, 'log'),
       where('editors', 'array-contains-any', [uid, '*']),

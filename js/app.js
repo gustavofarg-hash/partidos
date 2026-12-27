@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v322';
+const APP_VERSION = 'f7c-v323';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1585,6 +1585,12 @@ function openOnUpcoming() {
   } catch { /* modo privado */ }
 }
 openOnUpcoming();
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const mqTeamsLand = window.matchMedia('(orientation: landscape) and (max-height: 560px)');
+  mqTeamsLand.addEventListener?.('change', (e) => {
+    if (e.matches && document.documentElement.classList.contains('view-teams')) window.scrollTo(0, 0);
+  });
+}
 
 /* ───────── render ───────── */
 function savedTab() {
@@ -1690,6 +1696,7 @@ function render() {
   }
   if (document.documentElement.classList.contains('signed-out')) unlockShell();
   const r = route();
+  document.documentElement.classList.toggle('view-teams', r.name === 'teams');
   if (document.documentElement.classList.contains('anon-lock')) {
     if (releaseAnonymousLock) return;
     if (r.name === 'profile' && playerLinkDenied(r.id)) {
@@ -2197,6 +2204,7 @@ function renderTeams(id) {
       ${readOnly ? '<p class="hint" id="teams-readonly">Solo lectura. No podés cambiar los equipos.</p>' : ''}
     </section>
     <div class="team-board" id="team-board">
+      <a class="btn teams-landscape-back" id="teams-landscape-back" href="#/partido/${encodeURIComponent(m.id)}" aria-label="Volver al partido">←</a>
       <h2 class="tanteador" id="tanteador">TANTEADOR</h2>
       <div class="scoreboard" id="scoreboard" aria-label="Tanteador">
         ${scoreSide('bib', 'Con pechera', score.bib)}
@@ -2869,7 +2877,7 @@ function renderMatch(id) {
   const m = matchById(id);
   if (!m) {
     if (app.matchMiss[id] === 'denied') {
-      replaceView(`<div class="empty" id="match-denied"><div class="big">🔒</div><p><b>No se pudo abrir este partido.</b></p><p class="small">${esc(RULES_MSG)}</p><p><a class="btn" href="#/historial">Volver al historial</a></p></div>`);
+      replaceView(`<div class="empty" id="match-denied"><div class="big">🔒</div><p><b>No se pudo abrir este partido.</b></p><p class="small">${esc(isAdminUser() ? RULES_MSG : DB_GENERIC)}</p><p><a class="btn" href="#/historial">Volver al historial</a></p></div>`);
       return;
     }
     if (app.matchMiss[id] !== 'done') {
@@ -2877,7 +2885,15 @@ function renderMatch(id) {
         app.matchMiss[id] = 'loading';
         Promise.resolve(app.store.ensureMatch?.(id)).then((result) => {
           app.matchMiss[id] = result === 'denied' ? 'denied' : 'done';
-          if (result === 'denied') showError(isAdminUser() ? RULES_MSG : DB_GENERIC);
+          if (result === 'denied' || result === 'hidden') {
+            if (result === 'denied' && isAdminUser()) showError(RULES_MSG);
+            const current = route();
+            if ((current.name === 'match' || current.name === 'teams') && current.id === id) {
+              history.replaceState(null, '', `${location.pathname}${location.search}#/`);
+              render();
+            }
+            return;
+          }
           const current = route();
           if (current.name === 'match' && current.id === id) render();
         });
@@ -2971,7 +2987,7 @@ function renderMatch(id) {
     ${readOnly ? '<p class="hint" id="match-readonly">Solo lectura. No podés anotar ni cambiar este partido.</p>' : ''}
     ${reminderBanners([m])}
     ${readOnly || m.cancelled ? '' : '<button type="button" class="btn block remind-open" id="btn-remind">Enviar recordatorios</button>'}
-    ${!readOnly && !m.cancelled && simultaneousMatches(m).length ? '<button type="button" class="btn block swap-open" id="btn-swap">Mover jugadores a otro partido</button>' : ''}
+    ${!readOnly && !m.cancelled && simultaneousMatches(m).length ? '<button type="button" class="btn block swap-open" id="btn-swap">⇄ Intercambiar jugadores</button>' : ''}
     <h2 class="section">Jugadores</h2>
     <ul class="slots" id="slots">${slots.join('')}</ul>
     ${waitingSection(m, everyone.length >= cap, readOnly)}
@@ -4086,6 +4102,7 @@ function liftTabs() {
 function openSheet(html, { locked = false } = {}) {
   sheetLocked = locked;
   restoreTabs();
+  sheet.classList.toggle('sheet-swap-full', html.includes('id="swap-sheet"'));
   sheet.innerHTML = `<div class="sheet-body">${html}</div>`;
   if (!sheet.open) sheet.showModal();
   liftTabs();
@@ -4166,6 +4183,7 @@ if (window.visualViewport) {
 }
 function closeSheet() { sheetLocked = false; if (sheet.open) sheet.close(); }
 sheet.addEventListener('close', () => {
+  sheet.classList.remove('sheet-swap-full');
   const body = sheet.querySelector('.sheet-body');
   if (!body) return;
   body.style.marginBottom = '';
@@ -4394,6 +4412,12 @@ function openSettings() {
   $('#set-logout').onclick = () => {
     closeSheet();
     if (isPlayerDeepLink(location.hash)) history.replaceState(null, '', `${location.pathname}${location.search}`);
+    else if (/^#\/?partido\//i.test(location.hash || '')) history.replaceState(null, '', `${location.pathname}${location.search}#/`);
+    try {
+      sessionStorage.removeItem('f7c-session');
+      sessionStorage.removeItem('f7c-tab');
+      sessionStorage.removeItem('f7c-later');
+    } catch { /* modo privado */ }
     app.session.logout();
   };
 }
@@ -4843,6 +4867,8 @@ function openMatchForm(m) {
   const editingAccess = !m || canEditAccess(m, actor().uid);
   const venues = venueOptions(m);
   const perTeam = perTeamOf(m);
+  const courtMatch = String(m?.court || '').trim().match(/^(?:cancha\s*)?(\d+)$/i);
+  let courtNum = courtMatch && Number(courtMatch[1]) > 0 ? Number(courtMatch[1]) : 0;
   openSheet(`
     <form id="match-form" novalidate>
       <h3>${m ? 'Editar partido' : 'Agregar partido'}</h3>
@@ -4853,7 +4879,14 @@ function openMatchForm(m) {
         <label class="field"><span>Fecha</span><input type="date" name="date" required min="${m ? '' : today}" value="${esc(m ? m.date : today)}"></label>
         <label class="field"><span>Hora</span><input type="time" name="time" required value="${esc(m ? m.time : '21:00')}"></label>
       </div>
-      <label class="field"><span>N° de cancha (opcional)</span><input name="court" id="match-court-input" maxlength="20" placeholder="Ej: 3" autocomplete="off" value="${esc(m?.court || '')}"></label>
+      <div class="field"><span>N° de cancha (opcional)</span>
+        <div class="stepper court-stepper" id="match-court-stepper">
+          <button type="button" class="btn" id="match-court-dec" aria-label="Bajar número de cancha"${courtNum <= 0 ? ' disabled' : ''}>−</button>
+          <span class="val" id="match-court-val" data-court-num="${courtNum}" aria-live="polite" aria-label="${courtNum > 0 ? `Cancha ${courtNum}` : 'Sin asignar'}">${courtNum > 0 ? courtNum : ''}</span>
+          <button type="button" class="btn" id="match-court-inc" aria-label="Subir número de cancha">+</button>
+        </div>
+        <input type="hidden" name="court" id="match-court-input" value="${courtNum > 0 ? courtNum : ''}">
+      </div>
       <label class="field"><span>Valor del partido</span><input name="price" id="match-price-input" inputmode="numeric" autocomplete="off" value="${priceOfMatch(m, livePrices())}"></label>
             <fieldset class="comp-choice" id="match-split">
         <legend>¿Cómo reparten ganancias?</legend>
@@ -4874,6 +4907,20 @@ function openMatchForm(m) {
     $('#match-size-hint').textContent = `Fútbol ${n} contra ${n} (${capacityFor(n)} jugadores)`;
   };
   perSelect.addEventListener('change', paintSize);
+  const paintCourt = () => {
+    const val = $('#match-court-val');
+    const dec = $('#match-court-dec');
+    const hidden = $('#match-court-input');
+    if (val) {
+      val.textContent = courtNum > 0 ? String(courtNum) : '';
+      val.dataset.courtNum = String(courtNum);
+      val.setAttribute('aria-label', courtNum > 0 ? `Cancha ${courtNum}` : 'Sin asignar');
+    }
+    if (dec) dec.disabled = courtNum <= 0;
+    if (hidden) hidden.value = courtNum > 0 ? String(courtNum) : '';
+  };
+  if ($('#match-court-dec')) $('#match-court-dec').onclick = () => { if (courtNum > 0) { courtNum -= 1; paintCourt(); } };
+  if ($('#match-court-inc')) $('#match-court-inc').onclick = () => { courtNum += 1; paintCourt(); };
   $('#match-form').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -6697,8 +6744,9 @@ async function resolveAwaiting(playerId, ids, accept) {
 
 function renderRegistro(r) {
   const section = r.section === 'pagos' ? 'pagos' : 'partidos';
-  if (!app.logRange) app.logRange = weekRange();
+  if (!app.logRange) app.logRange = { from: '', to: '' };
   const range = app.logRange;
+  const filterCount = (range.from || range.to) ? 1 : 0;
   const rows = (app.log || []).filter((entry) => entry.section === section && canSeeLog(entry, actor().uid, app.matches));
   const list = rows.length
     ? `<ul class="slots" id="log-list">${rows.map((entry) => `
@@ -6712,32 +6760,63 @@ function renderRegistro(r) {
     : (!app.logError && app.logReady === false
       ? '<div class="loading" id="log-loading">Cargando…</div>'
       : `<p class="empty-wait" id="log-empty">${app.logError ? esc(app.logError) : 'No hay registros en estas fechas.'}</p>`);
+  const bar = '<div class="history-stick log-stick" id="log-stick">'
+    + '<div class="roster-filterbar history-filterbar log-filterbar" id="log-filterbar" role="toolbar" aria-label="Filtros del registro">'
+    + '<button type="button" class="btn chip filters-btn' + (filterCount ? ' on' : '') + '" id="log-filters-open" aria-haspopup="dialog">' + ICON.sliders + '<span id="log-filters-label">Filtros' + (filterCount ? ' (' + filterCount + ')' : '') + '</span></button>'
+    + '</div></div>';
   if (!replaceView(`
     <div id="log-view">
       <h2 class="section" id="log-title">Registro de movimientos</h2>
+      ${bar}
       <div class="seg stats-seg" id="log-mode">
         <a class="btn ${section === 'partidos' ? 'primary' : ''}" href="#/registro/partidos"${section === 'partidos' ? ' aria-current="page"' : ''}>Partidos</a>
         <a class="btn ${section === 'pagos' ? 'primary' : ''}" href="#/registro/pagos"${section === 'pagos' ? ' aria-current="page"' : ''}>Pagos</a>
       </div>
-      <form id="log-range" class="log-range">
-        <label class="field"><span>Desde</span><input type="date" id="log-from" value="${esc(range.from)}" aria-label="Desde"></label>
-        <label class="field"><span>Hasta</span><input type="date" id="log-to" value="${esc(range.to)}" aria-label="Hasta"></label>
-        <button type="submit" class="btn" id="log-apply">Ver</button>
-      </form>
       ${list}
       ${logOlderDone(section) ? '' : '<div class="log-more" id="log-more" aria-hidden="true"></div>'}
     </div>`)) return;
-  const form = $('#log-range');
-  const apply = () => {
-    const from = $('#log-from').value;
-    const to = $('#log-to').value;
-    if (!from || !to || from > to) return;
-    app.logRange = { from, to };
-    app.logOlderDone = {};
-    app.store?.setLogRange?.(app.logRange);
-    render();
+  const openLogFilters = () => {
+    const cur = app.logRange || { from: '', to: '' };
+    openSheet(`
+      <form id="log-range" class="log-filters-form" novalidate>
+        <h3>Filtros</h3>
+        <div class="log-range">
+          <label class="field"><span>Desde</span><input type="date" id="log-from" value="${esc(cur.from || '')}" aria-label="Desde"></label>
+          <label class="field"><span>Hasta</span><input type="date" id="log-to" value="${esc(cur.to || '')}" aria-label="Hasta"></label>
+        </div>
+        <div class="err" id="log-range-err"></div>
+        <div class="sheet-actions">
+          <button type="button" class="btn" id="log-clear">Limpiar filtros</button>
+          <button type="submit" class="btn primary" id="log-apply">Ver</button>
+        </div>
+      </form>`);
+    const form = $('#log-range');
+    if (!form) return;
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const from = $('#log-from').value || '';
+      const to = $('#log-to').value || '';
+      if (from && to && from > to) {
+        const err = $('#log-range-err');
+        if (err) err.textContent = 'La fecha «Desde» no puede ser mayor que «Hasta».';
+        return;
+      }
+      app.logRange = { from, to };
+      app.logOlderDone = {};
+      app.store?.setLogRange?.(app.logRange);
+      closeSheet();
+      render();
+    };
+    const clearBtn = $('#log-clear');
+    if (clearBtn) clearBtn.onclick = () => {
+      app.logRange = { from: '', to: '' };
+      app.logOlderDone = {};
+      app.store?.setLogRange?.(app.logRange);
+      closeSheet();
+      render();
+    };
   };
-  form.onsubmit = (e) => { e.preventDefault(); apply(); };
+  if ($('#log-filters-open')) $('#log-filters-open').onclick = openLogFilters;
   // v318: al llegar al final, se cargan más días hacia atrás (como Jugadores e Historial).
   if (!app.logScrollBound) {
     app.logScrollBound = true;
@@ -6762,7 +6841,7 @@ async function logNearEnd() {
   if (remain >= 800) return;
   if (typeof app.store?.loadOlderLog !== 'function') return;
   app.logMoreBusy = true;
-  const range = app.logRange || weekRange();
+  const range = app.logRange || { from: '', to: '' };
   try {
     // v319: cursor: suma solo los siguientes 50 registros anteriores, sin releer los cargados.
     const res = await app.store.loadOlderLog(range, section);
@@ -9477,7 +9556,7 @@ function openPaymentForm(m, p, opts = {}) {
     return left > 0 ? left : null;
   };
   const suggestedAmount = (input) => {
-    if ((input === form.cash || input === form.transfer) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
+    if ((input === form.cash || input === form.transfer || input === form.pending) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
     const promo = promoOf(p);
     if (promo?.total > 0) return promo.total;
     return priceOfMatch(m, livePrices());
