@@ -31,7 +31,7 @@ import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReaso
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { anotoOrganizer, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { anotoOrganizer, pendingTransferPeople, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v323';
+const APP_VERSION = 'f7c-v324';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1084,7 +1084,19 @@ function friendSuffix(player) {
   if (isAutoGuestName(full) && /\s\(.+\)$/.test(full)) return '';
   return ` (Inv. de ${name})`;
 }
+// v324: Ajustes › «Mostrar nivel de juego» (local, por dispositivo). Por defecto tildado.
+const SHOW_LEVEL_KEY = 'f7c-show-level';
+function readShowLevel(storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem(SHOW_LEVEL_KEY);
+    return !(raw === '0' || raw === 'false');
+  } catch { return true; }
+}
+function saveShowLevel(on, storage = globalThis.localStorage) {
+  try { storage?.setItem(SHOW_LEVEL_KEY, on ? '1' : '0'); } catch { /* modo privado */ }
+}
 function levelBadge(player) {
+  if (!readShowLevel()) return '';
   const id = String(player?.rosterId || '');
   if (!id) return '';
   const person = app.roster.find((item) => item.id === id);
@@ -1724,7 +1736,7 @@ function render() {
   // v304: datos que no se ven en Próximos: se piden al entrar a su pantalla (si ya llegaron, no cambia nada).
   if (typeof app.store?.ensureData === 'function' && !app.guestPlayer) {
     // v313: Historial (y la ventana de 120 días) se cargan bajo demanda, no al abrir Próximos.
-    if (r.name === 'history' || r.name === 'stats' || r.name === 'profile' || (r.name === 'roster' && (app.rosterDebtors === true || sortsByPlayed(app.rosterFilters)))) app.store.ensureData('history');
+    if (r.name === 'history' || r.name === 'stats' || r.name === 'profile' || (r.name === 'roster' && (app.rosterDebtors === true || app.rosterTransferLater === true || sortsByPlayed(app.rosterFilters)))) app.store.ensureData('history');
     if (r.name === 'history' || r.name === 'stats' || r.name === 'match') app.store.ensureData('compensations');
     if (r.name === 'registro') app.store.ensureData('log');
     if (r.name === 'stats') app.store.ensureData('expenses');
@@ -4275,6 +4287,7 @@ function openSettings() {
         <option value="auto"${readTheme() === 'auto' ? ' selected' : ''}>Automático según el sistema</option>
       </select>
     </label>
+    <label class="checkline" id="set-show-level"><input type="checkbox" id="set-show-level-on"${readShowLevel() ? ' checked' : ''}><span>Mostrar nivel de juego</span></label>
     <div class="menu" id="set-sections">
       <button type="button" class="btn" id="set-share-app">Compartir app</button>
       <button type="button" class="btn" id="set-venues">Sedes</button>
@@ -4367,6 +4380,13 @@ function openSettings() {
   if (sizePick) sizePick.onchange = () => { saveTextSize(Number(sizePick.value)); syncTextSize(); };
   const themePick = $('#set-theme');
   if (themePick) themePick.onchange = () => { saveTheme(themePick.value); requestAnimationFrame(placeBars); };
+  // v324: se guarda en este dispositivo y se vuelve a dibujar la pantalla de atrás al toque.
+  const showLevelToggle = $('#set-show-level-on');
+  if (showLevelToggle) showLevelToggle.onchange = () => {
+    saveShowLevel(showLevelToggle.checked === true);
+    viewHtml = '';
+    render();
+  };
   const venuesBtn = $('#set-venues');
   if (venuesBtn) venuesBtn.onclick = () => openVenues();
   // v318: «Importar partidos desde texto» vive en Ajustes, solo para el admin.
@@ -5249,6 +5269,7 @@ function rosterExtraHtml(person, { filters, counts } = {}) {
 function rosterRowsHtml(people, extra = {}) {
   return people.map((person) => {
     const locked = !canEditRoster(person, actor());
+    const synthetic = person.transferSynthetic === true;
     const fresh = app.rosterRevealId === person.id && Date.now() < (app.rosterRevealUntil || 0) ? ' just-added' : '';
     return `
     <li class="slot${fresh}" data-roster="${esc(person.id)}">
@@ -5257,19 +5278,68 @@ function rosterRowsHtml(people, extra = {}) {
         <div class="sub">${rosterExtraHtml(person, extra)}${cleanShortName(person.shortName) ? `<span class="nick">“${esc(cleanShortName(person.shortName))}”</span>` : ''}${person.phone ? esc(displayFromWa(person.phone)) : phoneHidden(person) ? `<span class="private-wa">${esc(PRIVATE_WA_TEXT)}</span>` : 'Sin número'}${locked ? `<span class="edit-lock">${esc(EDIT_LOCK_TEXT)}</span>` : ''}</div>
       </button>
       ${waButton(person)}
-      <button type="button" class="more-btn" data-roster-edit="${esc(person.id)}" aria-label="Editar ${esc(person.name)}"${locked && !canEditRosterNick(person, actorWithRole()) ? ' disabled' : ''}>${ICON.edit}</button>
-      <button type="button" class="more-btn" data-roster-del="${esc(person.id)}" aria-label="Borrar ${esc(person.name)}">${ICON.trash}</button>
+      ${synthetic ? '' : `<button type="button" class="more-btn" data-roster-edit="${esc(person.id)}" aria-label="Editar ${esc(person.name)}"${locked && !canEditRosterNick(person, actorWithRole()) ? ' disabled' : ''}>${ICON.edit}</button>
+      <button type="button" class="more-btn" data-roster-del="${esc(person.id)}" aria-label="Borrar ${esc(person.name)}">${ICON.trash}</button>`}
       ${rosterDebtBox(person)}
+      ${app.rosterTransferLater === true ? rosterTransferBox(person) : ''}
     </li>`;
   }).join('');
+}
+
+/**
+ * v324: filas de «Transfiere después»: todos los que tienen transferencia pendiente en partidos donde
+ * participa el organizador con sesión (puede anotar), agendados o no, invitados incluidos.
+ * Si la persona tiene ficha se usa esa ficha (así se abre igual que las demás); si no, una fila provisoria.
+ */
+let rosterTransferMemo = null;
+function rosterTransferRows() {
+  const me = actor();
+  const players = mergeById(app.players || [], app.statsPlayers);
+  const matches = mergeById(knownMatches(), app.statsMatches);
+  const refs = [players, matches, app.roster, me.uid];
+  if (rosterTransferMemo && refs.every((item, i) => rosterTransferMemo.refs[i] === item)) return rosterTransferMemo.rows;
+  const groups = pendingTransferPeople({ players, matches, roster: app.roster, participates: (match) => canAdd(match, me.uid) });
+  const rows = groups.map((group) => {
+    const info = { total: group.total, rows: group.rows, playerId: group.player?.id || '', matchId: group.player?.matchId || '' };
+    if (group.person) return { ...group.person, transferLater: info };
+    const player = group.player || {};
+    return {
+      id: `xfer:${group.key}`,
+      name: listedName(player) || player.name || 'Sin nombre',
+      phone: player.phone || '',
+      phoneKey: player.phoneKey || '',
+      transferLater: info,
+      transferSynthetic: true,
+    };
+  });
+  rosterTransferMemo = { refs, rows };
+  return rows;
+}
+
+function rosterTransferBox(person) {
+  const info = person?.transferLater;
+  if (!info || !(info.total > 0)) return '';
+  const open = app.rosterTransferOpen?.has(person.id) === true;
+  const rows = info.rows.map((row) => {
+    const when = [numericDate(row.date), shortHour(row.time)].filter(Boolean).join(' · ');
+    return `<li><button type="button" class="owe-player" data-roster-transfer="${esc(person.id)}" data-transfer-player="${esc(row.playerId)}" data-transfer-match="${esc(row.matchId)}"><span>${esc(when || row.text)}</span><b>${esc(formatARS(row.owed))}</b></button></li>`;
+  }).join('');
+  return `<div class="owe-box${open ? ' open' : ''}" id="roster-transfer-${esc(person.id)}">
+    <button type="button" class="owe-toggle" data-roster-transfer-toggle="${esc(person.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Ocultar lo que va a transferir' : 'Ver lo que va a transferir'}">
+      <span>Transfiere después: <b>${esc(formatARS(info.total))}</b></span>
+      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <ul class="owe-list"${open ? '' : ' hidden'}>${rows}</ul>
+  </div>`;
 }
 
 function rosterMatches() {
   const q = rosterQuery();
   const debtOn = app.rosterDebtors === true;
   const creditOn = app.rosterCreditors === true;
+  const transferOn = app.rosterTransferLater === true;
   const filters = cleanRosterFilters(app.rosterFilters);
-  const base = searchRoster(rosterForOrganizer(app.roster, actor()), q);
+  const base = searchRoster(transferOn ? rosterTransferRows() : rosterForOrganizer(app.roster, actor()), q);
   const counts = sortsByPlayed(filters) ? rosterPlayedCounts(filters) : null;
   // v316: Con deuda, Con crédito, Suspendidos, Nivel y la búsqueda se combinan; el orden va al final.
   // v317: también Sin teléfono e Inactivos.
@@ -5286,7 +5356,7 @@ function rosterMatches() {
       today: todayISO(),
     },
   });
-  return { q, debtOn, creditOn, filters, counts, base, people };
+  return { q, debtOn, creditOn, transferOn, filters, counts, base, people };
 }
 
 /** v316: partidos jugados por ficha en el período elegido. Se recalcula solo si cambian los datos o el período. */
@@ -5395,13 +5465,14 @@ function rosterShownCount(people, q, debtOn, creditOn = false, filters = null) {
 }
 
 function rosterBodyHtml() {
-  const { q, debtOn, creditOn, filters, counts, people } = rosterMatches();
+  const { q, debtOn, creditOn, transferOn, filters, counts, people } = rosterMatches();
   const extraOn = filters.suspended || filters.noPhone || !!filters.inactive || !!filters.levelOp;
   const empty = q
     ? 'Nadie coincide con esa búsqueda.'
     : (extraOn ? 'Nadie coincide con esos filtros.' : debtOn && creditOn ? 'Ningún jugador tiene deuda y crédito con vos a la vez.'
       : creditOn ? 'Ningún jugador tiene crédito con vos.'
-        : (debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.'));
+        : (transferOn && !debtOn && !creditOn ? 'Nadie tiene «Transfiere después» pendiente en tus partidos.'
+          : debtOn ? 'Nadie te debe de los partidos ya jugados.' : 'Todavía no hay jugadores guardados. Cuando anotás a alguien en un partido, se guarda acá. El WhatsApp es opcional.'));
   if (!people.length && app.rosterReady === false) return `<div class="loading" id="roster-list">Cargando…</div>`;
   if (!people.length) return `<p class="empty-wait" id="roster-list">${esc(empty)}</p>`;
   const count = rosterShownCount(people, q, debtOn, creditOn, filters);
@@ -5489,6 +5560,38 @@ function bindRosterList() {
   requestAnimationFrame(() => rosterNearEnd());
   const list = $('#roster-list');
   if (list) list.onclick = (e) => {
+    // v324: «Transfiere después», igual que «Me debe».
+    const transferToggle = e.target.closest('[data-roster-transfer-toggle]');
+    if (transferToggle) {
+      e.preventDefault();
+      const id = transferToggle.dataset.rosterTransferToggle;
+      if (!app.rosterTransferOpen) app.rosterTransferOpen = new Set();
+      if (app.rosterTransferOpen.has(id)) app.rosterTransferOpen.delete(id);
+      else app.rosterTransferOpen.add(id);
+      paintRosterBody();
+      return;
+    }
+    const transferJump = e.target.closest('[data-roster-transfer]');
+    if (transferJump) {
+      e.preventDefault();
+      const rosterId = transferJump.dataset.rosterTransfer;
+      if (!app.rosterTransferOpen) app.rosterTransferOpen = new Set();
+      if (rosterId) app.rosterTransferOpen.add(rosterId);
+      const pool = mergeById(app.players || [], app.statsPlayers);
+      const match = mergeById(knownMatches(), app.statsMatches).find((item) => item.id === transferJump.dataset.transferMatch);
+      const who = pool.find((item) => item.id === transferJump.dataset.transferPlayer);
+      if (match && who && canAdd(match, actor().uid)) {
+        const hash = location.hash;
+        openPaymentForm(match, who, {
+          returnTo: () => {
+            if (rosterId) app.rosterTransferOpen.add(rosterId);
+            if (location.hash !== hash) location.hash = hash;
+            if (sheet.open) closeSheet();
+          },
+        });
+      }
+      return;
+    }
     const toggle = e.target.closest('[data-roster-debt-toggle]');
     if (toggle) {
       e.preventDefault();
@@ -5529,9 +5632,20 @@ function bindRosterList() {
     if (del) return deleteRosterPlayer(app.roster.find((r) => r.id === del.dataset.rosterDel));
     const open = e.target.closest('[data-roster-open]');
     if (open) {
+      const id = open.dataset.rosterOpen;
+      // v324: fila provisoria de «Transfiere después» (sin ficha): se abre como desde el partido.
+      if (String(id).startsWith('xfer:')) {
+        const row = rosterTransferRows().find((item) => item.id === id);
+        const player = row ? mergeById(app.players || [], app.statsPlayers).find((item) => item.id === row.transferLater?.playerId) : null;
+        if (player) void openPlayerProfile(player, row.transferLater?.matchId || player.matchId);
+        return;
+      }
       app.profileMatchId = null;
       app.profileViaMatchId = null;
-      location.hash = `#/jugador/${encodeURIComponent(open.dataset.rosterOpen)}`;
+      // v324: ficha que este organizador no tiene agendada: se ve el detalle igual que entrando desde el partido.
+      const person = (app.roster || []).find((item) => item.id === id);
+      if (app.rosterTransferLater === true && person && !rosterHeldBy(person, actor())) app.profileViaMatchId = id;
+      location.hash = `#/jugador/${encodeURIComponent(id)}`;
     }
   };
 }
@@ -5602,6 +5716,10 @@ function renderRoster() {
     if (chip.id === 'roster-debtors') {
       app.rosterDebtors = !app.rosterDebtors;
       if (app.rosterDebtors) app.store?.ensureData?.('history');
+    } else if (chip.id === 'roster-transfer-later') {
+      // v324
+      app.rosterTransferLater = !app.rosterTransferLater;
+      if (app.rosterTransferLater) app.store?.ensureData?.('history');
     } else if (chip.id === 'roster-creditors') {
       app.rosterCreditors = !app.rosterCreditors;
     } else if (chip.id === 'roster-suspended') {
@@ -5618,12 +5736,12 @@ function renderRoster() {
 }
 
 /* ───────── v316: barra de filtros y ventana «Filtros» de Jugadores ───────── */
-function rosterFilterBarHtml({ debtOn, creditOn, filters }) {
-  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters });
+function rosterFilterBarHtml({ debtOn, creditOn, filters, transferOn = app.rosterTransferLater === true }) {
+  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters }) + (transferOn ? 1 : 0);
   const chip = (id, label, on) => `<button type="button" class="btn chip${on ? ' on' : ''}" id="${id}" aria-pressed="${on ? 'true' : 'false'}">${label}</button>`;
   return `<div class="roster-filterbar" id="roster-filters" role="toolbar" aria-label="Filtros de Jugadores">
       <button type="button" class="btn chip filters-btn${n ? ' on' : ''}" id="roster-filters-open" aria-haspopup="dialog">${ICON.sliders}<span id="roster-filters-label">Filtros${n ? ` (${n})` : ''}</span></button>
-      ${chip('roster-debtors', 'Con deuda', debtOn)}${chip('roster-creditors', 'Con crédito', creditOn)}${chip('roster-suspended', 'Suspendidos', filters.suspended)}
+      ${chip('roster-debtors', 'Con deuda', debtOn)}${chip('roster-transfer-later', 'Transfiere después', transferOn)}${chip('roster-creditors', 'Con crédito', creditOn)}${chip('roster-suspended', 'Suspendidos', filters.suspended)}
       <button type="button" class="btn chip" id="roster-dups">Duplicados</button>
       ${chip('roster-no-phone', 'Sin teléfono', filters.noPhone)}
     </div>`;
@@ -5641,10 +5759,11 @@ function paintRosterFilterBar() {
     el.setAttribute('aria-pressed', on ? 'true' : 'false');
   };
   mark('#roster-debtors', debtOn);
+  mark('#roster-transfer-later', app.rosterTransferLater === true);
   mark('#roster-creditors', creditOn);
   mark('#roster-suspended', filters.suspended);
   mark('#roster-no-phone', filters.noPhone);
-  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters });
+  const n = activeFilterCount({ debt: debtOn, credit: creditOn, filters }) + (app.rosterTransferLater === true ? 1 : 0);
   const label = $('#roster-filters-label');
   if (label) label.textContent = `Filtros${n ? ` (${n})` : ''}`;
   const open = $('#roster-filters-open');
@@ -5658,7 +5777,7 @@ function rosterFiltersSheetHtml() {
   const check = (name, label, on) => `<label class="checkline"><input type="checkbox" name="${name}"${on ? ' checked' : ''}><span>${label}</span></label>`;
   return `<form id="roster-filters-form" novalidate>
       <h3>Filtros</h3>
-      <div class="rf-checks">${check('debt', 'Con deuda', app.rosterDebtors === true)}${check('credit', 'Con crédito', app.rosterCreditors === true)}${check('suspended', 'Suspendidos', f.suspended)}${check('noPhone', 'Sin teléfono', f.noPhone)}</div>
+      <div class="rf-checks">${check('debt', 'Con deuda', app.rosterDebtors === true)}${check('transferLater', 'Transfiere después', app.rosterTransferLater === true)}${check('credit', 'Con crédito', app.rosterCreditors === true)}${check('suspended', 'Suspendidos', f.suspended)}${check('noPhone', 'Sin teléfono', f.noPhone)}</div>
       <div class="field"><span>Nivel de juego</span>
         <div class="row rf-level">
           <select name="levelOp" id="rf-level-op" aria-label="Condición del nivel">${opt(LEVEL_OPS, f.levelOp)}</select>
@@ -5695,6 +5814,7 @@ function openRosterFiltersSheet() {
   $('#rf-clear').onclick = () => {
     app.rosterDebtors = false;
     app.rosterCreditors = false;
+    app.rosterTransferLater = false;
     app.rosterFilters = defaultRosterFilters();
     closeSheet();
     paintRosterFilterBar();
@@ -5719,6 +5839,8 @@ function openRosterFiltersSheet() {
     }
     app.rosterDebtors = form.debt.checked;
     app.rosterCreditors = form.credit.checked;
+    app.rosterTransferLater = form.transferLater?.checked === true;
+    if (app.rosterTransferLater) app.store?.ensureData?.('history');
     app.rosterFilters = next;
     if (app.rosterDebtors) app.store?.ensureData?.('history');
     closeSheet();
