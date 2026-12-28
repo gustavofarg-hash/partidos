@@ -31,7 +31,7 @@ import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReaso
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
 import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { anotoOrganizer, pendingTransferPeople, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, owesOrganizer, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { anotoOrganizer, debtOwedTo, debtOwnerRows, pendingTransferPeople, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { canSeeLog, logText, logWhen, weekRange } from './log.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v328';
+const APP_VERSION = 'f7c-v329';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1406,14 +1406,17 @@ function olderDebts(player, skipIds) {
     if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);
     if (!match) continue;
-    rows.push({
-      id: other.id,
-      owed,
-      label: fmtWhen(match),
-      organizerName: other.signedUpWithName || other.addedBy || '',
-      date: match.date || '',
-      time: match.time || '',
-    });
+    // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar (dos partes si queda resto).
+    for (const part of debtOwnerRows(other, match, owed, compensatedDateSet())) {
+      rows.push({
+        id: other.id,
+        owed: part.owed,
+        label: fmtWhen(match),
+        organizerName: part.organizerName,
+        date: match.date || '',
+        time: match.time || '',
+      });
+    }
   }
   rows.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || String(a.id).localeCompare(String(b.id)));
   return rows;
@@ -1949,14 +1952,36 @@ function knownMatches() {
   return [...byId.values()];
 }
 
+/**
+ * v329: días con el cálculo de compensación hecho (documento compensations/{fecha}).
+ * Ojo: app.rosterDates NO son esos días: son los días del historial cuya consulta de partidos ya volvió
+ * (lo usa settledDates para saber si la plata del día está cargada). Por eso acá solo cuentan las compensaciones.
+ */
+function compensatedDateSet() {
+  // v329: las compensaciones se escuchan al entrar a Historial/Estadísticas/partido o poco después del arranque;
+  // si una deuda se calcula antes, se piden ya (ensureData no vuelve a escuchar si ya está escuchando).
+  if (app.store?.mode === 'firebase' && typeof app.store.ensureData === 'function') {
+    try { app.store.ensureData('compensations'); } catch { /* sin conexión: se usan las que haya */ }
+  }
+  const dates = new Set();
+  for (const row of app.compensations || []) {
+    const date = String(row?.date || row?.id || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) dates.add(date);
+  }
+  return dates;
+}
+
 function rosterGate() {
-  if (app.store?.mode !== 'firebase') return {};
+  // v329: compensatedDates = días con compensación hecha (para pasar la deuda de «Transfiere después»).
+  const compensatedDates = compensatedDateSet();
+  if (app.store?.mode !== 'firebase') return { compensatedDates };
   const watch = new Set(app.rosterWatch || []);
-  if (!watch.size) return {};
+  if (!watch.size) return { compensatedDates };
   return {
     watch,
     covered: new Set(app.rosterCovered || []),
     settledDates: new Set(app.rosterDates || []),
+    compensatedDates,
   };
 }
 
@@ -6013,6 +6038,7 @@ async function deleteRosterPlayer(person) {
     credits: app.credits,
     prices: livePrices(),
     organizer: staffActor(),
+    compensatedDates: compensatedDateSet(),
   });
   if (reasons.length) {
     await askNotice(`No se puede borrar a ${person.name}.\n${reasons.join('\n')}`);
@@ -9825,8 +9851,8 @@ function openPaymentForm(m, p, opts = {}) {
     const me = actor();
     const rows = [];
     for (const other of app.players) {
-      if (!keys.length || !owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
-      const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+      // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
+      const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
       if (!(owed > 0)) continue;
       if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
       const match = knownMatches().find((item) => item.id === other.matchId);
@@ -10871,8 +10897,8 @@ function creditDebtsFor(player, person) {
   const keys = new Set(creditKeysOf(player, person));
   const rows = [];
   for (const other of app.players) {
-    if (!owesOrganizer(other, me, knownMatches().find((item) => item.id === other.matchId))) continue;
-    const owed = amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() });
+    // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
+    const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
     if (!(owed > 0)) continue;
     if (!sharePersonKey(personKeys(other, app.players, app.roster), [...keys])) continue;
     const match = knownMatches().find((item) => item.id === other.matchId);

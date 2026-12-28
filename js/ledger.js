@@ -368,6 +368,86 @@ export function addedByOrganizer(player, organizer) {
 }
 
 /**
+ * v329: a quién le va a transferir después, si es un organizador con nombre.
+ * '' si no hay «Transfiere después» o no dice a quién (o dice «Sin especificar»).
+ */
+export function pendingDebtName(player) {
+  const share = pendingShareList(player)[0];
+  if (!share || !(share.amount > 0)) return '';
+  const name = String(share.name || '').trim();
+  if (!name || sameOrganizerIdentity(name, UNSPECIFIED)) return '';
+  return name;
+}
+
+function isCompensatedDay(match, compensatedDates) {
+  const date = String(match?.date || '');
+  if (!date || !compensatedDates) return false;
+  if (compensatedDates instanceof Set) return compensatedDates.has(date);
+  if (Array.isArray(compensatedDates)) return compensatedDates.includes(date);
+  return false;
+}
+
+/**
+ * v329: partes de la deuda de este jugador, por dueño.
+ * Antes del cálculo de compensación del día, toda la deuda es de «Se anotó con» (signup: true).
+ * Con el cálculo ya hecho y «Transfiere después» a otro organizador con nombre, la parte
+ * «Transfiere después» (hasta lo que debe) pasa a ese organizador; el resto impago, si lo hay,
+ * sigue siendo de «Se anotó con». Sin compensatedDates, igual que antes.
+ * Devuelve [{ signup: true, amount }] y/o [{ signup: false, name, amount }].
+ */
+export function debtPortions(player, match, owed, compensatedDates = null) {
+  const total = roundARS(Number(owed) || 0);
+  if (!(total > 0)) return [];
+  const all = [{ signup: true, amount: total }];
+  if (!isCompensatedDay(match, compensatedDates)) return all;
+  const name = pendingDebtName(player);
+  if (!name) return all;
+  // Si «Transfiere después» es al mismo con quien se anotó, no cambia nada.
+  if (owesOrganizer(player, { name }, match)) return all;
+  const signedName = String(player?.signedUpWithName || '').trim();
+  if (signedName && sameOrganizerIdentity(signedName, name)) return all;
+  const moved = roundARS(Math.min(total, roundARS(paymentParts(player).pending)));
+  if (!(moved > 0)) return all;
+  const out = [{ signup: false, name, amount: moved }];
+  const rest = roundARS(total - moved);
+  if (rest > 0) out.push({ signup: true, amount: rest });
+  return out;
+}
+
+function portionIsOf(player, portion, organizer, match) {
+  if (portion.signup) return owesOrganizer(player, organizer, match);
+  const who = organizerOf(organizer);
+  if (!who.uid && !who.name) return false;
+  return sameOrganizerIdentity(portion.name, who);
+}
+
+/**
+ * v329: cuánto de lo que debe este jugador (owed) le corresponde a este organizador,
+ * con la regla de «Transfiere después» tras la compensación. Sin organizador, todo.
+ */
+export function debtOwedTo(player, organizer, match, owed, compensatedDates = null) {
+  const total = roundARS(Number(owed) || 0);
+  if (!organizer) return total > 0 ? total : 0;
+  let sum = 0;
+  for (const portion of debtPortions(player, match, total, compensatedDates)) {
+    if (portionIsOf(player, portion, organizer, match)) sum += portion.amount;
+  }
+  return roundARS(sum);
+}
+
+/**
+ * v329: las partes de una deuda vieja para repartir un sobrante (planRows compara organizerName
+ * con quien cobró). Normalmente una; dos si una parte pasó a «Transfiere después» y queda resto.
+ */
+export function debtOwnerRows(player, match, owed, compensatedDates = null) {
+  const signupName = String(player?.signedUpWithName || player?.addedBy || '').trim();
+  return debtPortions(player, match, owed, compensatedDates).map((portion) => ({
+    owed: portion.amount,
+    organizerName: portion.signup ? signupName : portion.name,
+  }));
+}
+
+/**
  * La deuda es de quien se anotó (Se anotó con).
  * Si ese dato no está (jugadores viejos), queda el de Agregó.
  */
@@ -409,12 +489,13 @@ export function amountOwed(player, { players, matches, prices, roster, watch, co
 }
 
 /** Lo que falta cobrar en un partido, solo de quien anotó el organizador. */
-export function organizerMatchDebt({ match, players, matches, prices, roster, organizer, watch, covered, settledDates }) {
+export function organizerMatchDebt({ match, players, matches, prices, roster, organizer, watch, covered, settledDates, compensatedDates = null }) {
   if (!match || match.cancelled === true) return { total: 0, rows: [] };
   const rows = [];
   for (const player of players || []) {
-    if (player.matchId !== match.id || !owesOrganizer(player, organizer, match)) continue;
-    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
+    if (player.matchId !== match.id) continue;
+    // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
+    const owed = debtOwedTo(player, organizer, match, amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates }), compensatedDates);
     if (!(owed > 0)) continue;
     rows.push({ id: player.id || '', name: String(player.name || 'Sin nombre'), owed });
   }
@@ -444,7 +525,7 @@ export function matchDebtCounts(match, now = Date.now()) {
  * playedOnly: solo partidos ya jugados (para recordar el cobro).
  * beforeDate (v299, 'AAAA-MM-DD'): solo partidos de días anteriores a esa fecha.
  */
-export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', keys = null, playedOnly = false, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
+export function playerDebt({ person, players, matches, prices, roster, organizer = null, key = '', keys = null, playedOnly = false, beforeDate = '', now = Date.now(), watch, covered, settledDates, compensatedDates = null }) {
   const wanted = String(key || '').trim();
   const wantedKeys = Array.isArray(keys) && keys.length ? keys : null;
   const byId = new Map((matches || []).map((match) => [match.id, match]));
@@ -457,8 +538,8 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
       ? ((wanted && personKeyOf(player, players) === wanted) || (wantedKeys && sharePersonKey(personKeysOf(player, players, roster), wantedKeys)))
       : playerMatchesPerson(player, person);
     if (!same) continue;
-    if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
-    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
+    // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
+    const owed = debtOwedTo(player, organizer, byId.get(player.matchId) || null, amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates }), compensatedDates);
     if (!(owed > 0)) continue;
     const match = byId.get(player.matchId);
     if (!match) continue;
@@ -485,7 +566,7 @@ export function playerDebt({ person, players, matches, prices, roster, organizer
  * persona (personKey). Sirve para pintar la deuda anterior al pie de cada tarjeta de la lista de un partido sin
  * recorrer todos los jugadores por cada tarjeta. Mapa: personKey -> { total, rows, text }.
  */
-export function previousDebtIndex({ players, matches, prices, roster, organizer = null, beforeDate = '', now = Date.now(), watch, covered, settledDates }) {
+export function previousDebtIndex({ players, matches, prices, roster, organizer = null, beforeDate = '', now = Date.now(), watch, covered, settledDates, compensatedDates = null }) {
   const byId = new Map((matches || []).map((match) => [match.id, match]));
   // v300f: las filas de una misma persona (teléfono o ficha) se juntan en un solo grupo (unión de claves).
   const parent = new Map();
@@ -498,8 +579,8 @@ export function previousDebtIndex({ players, matches, prices, roster, organizer 
   };
   const owedRows = [];
   for (const player of players || []) {
-    if (organizer && !owesOrganizer(player, organizer, byId.get(player.matchId) || null)) continue;
-    const owed = amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates });
+    // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
+    const owed = debtOwedTo(player, organizer, byId.get(player.matchId) || null, amountOwed(player, { players, matches, prices, roster, watch, covered, settledDates }), compensatedDates);
     if (!(owed > 0)) continue;
     const match = byId.get(player.matchId);
     if (!match) continue;
@@ -552,7 +633,7 @@ export function hasUnspecified({ players, phone = null, phoneKey = null, rosterI
  * (a con quien se anotó, la misma regla de la deuda). Sale de lo ya cargado.
  * staff: [{ uid, name }] para juntar «Gus» y «Gustavo» en la misma cuenta.
  */
-export function playerMoneyAll({ person, players, matches, prices, roster, staff = [], watch, covered, settledDates } = {}) {
+export function playerMoneyAll({ person, players, matches, prices, roster, staff = [], watch, covered, settledDates, compensatedDates = null } = {}) {
   const people = (staff || []).filter((row) => row && (row.uid || row.name));
   const staffFor = (who) => {
     const id = organizerOf(who);
@@ -594,7 +675,10 @@ export function playerMoneyAll({ person, players, matches, prices, roster, staff
     if (orphanSelfSignup(player)) who = orphanSelfSignupOwner(player, match) || { name: '' };
     else if (String(player.signedUpWith || '').trim() || String(player.signedUpWithName || '').trim()) who = { uid: player.signedUpWith || '', name: player.signedUpWithName || '' };
     else who = { uid: player.addedByUid || '', name: player.addedBy || '' };
-    bucket(who).owed += amount;
+    // v329: tras la compensación, lo de «Transfiere después» pasa a quien lo va a cobrar.
+    for (const portion of debtPortions(player, match, amount, compensatedDates)) {
+      bucket(portion.signup ? who : { name: portion.name }).owed += portion.amount;
+    }
     owed += amount;
     owedCount += 1;
   }
