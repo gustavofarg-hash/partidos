@@ -547,6 +547,9 @@ html.dark #self-list .self-check { color: #4ade80; }
 .confirm-tag.ok { color: var(--green); }
 .confirm-tag.no { color: var(--danger); }
 .confirm-tag.pending { color: var(--muted); }
+/* v330: «Sin enviar» en un gris más suave que «Sin respuesta», para distinguirlos a simple vista. */
+.confirm-tag.unsent { color: #9aa39d; font-weight: 600; }
+html.dark .confirm-tag.unsent { color: #6f8099; }
 .reserved-badge {
   display: inline-block; margin-top: 4px; font-size: 0.75rem; font-weight: 800;
   color: #1e3a8a; background: #dbeafe; border-radius: 99px; padding: 1px 8px;
@@ -2349,3 +2352,10 @@ html.dark:root .badge.to-confirm {
     top: 0;
   }
 }
+
+/* v330: barrita de partidos jugados por organizador en Jugadores, mismo formato que «Me debe» pero en tono neutro. */
+.owe-box.played-box { background: var(--bg); color: var(--text); border-color: var(--line); }
+html:root .owe-box.played-box { background: #eef2f8; color: var(--text); }
+html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
+.played-box .played-org { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; }
+.played-box .played-org > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

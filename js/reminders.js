@@ -225,25 +225,37 @@ export function confirmStatus(player) {
   }
   if (player?.confirmed === 'si') return { cls: 'ok', text: '✅ Confirmó' };
   if (player?.confirmed === 'no') return { cls: 'no', text: '❌ No juega' };
+  // v330: si todavía no se le mandó el recordatorio, «Sin enviar»; si ya se mandó, «Sin respuesta».
+  if (!reminderWasSent(player)) return { cls: 'unsent', text: '📨 Sin enviar' };
   return { cls: 'pending', text: '⏳ Sin respuesta' };
+}
+
+/** v330: el recordatorio por WhatsApp ya se mandó (la app guarda cuándo se tocó Enviar). */
+function reminderWasSent(player) {
+  return Number(player?.reminderSentAt) > 0;
 }
 
 export function confirmSummary(players) {
   let si = 0;
   let no = 0;
   let pending = 0;
+  let unsent = 0;
   let hold = 0;
   for (const p of players || []) {
     if (p?.waiting === true) continue;
     if (p?.tentative === true) hold += 1;
     if (p?.confirmed === 'si' && p?.tentative !== true) si += 1;
     else if (p?.confirmed === 'no') no += 1;
-    else if (p?.tentative !== true) pending += 1;
+    else if (p?.tentative !== true) {
+      // v330: separa a quienes ya recibieron el recordatorio de quienes todavía no.
+      if (reminderWasSent(p)) pending += 1;
+      else unsent += 1;
+    }
   }
   const holdText = hold > 0 ? ` · A confirmar: ${hold}` : '';
   return {
-    si, no, pending, hold,
-    text: `Confirmados: ${si}${holdText} · No juegan: ${no} · Sin respuesta: ${pending}`,
+    si, no, pending, unsent, hold,
+    text: `Confirmados: ${si}${holdText} · No juegan: ${no} · Sin respuesta: ${pending} · Sin enviar: ${unsent}`,
   };
 }
 
