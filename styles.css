@@ -1109,6 +1109,11 @@ dialog.sheet[open] {
   width: 100%; max-width: none; height: 100dvh; max-height: 100dvh;
   border: 0; padding: 0; background: transparent; box-shadow: none;
   display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden;
+  /* v326: overflow: clip no deja desplazar el diálogo ni siquiera por código. Si al abrir el
+     contenido de .sheet-body desborda, el navegador le da el foco (es un área desplazable) y,
+     como la animación «up» lo corre 40px hacia abajo, desplazaba el diálogo 40px: la hoja
+     quedaba quieta y las pestañas de arriba saltaban. Con clip la hoja entra siempre igual. */
+  overflow: clip;
 }
 dialog.sheet::backdrop { background: rgba(0,0,0,.45); }
 dialog.ask {
