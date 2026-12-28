@@ -1096,7 +1096,7 @@ test('recordatorio: token, link y mensaje', () => {
   assert.equal(confirmationAllowed(player, '2026-10-22_2100', a), true);
   assert.equal(confirmationAllowed(player, '2026-10-22_2100', 'otro-token-largo-falso'), false);
   assert.equal(confirmationAllowed(player, 'otro-partido', a), false);
-  assert.equal(confirmSummary([{ confirmed: 'si' }, { confirmed: 'no' }, { name: 'x' }]).text, 'Confirmados: 1 · No juegan: 1 · Sin respuesta: 1');
+  assert.equal(confirmSummary([{ confirmed: 'si' }, { confirmed: 'no' }, { name: 'x' }]).text, 'Confirmados: 1 · No juegan: 1 · Sin respuesta: 0 · Sin enviar: 1');
 });
 
 test('la confirmación de asistencia usa HOY al cruzar la medianoche', () => {
@@ -1222,8 +1222,9 @@ test('aviso al subir de la espera y lugar reservado', () => {
   assert.equal(sum.hold, 2);
   assert.equal(sum.si, 1);
   assert.equal(sum.no, 1);
-  assert.equal(sum.pending, 1);
-  assert.equal(sum.text, 'Confirmados: 1 · A confirmar: 2 · No juegan: 1 · Sin respuesta: 1');
+  assert.equal(sum.pending, 0);
+  assert.equal(sum.unsent, 1);
+  assert.equal(sum.text, 'Confirmados: 1 · A confirmar: 2 · No juegan: 1 · Sin respuesta: 0 · Sin enviar: 1');
   assert.equal(confirmStatus({ waiting: true }), null);
   assert.equal(confirmStatus({ waiting: true, confirmed: 'si' }), null);
   assert.equal(confirmStatus({ waiting: true, confirmed: 'no' }), null);
@@ -1237,8 +1238,9 @@ test('aviso al subir de la espera y lugar reservado', () => {
   assert.equal(waiting.si, 1);
   assert.equal(waiting.no, 0);
   assert.equal(waiting.hold, 0);
-  assert.equal(waiting.text, 'Confirmados: 1 · No juegan: 0 · Sin respuesta: 0');
-  assert.equal(confirmStatus({ waiting: false }).text, '⏳ Sin respuesta');
+  assert.equal(waiting.text, 'Confirmados: 1 · No juegan: 0 · Sin respuesta: 0 · Sin enviar: 0');
+  assert.equal(confirmStatus({ waiting: false }).text, '📨 Sin enviar');
+  assert.equal(confirmStatus({ waiting: false, reminderSentAt: 1 }).text, '⏳ Sin respuesta');
   assert.equal(confirmStatus({ confirmed: 'no' }).text, '❌ No juega');
 });
 
@@ -4064,7 +4066,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v329');
+  assert.equal(version, 'f7c-v330');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);
