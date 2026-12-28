@@ -199,11 +199,12 @@ function signedUpUpcoming(person, players, matches, now) {
  * Deuda y saldo son solo con él. Jugó: lista principal de un partido ya empezado,
  * sin «No jugó pero pagó». Anotado: hoy o después, en cualquiera de esas listas.
  */
-export function rosterDeleteReasons({ person, players, matches, credits, organizer, prices, now = Date.now() }) {
+export function rosterDeleteReasons({ person, players, matches, credits, organizer, prices, now = Date.now(), compensatedDates = null }) {
   if (!person) return [];
   const reasons = [];
   const me = organizer && (organizer.uid || organizer.name) ? organizer : null;
-  if (playerDebt({ person, players, matches, prices, organizer: me }).total > 0) reasons.push(DELETE_DEBT);
+  // v329: la deuda de «Transfiere después» tras la compensación es de quien lo va a cobrar.
+  if (playerDebt({ person, players, matches, prices, organizer: me, compensatedDates }).total > 0) reasons.push(DELETE_DEBT);
   if (hasCreditWith(credits, creditKeysFor(person, players), String(organizer?.uid || '').trim())) reasons.push(DELETE_CREDIT);
   const who = { phone: person.phone || '', phoneKey: person.phoneKey || '', rosterId: person.id || '', name: person.name || '' };
   const played = playedMatches({ ...who, players, matches, now }).filter((row) => row.player?.noPlay !== true);

@@ -2744,7 +2744,7 @@ export class LocalStore {
     const holders = cur ? rosterHolderIds(cur) : [];
     if (cur) {
       const person = { ...cur, id, phone: this._rosterPhone(db, id) };
-      assertRosterDeletable(this, person, dbPlayers(db), dbMatches(db), Object.values(db.credits || {}), db.settings?.prices || null);
+      assertRosterDeletable(this, person, dbPlayers(db), dbMatches(db), Object.values(db.credits || {}), db.settings?.prices || null, Object.entries(db.compensations || {}).map(([id, row]) => ({ id, ...row })));
     }
     if (cur && uid && holders.length > 1 && holders.includes(uid)) {
       cur.holders = holders.filter((item) => item !== uid);
@@ -2978,7 +2978,16 @@ function warnPingFailed(kind, error) {
   console.warn(`No se pudo guardar el aviso (signupPings, ${kind}):`, error?.code || error?.message || error);
 }
 
-function assertRosterDeletable(store, person, players, matches, credits, prices) {
+function compensationDatesOf(rows) {
+  const dates = new Set();
+  for (const row of rows || []) {
+    const date = String(row?.date || row?.id || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) dates.add(date);
+  }
+  return dates;
+}
+
+function assertRosterDeletable(store, person, players, matches, credits, prices, compensations = null) {
   const reasons = rosterDeleteReasons({
     person,
     players,
@@ -2986,6 +2995,8 @@ function assertRosterDeletable(store, person, players, matches, credits, prices)
     credits,
     prices,
     organizer: { uid: store.actor?.uid || '', name: store.actor?.name || '' },
+    // v329: días con compensación hecha, para saber de quién es la deuda de «Transfiere después».
+    compensatedDates: compensationDatesOf(compensations),
   });
   if (!reasons.length) return;
   throw Object.assign(new Error(reasons.join('\n')), { code: 'roster-delete-blocked', reasons });
@@ -8454,7 +8465,7 @@ export class FirebaseStore {
     const holders = cur ? rosterHolderIds(cur) : [];
     if (cur) {
       const phone = cur.phone || this.state.rosterContacts?.[id]?.phone || '';
-      assertRosterDeletable(this, { ...cur, phone }, this.state.players || [], this.state.matches || [], this.state.credits || [], this.state.prices || null);
+      assertRosterDeletable(this, { ...cur, phone }, this.state.players || [], this.state.matches || [], this.state.credits || [], this.state.prices || null, this.state.compensations || []);
     }
     if (cur && uid && holders.length > 1 && holders.includes(uid)) {
       const { doc, updateDoc, deleteField } = this.fs;

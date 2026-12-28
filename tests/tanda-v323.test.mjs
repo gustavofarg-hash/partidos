@@ -191,11 +191,11 @@ test('v323 ítems 6 y 7: CSS landscape a pantalla completa para Intercambiar jug
   assert.ok(app.includes(`sheet.classList.toggle('sheet-swap-full', html.includes('id="swap-sheet"'));`));
 });
 
-// ---------- Versión f7c-v326 ----------
-test('v323: versión f7c-v326 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v326';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v326';/);
+// ---------- Versión f7c-v329 ----------
+test('v323: versión f7c-v329 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v329';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v329';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v326/, page);
+    assert.match(read(page), /f7c-v329/, page);
   }
 });
