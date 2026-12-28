@@ -58,7 +58,7 @@ import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
 import { HISTORIC_FROM, INACTIVE_OPTIONS, LEVEL_OPS, LEVEL_SCORES, PERIODS, SORTS, activeFilterCount, lastSignupWithOrganizer, applyRosterFilters, cleanRosterFilters, defaultRosterFilters, periodLabel, periodRange, playedCountsByRoster, playedLoadRange, sortsByLevel, sortsByPlayed } from './roster-filters.js';
 import { buildSanctionPings, canSanctionPlayer, mySanctionPings, pingSanctionText } from './sanction-pings.js';
 import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, monthRange, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
-import { DB_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
+import { DB_GENERIC, WRITE_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
 import { saveStep, saveStepText, withSaveStep } from './save-step.js';
 import { BACKUP_COLLECTIONS, BACKUP_LOADED_OK, COLLECTION_LABELS, backupFilename, backupProgressText, backupSurfaceMessage, clearTrialResume, parseBackup, readTrialResume, resetProgressText, trialBackupResultText, trialResumeId, writeTrialResume } from './backup.js';
 import {
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v326';
+const APP_VERSION = 'f7c-v327';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -358,6 +358,28 @@ function withWriteTimeout(promise, ms = 20000) {
       (error) => { clearTimeout(timer); reject(error); },
     );
   });
+}
+// v327: el detalle técnico de la base (código o mensaje de Firebase, «reglas de Firestore») solo lo ve el admin.
+// Los mensajes propios de la app (en castellano, sin código de Firebase) siguen igual para todos.
+const FIREBASE_ERROR_CODES = new Set(['aborted', 'already-exists', 'cancelled', 'data-loss', 'deadline-exceeded', 'failed-precondition', 'internal', 'invalid-argument', 'not-found', 'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated', 'unavailable', 'unimplemented', 'unknown', 'no-server', 'offline']);
+function isDbDetailError(error) {
+  const code = String(error?.code || '').replace(/^firestore\//, '').replace(/_/g, '-');
+  if (FIREBASE_ERROR_CODES.has(code)) return true;
+  if (/^(auth|storage|functions)\//.test(String(error?.code || ''))) return true;
+  return /firebase|firestore/i.test(String(error?.message || ''));
+}
+/** Texto de un guardado que falló: entero para el admin; para el resto, sin código ni mensaje de Firebase. */
+function saveErrorText(error, raw, generic = WRITE_GENERIC) {
+  if (isAdminUser()) return raw;
+  if (isDbDetailError(error)) return writeFailureFor(writeFailureText(error), false);
+  if (/firestore|firebase/i.test(String(raw || ''))) return generic;
+  return raw;
+}
+/** Texto de una lectura que falló: entero para el admin; para el resto, el aviso genérico de la base. */
+function loadErrorText(error, raw) {
+  if (isAdminUser()) return raw;
+  if (isDbDetailError(error) || /firestore|firebase/i.test(String(raw || ''))) return DB_GENERIC;
+  return raw;
 }
 function run(p, okMsg, deniedMsg) {
   return withWriteTimeout(p).then((value) => {
@@ -1316,7 +1338,7 @@ async function resolveConfirmRows(list, accept) {
     for (const [playerId, id] of list) await resolveAwaiting(playerId, [id], accept);
   } catch (error) {
     if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar. Probá de nuevo en un rato.');
-    else askNotice(error?.message || 'No se pudo guardar.');
+    else askNotice(saveErrorText(error, error?.message || 'No se pudo guardar.'));
   }
   for (const [playerId, id] of list) app.confirmPicks?.delete(`${playerId}|${id}`);
   pendingRender = false;
@@ -4849,7 +4871,7 @@ function openVenues() {
     e.preventDefault();
     const name = e.target.name.value;
     Promise.resolve(app.store.addVenue(name)).then(() => { toast('Sede agregada'); openVenues(); }).catch((error) => {
-      $('#venue-err').textContent = isVenueDenied(error) ? VENUES_DENIED_WRITE : (error?.message || 'No se pudo guardar');
+      $('#venue-err').textContent = isVenueDenied(error) ? VENUES_DENIED_WRITE : saveErrorText(error, error?.message || 'No se pudo guardar');
     });
   };
   $('#venue-list').onclick = async (e) => {
@@ -4883,7 +4905,7 @@ function openVenueEdit(venue) {
   $('#venue-edit').onsubmit = (e) => {
     e.preventDefault();
     Promise.resolve(app.store.updateVenue(venue.id, { name: e.target.name.value })).then(() => { toast('Sede actualizada'); openVenues(); }).catch((error) => {
-      $('#venue-err').textContent = isVenueDenied(error) ? VENUES_DENIED_WRITE : (error?.message || 'No se pudo guardar');
+      $('#venue-err').textContent = isVenueDenied(error) ? VENUES_DENIED_WRITE : saveErrorText(error, error?.message || 'No se pudo guardar');
     });
   };
 }
@@ -5891,7 +5913,7 @@ function rosterFormError(error, formId) {
     }
     return;
   }
-  toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+  toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
 }
 
 function openRosterForm(person, opts = {}) {
@@ -6001,7 +6023,7 @@ async function deleteRosterPlayer(person) {
   Promise.resolve(app.store.deleteRoster(person.id)).then(() => toast(`${person.name} borrado`)).catch((err) => {
     if (err?.code === 'roster-delete-blocked') askNotice(`No se puede borrar a ${person.name}.\n${(err.reasons || []).join('\n')}`);
     else if (isRosterDenied(err)) showError(ROSTER_DENIED_WRITE);
-    else toast('No se pudo borrar: ' + (err?.code || err?.message || err));
+    else toast(saveErrorText(err, 'No se pudo borrar: ' + (err?.code || err?.message || err)));
   });
 }
 
@@ -6060,7 +6082,7 @@ function saveProfile(id, patch, done) {
   Promise.resolve(app.store.patchRoster(id, patch)).then(() => { if (done) done(); }).catch((error) => {
     if (error?.code === 'already-in-match') toast(error.message || ALREADY_IN_MATCH);
     else if (isRosterDenied(error)) showError(`${ROSTER_DENIED_WRITE} El perfil no se guardó.`);
-    else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+    else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
   });
 }
 
@@ -7362,7 +7384,7 @@ function renderProfile(id) {
       profileName.value = person.name;
       if (error?.code === 'already-in-match') toast(error.message || ALREADY_IN_MATCH);
       else if (isRosterDenied(error)) showError(`${ROSTER_DENIED_WRITE} El perfil no se guardó.`);
-      else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+      else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
     });
   });
   const share = $('#phone-share');
@@ -7371,7 +7393,7 @@ function renderProfile(id) {
     if (!levelPrivate) { saveProfile(person.id, { level: value }); return; }
     Promise.resolve(app.store.setRosterLevel(person.id, value)).catch((error) => {
       if (isRosterDenied(error)) showError(`${ROSTER_DENIED_WRITE} El nivel no se guardó.`);
-      else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+      else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
     });
   };
   const levelInput = $('#level-val');
@@ -7583,7 +7605,7 @@ function bindConfirmNotices(person) {
     renderPlayerSignup(person);
     app.store.markConfirmSeen(id, person.id).catch((error) => {
       app.confirmSeen = (app.confirmSeen || []).filter((item) => item !== id);
-      app.noticeError = writeFailureText(error);
+      app.noticeError = writeFailureFor(writeFailureText(error), isAdminUser());
       renderPlayerSignup(person);
     });
   };
@@ -7648,7 +7670,7 @@ function bindPlayerPush(person) {
       box.checked = !want;
       if (!msg) return;
       msg.hidden = false;
-      msg.textContent = writeFailureText(error);
+      msg.textContent = writeFailureFor(writeFailureText(error), isAdminUser());
     } finally {
       box.disabled = false;
     }
@@ -7748,7 +7770,7 @@ function selfSignupFailureText(kind, error) {
   const verb = kind === 'wait'
     ? 'No se pudo anotar en la lista de espera'
     : (kind === 'cancel' ? 'No se pudo anular' : 'No se pudo anotar');
-  return writeFailureText(error).replace('No se pudo guardar', verb);
+  return writeFailureFor(writeFailureText(error), isAdminUser()).replace('No se pudo guardar', verb);
 }
 
 let selfSignupBusy = false;
@@ -8095,7 +8117,7 @@ function openNoteForm(person, note, player) {
 function savePlayerNote(id, text, done) {
   Promise.resolve(app.store.setPlayerNote(id, text)).then(() => { if (done) done(); }).catch((error) => {
     if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar la nota. Probá de nuevo en un rato.');
-    else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+    else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
   });
 }
 
@@ -9070,7 +9092,7 @@ async function resolveAwaitingInSheet(m, playerId, itemId, accept, opts = {}) {
     await resolveAwaiting(playerId, [itemId], accept);
   } catch (error) {
     if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo guardar. Probá de nuevo en un rato.');
-    else askNotice(error?.message || 'No se pudo guardar.');
+    else askNotice(saveErrorText(error, error?.message || 'No se pudo guardar.'));
     return;
   }
   toast(accept ? 'Pago confirmado' : 'Pago rechazado');
@@ -9126,7 +9148,7 @@ async function cancelAwaiting(playerId, itemId) {
     await app.store.updatePlayer(playerId, { awaiting: awaitingWithout(current, itemId) });
   } catch (error) {
     if (isRosterDenied(error) || error?.code === 'permission-denied') showError('No se pudo cancelar el pendiente. Probá de nuevo en un rato.');
-    else askNotice(error?.message || 'No se pudo cancelar el pendiente.');
+    else askNotice(saveErrorText(error, error?.message || 'No se pudo cancelar el pendiente.'));
     return;
   }
   try {
@@ -9239,7 +9261,7 @@ async function finishAnnul(moves, writes, logs, batchId) {
     if (batchId && app.store.deletePayBatch) await app.store.deletePayBatch(batchId);
   } catch (error) {
     for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
-    askNotice(error?.message || 'No se pudo anular el pago.');
+    askNotice(saveErrorText(error, error?.message || 'No se pudo anular el pago.'));
     return false;
   }
   return true;
@@ -9396,12 +9418,21 @@ function openPaymentForm(m, p, opts = {}) {
   if (!p || !canAdd(m, actor().uid)) return;
   if (!app.guestPlayer) app.store?.ensureData?.('history');
   const back = typeof opts.returnTo === 'function' ? opts.returnTo : null;
+  // v327: mientras un Guardar está en curso, otro toque en Guardar no dispara un segundo guardado.
+  let paySaving = false;
   const leave = (job) => {
+    paySaving = true;
+    form.dataset.paySent = '1';
     if (!back) {
       closeSheet();
       return job;
     }
-    return Promise.resolve(job).then(() => back());
+    return Promise.resolve(job).finally(() => {
+      paySaving = false;
+      delete form.dataset.paySent;
+      const saveBtn = form.querySelector('button[type="submit"]');
+      if (saveBtn?.isConnected) saveBtn.disabled = false;
+    }).then(() => back());
   };
   const parts = paymentParts(p);
   const known = p.paid === true || p.paid === false || parts.pending > 0 || parts.split;
@@ -9989,8 +10020,9 @@ function openPaymentForm(m, p, opts = {}) {
   };
   if (freeBox) freeBox.onchange = paintFree;
   if (freeBox?.checked) paintFree();
-  form.onsubmit = async (e) => {
+  const paySubmit = async (e) => {
     e.preventDefault();
+    if (paySaving) return;
     if (freeBox?.checked) {
       const entries = [{ id: p.id, input: { freePlay: true, paid: true, split: true } }];
       const refund = promoRefundAfterFree({ player: p, players: app.players, matches: app.matches, prices: livePrices() });
@@ -10504,6 +10536,23 @@ function openPaymentForm(m, p, opts = {}) {
     })();
     leave(run(job, note.extra > 0 ? 'Pago guardado. Lo que sobra quedó anotado.' : (planned.length > 1 ? 'Promo aplicada' : 'Pago guardado')));
   };
+  // v327: se bloquea desde el primer toque (también mientras hay una confirmación abierta) y se libera
+  // al terminar, salvo que ya se haya mandado a guardar (ahí lo libera leave cuando termina, si la hoja sigue).
+  form.onsubmit = async (e) => {
+    if (paySaving) { e.preventDefault(); return; }
+    paySaving = true;
+    const saveBtn = form.querySelector('button[type="submit"]');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      await paySubmit(e);
+    } finally {
+      if (!paySaving) return;
+      // Si ya se mandó a guardar y la hoja sigue abierta (returnTo), sigue bloqueado hasta que termine.
+      if (form.dataset.paySent === '1' && back && saveBtn?.isConnected) return;
+      paySaving = false;
+      if (saveBtn?.isConnected) saveBtn.disabled = false;
+    }
+  };
 }
 function roundMoney(n) {
   return Math.round(Number(n) * 100) / 100;
@@ -10744,7 +10793,7 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
       Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
         input.value = before;
         if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
-        else toast('No se pudo guardar: ' + (error?.code || error?.message || error));
+        else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
       });
     });
   }
@@ -11038,7 +11087,7 @@ function openCreditHistoryModal({ player, person, panel }) {
     } catch (error) {
       if (!listEl.isConnected) return;
       if (loadEl) loadEl.hidden = true;
-      if (errEl) { errEl.hidden = false; errEl.textContent = error?.message || 'No se pudo cargar el detalle de crédito.'; }
+      if (errEl) { errEl.hidden = false; errEl.textContent = loadErrorText(error, error?.message || 'No se pudo cargar el detalle de crédito.'); }
       if (moreBtn) { moreBtn.disabled = false; moreBtn.textContent = 'Cargar más'; }
     } finally {
       loading = false;
@@ -11215,8 +11264,8 @@ function bindBehavior(root, person) {
       } catch (error) {
         btn.disabled = false;
         toast(error?.code === 'permission-denied'
-          ? 'Hay que publicar las reglas de Firestore para borrar una entrada de comportamiento.'
-          : (error?.message || 'No se pudo borrar.'));
+          ? (isAdminUser() ? 'Hay que publicar las reglas de Firestore para borrar una entrada de comportamiento.' : WRITE_GENERIC)
+          : saveErrorText(error, error?.message || 'No se pudo borrar.'));
       }
     };
   }
@@ -12158,8 +12207,8 @@ function bindSanctionPings() {
     Promise.resolve(done).catch((error) => {
       console.error(error?.code || 'sin-codigo', error);
       toast(error?.code === 'permission-denied'
-        ? 'No se pudo guardar: faltan permisos (reglas de Firestore).'
-        : (error?.message || 'No se pudo guardar.'));
+        ? (isAdminUser() ? 'No se pudo guardar: faltan permisos (reglas de Firestore).' : WRITE_GENERIC)
+        : saveErrorText(error, error?.message || 'No se pudo guardar.'));
     }).finally(() => {
       if (button.isConnected) button.disabled = false;
       if (route().name === 'home') renderHome();
@@ -12295,8 +12344,8 @@ async function commitBajaPenalty(match, player, choice) {
     return true;
   } catch (error) {
     toast(error?.code === 'permission-denied'
-      ? 'Hay que publicar las reglas de Firestore para la colección behavior.'
-      : (error?.message || 'No se pudo guardar el puntaje.'));
+      ? (isAdminUser() ? 'Hay que publicar las reglas de Firestore para la colección behavior.' : WRITE_GENERIC)
+      : saveErrorText(error, error?.message || 'No se pudo guardar el puntaje.'));
     return false;
   }
 }
@@ -12354,8 +12403,8 @@ function openFaltaForm(match, player) {
     } catch (error) {
       if (!err) return;
       err.textContent = error?.code === 'permission-denied'
-        ? 'Hay que publicar las reglas de Firestore para la colección behavior.'
-        : (error?.message || 'No se pudo guardar.');
+        ? (isAdminUser() ? 'Hay que publicar las reglas de Firestore para la colección behavior.' : WRITE_GENERIC)
+        : saveErrorText(error, error?.message || 'No se pudo guardar.');
     } finally {
       savingBehavior = false;
       if (submit && form.isConnected) submit.disabled = false;
