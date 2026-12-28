@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v329');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v330');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -527,7 +527,7 @@ players.forEach(([n, , wa], i) => check(`Número normalizado ${n} → ${wa}`, hr
 // v298: «Agregó:» neutro y solo el nombre en el color del organizador.
 check('Cada jugador muestra "Agregó: Gustavo"', (await page.$$eval('.tag.org-tag', (els) => els.filter((el) => el.textContent.trim() === 'Agregó: Gustavo' && el.querySelector('.org-name')?.textContent === 'Gustavo').length)) === 3);
 check('Juan se anotó con Gustavo', juanLink.player.signedUpWith === 'gustavo' && juanLink.player.signedUpWithName === 'Gustavo' && (await page.textContent('.slot:has-text("Juan Pérez")')).includes('Se anotó con: Gustavo'));
-check('Todos figuran sin respuesta', (await page.textContent('#confirm-sum')).includes('Sin respuesta: 3'));
+check('Todos figuran sin enviar', (await page.textContent('#confirm-sum')).includes('Sin enviar: 3'));
 const juanAtAdd = await page.evaluate(() => {
   const db = JSON.parse(localStorage.getItem('f7c-demo-db'));
   return Object.values(db.players).find((p) => p.name === 'Juan Pérez');
@@ -900,7 +900,7 @@ check('Anotar en espera no ocupa un lugar libre', (await page.textContent('#slot
 const ceroText = (await page.locator('#wait-list .slot', { hasText: 'Espera Cero' }).innerText()).replace(/\s+/g, ' ');
 check('La lista de espera no muestra sin respuesta', !ceroText.includes('Sin respuesta') && !ceroText.includes('Confirmó'), ceroText);
 const ceroSum = await page.textContent('#confirm-sum');
-check('La espera no suma al pendiente de confirmar', ceroSum.includes('No juegan: 1') && ceroSum.includes('Sin respuesta: 2'), ceroSum);
+check('La espera no suma al pendiente de confirmar', ceroSum.includes('No juegan: 1') && ceroSum.includes('Sin enviar: 2'), ceroSum);
 const ceroMatch = await page.evaluate(() => location.hash);
 await page.locator('#wait-list .who', { hasText: 'Espera Cero' }).click();
 await page.waitForSelector('#profile-phone');
@@ -1140,7 +1140,7 @@ const [teoPopup] = await Promise.all([
 await teoPopup.waitForURL((url) => /wa\.me|phone=/.test(String(url)), { waitUntil: 'commit' });
 await page.waitForSelector('#slots .name:text-is("Avisa Teo")');
 const teoRow = (await page.locator('#slots .slot', { hasText: 'Avisa Teo' }).innerText()).replace(/\s+/g, ' ');
-check('Al subir al partido vuelve la confirmación', teoRow.includes('Sin respuesta') && (await page.textContent('#confirm-sum')).includes('Sin respuesta: 1'), teoRow);
+check('Al subir al partido vuelve la confirmación', teoRow.includes('Sin enviar') && (await page.textContent('#confirm-sum')).includes('Sin enviar: 1'), teoRow);
 const teoUrl = teoPopup.url();
 check('Avisar por WhatsApp abre el chat sin mandar solo', /(?:wa\.me\/|phone=)5491166662222/.test(teoUrl), teoUrl.slice(0, 100));
 const teoText = decodeURIComponent(new URL(teoUrl).searchParams.get('text') || '');
@@ -6089,7 +6089,7 @@ async function assertGuestPromo(fix, visibleName, count) {
   await page.evaluate(() => { location.hash = '#/historial'; });
   await page.waitForSelector('.match-day');
   const historyDate = (await page.locator('.match-day').first().innerText()).trim();
-  check('El historial sigue con la fecha numérica', /^\d{2}\/\d{2}\/\d{4}$/.test(historyDate), historyDate);
+  check('El historial muestra el día delante de la fecha', /^[A-ZÁÉÍÓÚ]\S+ \d{2}\/\d{2}\/\d{4}$/.test(historyDate), historyDate);
 }
 
 {

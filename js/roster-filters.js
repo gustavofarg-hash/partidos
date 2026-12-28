@@ -325,3 +325,47 @@ export function periodLabel(filters, today = todayISO()) {
   }
   return 'en total';
 }
+
+/**
+ * v330: partidos jugados de UNA ficha en el período, agrupados por el organizador con quien se anotó
+ * («Se anotó con»). Mismas reglas que playedCountsByRoster: sin espera, sin «No jugó pero pagó»,
+ * sin cancelados, ya empezados, dentro de range, y un partido una sola vez por ficha.
+ * organizerOf(player, match) → { uid, name } (por defecto anotoOrganizer).
+ * Devuelve [{ name, count }] de mayor a menor cantidad (empate: alfabético).
+ */
+export function playedByOrganizerForRoster(rosterId, { roster, players, matches, range = null, now = Date.now(), organizerOf = null } = {}) {
+  const person = (roster || []).find((item) => item?.id === rosterId);
+  if (!person) return [];
+  const byId = new Map((matches || []).map((match) => [match.id, match]));
+  const personPhone = phoneIdentity(person);
+  const personName = foldText(person.name);
+  const seen = new Map();
+  for (const player of players || []) {
+    if (!player || player.waiting === true || player.noPlay === true) continue;
+    const match = matchOf(player, byId);
+    if (!match?.date || match.cancelled === true) continue;
+    if (!Number.isFinite(startsAt(match)) || startsAt(match) >= now) continue;
+    if (range?.from && match.date < range.from) continue;
+    if (range?.to && match.date > range.to) continue;
+    const phone = phoneIdentity(player);
+    const hit = (phone && personPhone && phone === personPhone)
+      || (player.rosterId && player.rosterId === person.id)
+      || (!phone && !player.rosterId && !personPhone && !isNamedGuest(player) && foldText(player.name) === personName);
+    if (!hit) continue;
+    const matchKey = player.matchId || match.id || `${match.date}|${match.time || ''}`;
+    if (seen.has(matchKey)) continue;
+    const who = (typeof organizerOf === 'function' ? organizerOf(player, byId.get(player.matchId) || match) : anotoOrganizer(player, byId.get(player.matchId) || match)) || {};
+    seen.set(matchKey, { uid: String(who.uid || '').trim(), name: String(who.name || '').trim() });
+  }
+  const groups = new Map();
+  for (const who of seen.values()) {
+    const key = who.uid ? `uid:${who.uid}` : `name:${foldText(who.name)}`;
+    const group = groups.get(key) || { name: who.name, count: 0 };
+    if (!group.name && who.name) group.name = who.name;
+    group.count += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .map((group) => ({ name: group.name || 'Sin organizador', count: group.count }))
+    .sort((a, b) => b.count - a.count || foldText(a.name).localeCompare(foldText(b.name), 'es'));
+}

@@ -55,7 +55,7 @@ import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './c
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
-import { HISTORIC_FROM, INACTIVE_OPTIONS, LEVEL_OPS, LEVEL_SCORES, PERIODS, SORTS, activeFilterCount, lastSignupWithOrganizer, applyRosterFilters, cleanRosterFilters, defaultRosterFilters, periodLabel, periodRange, playedCountsByRoster, playedLoadRange, sortsByLevel, sortsByPlayed } from './roster-filters.js';
+import { HISTORIC_FROM, INACTIVE_OPTIONS, LEVEL_OPS, LEVEL_SCORES, PERIODS, SORTS, activeFilterCount, lastSignupWithOrganizer, applyRosterFilters, cleanRosterFilters, defaultRosterFilters, periodLabel, periodRange, playedByOrganizerForRoster, playedCountsByRoster, playedLoadRange, sortsByLevel, sortsByPlayed } from './roster-filters.js';
 import { buildSanctionPings, canSanctionPlayer, mySanctionPings, pingSanctionText } from './sanction-pings.js';
 import { accumulatePickedMonths, canPickStatsMonth, mergeById, monthIsReady, monthRange, shiftMonth, shownStatsMonths, statsRangesFor, yearMonths } from './stats-range.js';
 import { DB_GENERIC, WRITE_GENERIC, adminOnlyDetail, connectionBack, storeErrorNotice, writeFailureFor } from './db-notice.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v329';
+const APP_VERSION = 'f7c-v330';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2118,7 +2118,7 @@ function matchCard(m, opts = {}) {
   <li class="match-item"><a class="match-card" href="#/partido/${encodeURIComponent(m.id)}" data-id="${esc(m.id)}" data-date="${esc(m.date)}" data-note="${esc(m.note || '')}">
     <div class="datebox"><div class="dw">${DIAS_CORTOS[weekdayOf(m.date)]}</div><div class="dd">${d}</div><div class="dm">${MESES_CORTOS[mo - 1]}</div></div>
     <div class="match-info">
-      ${history ? `<div class="match-day">${esc(numericDate(m.date))}</div>` : `<div class="match-weekday">${esc(weekdayDate(m.date))}</div>`}
+      <div class="${history ? 'match-day' : 'match-weekday'}">${esc(weekdayDate(m.date))}</div>
       <div class="match-time">${rel ? `<span class="badge">${rel}</span>` : ''}${m.cancelled ? '<span class="badge bad">Cancelado</span>' : ''}<span class="match-when">${esc(when)}</span>${m.toConfirm === true && !m.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}<span class="trial-only trial-break"></span><span class="trial-only trial-clock">${esc(clock)}</span>${court ? `<span class="trial-only trial-court">${esc(court)}</span>` : ''}<span class="trial-only trial-price">${esc(price)}</span></div>
       <div class="match-note" data-venue>${esc(placeOf(m))}</div>
       ${matchOrganizersLineHtml(m)}
@@ -2828,7 +2828,7 @@ function matchFactLines(players, mainPlayers, who, capacity) {
   const sum = confirmSummary(mainPlayers);
   const mine = organizerReceipts(players, who);
   return {
-    confirm: `Confirmados: ${sum.si} - No juegan: ${sum.no} - Sin respuesta: ${sum.pending}`,
+    confirm: `Confirmados: ${sum.si} - No juegan: ${sum.no} - Sin respuesta: ${sum.pending} - Sin enviar: ${sum.unsent}`,
     added: mineAddedLabel(mainPlayers, who, capacity),
     cash: `Me dieron en efectivo: ${formatARS(mine.cash)} (${playerCountLabel(mine.cashPlayers)})`,
     transfer: `Me transfirieron: ${formatARS(mine.transfer)} (${playerCountLabel(mine.transferPlayers)})`,
@@ -4203,17 +4203,19 @@ function syncPayDock(metrics) {
   const root = getComputedStyle(document.documentElement);
   const header = parseFloat(root.getPropertyValue('--header-h')) || document.querySelector('.topbar')?.offsetHeight || 64;
   const tabs = parseFloat(root.getPropertyValue('--tabbar-h')) || tabbar?.offsetHeight || 56;
-  const inset = Math.max(0, Math.round(innerHeight - (offsetTop + viewHeight)));
+  // v330: el teclado tapa innerHeight - viewHeight. Sumar offsetTop hacía que, cuando Chrome
+  // desplaza el viewport visual para centrar el campo, el margen bajara a 0 y la hoja cayera,
+  // y al volver el scroll subiera otra vez (el rebote al tocar Efectivo).
+  const inset = Math.max(0, Math.round(innerHeight - viewHeight));
   const search = rosterSearchKeyboard(form, inset, viewHeight);
   form.classList.toggle('search-keyboard', search);
   const maxHeight = Math.max(220, Math.round(viewHeight - header - tabs - (search ? 0 : 12)));
-  if (inset > 0) {
-    body.style.marginBottom = `${inset}px`;
-    body.style.maxHeight = `${maxHeight}px`;
-  } else {
-    body.style.marginBottom = '';
-    body.style.maxHeight = '';
-  }
+  const margin = inset > 0 ? `${inset}px` : '';
+  const limit = inset > 0 ? `${maxHeight}px` : '';
+  // v330: solo escribe si cambió, para no forzar otro layout en cada evento del teclado.
+  const layoutChanged = body.style.marginBottom !== margin || body.style.maxHeight !== limit;
+  if (body.style.marginBottom !== margin) body.style.marginBottom = margin;
+  if (body.style.maxHeight !== limit) body.style.maxHeight = limit;
   const scroller = form.querySelector('#pay-scroll, #player-scroll');
   const hits = form.querySelector('#roster-hits');
   const active = document.activeElement;
@@ -4228,7 +4230,8 @@ function syncPayDock(metrics) {
   } else if (hits) {
     hits.style.maxHeight = '';
   }
-  if (!search && scroller && active && scroller.contains(active) && active !== scroller) {
+  // v330: acomoda el campo solo cuando cambió el alto de la hoja; si no, pelea con el scroll nativo.
+  if (!search && layoutChanged && scroller && active && scroller.contains(active) && active !== scroller) {
     const box = active.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
     if (box.bottom > view.bottom - 8) scroller.scrollTop += box.bottom - view.bottom + 16;
@@ -4247,8 +4250,16 @@ function bindPayDock() {
   }
 }
 if (window.visualViewport) {
-  window.visualViewport.addEventListener('resize', () => syncPayDock());
-  window.visualViewport.addEventListener('scroll', () => syncPayDock());
+  // v330: un solo ajuste por frame, y solo cuando cambia el alto visible (resize).
+  // El scroll del viewport visual no cambia el alto del teclado: reaccionar a él movía la hoja.
+  let payDockFrame = 0;
+  window.visualViewport.addEventListener('resize', () => {
+    if (payDockFrame) return;
+    payDockFrame = requestAnimationFrame(() => {
+      payDockFrame = 0;
+      syncPayDock();
+    });
+  });
 }
 function closeSheet() { sheetLocked = false; if (sheet.open) sheet.close(); }
 sheet.addEventListener('close', () => {
@@ -5314,6 +5325,8 @@ function releasePinnedRosterQuery(input) {
 function rosterExtraHtml(person, { filters, counts } = {}) {
   if (counts && sortsByPlayed(filters)) {
     const n = counts.get(person.id) || 0;
+    // v330: con partidos jugados, el total pasa a la barrita desplegable de abajo (sin repetirlo acá).
+    if (n > 0) return '';
     return `<span class="roster-extra" data-roster-played="${n}">${n} ${n === 1 ? 'partido' : 'partidos'}</span>`;
   }
   if (filters && (sortsByLevel(filters) || filters.levelOp)) {
@@ -5339,6 +5352,7 @@ function rosterRowsHtml(people, extra = {}) {
       <button type="button" class="more-btn" data-roster-del="${esc(person.id)}" aria-label="Borrar ${esc(person.name)}">${ICON.trash}</button>`}
       ${rosterDebtBox(person)}
       ${app.rosterTransferLater === true ? rosterTransferBox(person) : ''}
+      ${rosterPlayedBox(person, extra)}
     </li>`;
   }).join('');
 }
@@ -5371,6 +5385,42 @@ function rosterTransferRows() {
   });
   rosterTransferMemo = { refs, rows };
   return rows;
+}
+
+/** v330: nombre del organizador de «Se anotó con», igual que el saldo a favor (creditRecipient). */
+function playedOrganizerName(player, match) {
+  const who = creditRecipient(player, match);
+  return { uid: String(who?.uid || ''), name: String(who?.name || '') };
+}
+
+/**
+ * v330: al ordenar por partidos jugados, barrita con el total y flechita que despliega
+ * cuántos partidos jugó con cada organizador. El detalle se calcula solo si está abierta.
+ */
+function rosterPlayedBox(person, { filters, counts } = {}) {
+  if (!counts || !sortsByPlayed(filters) || person?.transferSynthetic === true) return '';
+  const n = counts.get(person.id) || 0;
+  if (!(n > 0)) return '';
+  const open = app.rosterPlayedOpen?.has(person.id) === true;
+  let rows = '';
+  if (open) {
+    const range = periodRange(filters, todayISO());
+    const detail = playedByOrganizerForRoster(person.id, {
+      roster: app.roster,
+      players: statsPlayerList(),
+      matches: statsMatchList(),
+      range,
+      organizerOf: playedOrganizerName,
+    });
+    rows = detail.map((row) => `<li><span class="played-org"><span>${esc(row.name)}</span><b>${row.count} ${row.count === 1 ? 'partido' : 'partidos'}</b></span></li>`).join('');
+  }
+  return `<div class="owe-box played-box${open ? ' open' : ''}" id="roster-played-${esc(person.id)}">
+    <button type="button" class="owe-toggle" data-roster-played-toggle="${esc(person.id)}" data-roster-played="${n}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Ocultar con quién se anotó' : 'Ver con quién se anotó'}">
+      <span>Partidos jugados: <b>${n}</b></span>
+      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <ul class="owe-list"${open ? '' : ' hidden'}>${rows}</ul>
+  </div>`;
 }
 
 function rosterTransferBox(person) {
@@ -5618,6 +5668,17 @@ function bindRosterList() {
   const list = $('#roster-list');
   if (list) list.onclick = (e) => {
     // v324: «Transfiere después», igual que «Me debe».
+    // v330: detalle de partidos jugados por organizador.
+    const playedToggle = e.target.closest('[data-roster-played-toggle]');
+    if (playedToggle) {
+      e.preventDefault();
+      const id = playedToggle.dataset.rosterPlayedToggle;
+      if (!app.rosterPlayedOpen) app.rosterPlayedOpen = new Set();
+      if (app.rosterPlayedOpen.has(id)) app.rosterPlayedOpen.delete(id);
+      else app.rosterPlayedOpen.add(id);
+      paintRosterBody();
+      return;
+    }
     const transferToggle = e.target.closest('[data-roster-transfer-toggle]');
     if (transferToggle) {
       e.preventDefault();
