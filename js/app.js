@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v327';
+const APP_VERSION = 'f7c-v328';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -359,7 +359,7 @@ function withWriteTimeout(promise, ms = 20000) {
     );
   });
 }
-// v327: el detalle técnico de la base (código o mensaje de Firebase, «reglas de Firestore») solo lo ve el admin.
+// v328: el detalle técnico de la base (código o mensaje de Firebase, «reglas de Firestore») solo lo ve el admin.
 // Los mensajes propios de la app (en castellano, sin código de Firebase) siguen igual para todos.
 const FIREBASE_ERROR_CODES = new Set(['aborted', 'already-exists', 'cancelled', 'data-loss', 'deadline-exceeded', 'failed-precondition', 'internal', 'invalid-argument', 'not-found', 'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated', 'unavailable', 'unimplemented', 'unknown', 'no-server', 'offline']);
 function isDbDetailError(error) {
@@ -9418,7 +9418,7 @@ function openPaymentForm(m, p, opts = {}) {
   if (!p || !canAdd(m, actor().uid)) return;
   if (!app.guestPlayer) app.store?.ensureData?.('history');
   const back = typeof opts.returnTo === 'function' ? opts.returnTo : null;
-  // v327: mientras un Guardar está en curso, otro toque en Guardar no dispara un segundo guardado.
+  // v328: mientras un Guardar está en curso, otro toque en Guardar no dispara un segundo guardado.
   let paySaving = false;
   const leave = (job) => {
     paySaving = true;
@@ -10022,7 +10022,6 @@ function openPaymentForm(m, p, opts = {}) {
   if (freeBox?.checked) paintFree();
   const paySubmit = async (e) => {
     e.preventDefault();
-    if (paySaving) return;
     if (freeBox?.checked) {
       const entries = [{ id: p.id, input: { freePlay: true, paid: true, split: true } }];
       const refund = promoRefundAfterFree({ player: p, players: app.players, matches: app.matches, prices: livePrices() });
@@ -10536,7 +10535,7 @@ function openPaymentForm(m, p, opts = {}) {
     })();
     leave(run(job, note.extra > 0 ? 'Pago guardado. Lo que sobra quedó anotado.' : (planned.length > 1 ? 'Promo aplicada' : 'Pago guardado')));
   };
-  // v327: se bloquea desde el primer toque (también mientras hay una confirmación abierta) y se libera
+  // v328: se bloquea desde el primer toque (también mientras hay una confirmación abierta) y se libera
   // al terminar, salvo que ya se haya mandado a guardar (ahí lo libera leave cuando termina, si la hoja sigue).
   form.onsubmit = async (e) => {
     if (paySaving) { e.preventDefault(); return; }

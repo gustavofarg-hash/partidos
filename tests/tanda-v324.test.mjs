@@ -183,9 +183,9 @@ test('v324 ítem 2: tocar un jugador (no agendado o invitado) abre el detalle si
   assert.ok(app.includes("${synthetic ? '' : `<button type=\"button\" class=\"more-btn\" data-roster-edit"), 'fila provisoria sin editar/borrar');
 });
 
-test('v324: versión f7c-v327 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v327';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v327';/);
-  for (const f of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(f).includes('f7c-v327'), f);
+test('v324: versión f7c-v328 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v328';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v328';/);
+  for (const f of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.ok(read(f).includes('f7c-v328'), f);
   assert.ok(ledger.includes('export function pendingTransferPeople'));
 });

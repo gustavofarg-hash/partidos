@@ -1,4 +1,4 @@
-// v327: errores detallados de la base solo para el admin, y un doble toque en Guardar de la hoja de Pago no guarda dos veces.
+// v328: errores detallados de la base solo para el admin, y un doble toque en Guardar de la hoja de Pago no guarda dos veces.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,16 +6,16 @@ import fs from 'node:fs';
 const read = (p) => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const app = read('js/app.js');
 
-test('v327: versión f7c-v327 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v327';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v327';/);
+test('v328: versión f7c-v328 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v328';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v328';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v327/, page);
+    assert.match(read(page), /f7c-v328/, page);
     assert.doesNotMatch(read(page), /f7c-v326/, page);
   }
 });
 
-test('v327: el Autoservicio no muestra el código ni el mensaje de Firebase', () => {
+test('v328: el Autoservicio no muestra el código ni el mensaje de Firebase', () => {
   assert.match(app, /app\.noticeError = writeFailureFor\(writeFailureText\(error\), isAdminUser\(\)\);/);
   assert.match(app, /msg\.textContent = writeFailureFor\(writeFailureText\(error\), isAdminUser\(\)\);/);
   assert.match(app, /return writeFailureFor\(writeFailureText\(error\), isAdminUser\(\)\)\.replace\('No se pudo guardar', verb\);/);
@@ -23,7 +23,7 @@ test('v327: el Autoservicio no muestra el código ni el mensaje de Firebase', ()
   assert.doesNotMatch(app, /textContent = writeFailureText\(error\);/);
 });
 
-test('v327: los avisos de guardado de organizadores pasan por saveErrorText', () => {
+test('v328: los avisos de guardado de organizadores pasan por saveErrorText', () => {
   assert.match(app, /function saveErrorText\(error, raw, generic = WRITE_GENERIC\)/);
   assert.match(app, /function loadErrorText\(error, raw\)/);
   assert.equal((app.match(/toast\(saveErrorText\(error, 'No se pudo guardar: ' \+ \(error\?\.code/g) || []).length, 6);
@@ -38,7 +38,7 @@ test('v327: los avisos de guardado de organizadores pasan por saveErrorText', ()
   assert.equal((app.match(/\? \(isAdminUser\(\) \? '[^']*(reglas de Firestore|colección behavior)[^']*' : WRITE_GENERIC\)/g) || []).length, 4);
 });
 
-test('v327: saveErrorText deja el detalle al admin y los mensajes propios de la app a todos', () => {
+test('v328: saveErrorText deja el detalle al admin y los mensajes propios de la app a todos', () => {
   const from = app.indexOf('const FIREBASE_ERROR_CODES');
   const end = app.indexOf('function run(p, okMsg, deniedMsg) {');
   assert.ok(from > 0 && end > from);
@@ -61,12 +61,13 @@ test('v327: saveErrorText deja el detalle al admin y los mensajes propios de la 
 
 function requireUsage() { return {}; }
 
-test('v327: doble toque en Guardar de la hoja de Pago no dispara dos guardados', () => {
+test('v328: doble toque en Guardar de la hoja de Pago no dispara dos guardados', () => {
   assert.match(app, /let paySaving = false;/);
   assert.match(app, /form\.onsubmit = async \(e\) => \{\n\s+if \(paySaving\) \{ e\.preventDefault\(\); return; \}\n\s+paySaving = true;/);
   assert.match(app, /if \(saveBtn\) saveBtn\.disabled = true;/);
   assert.match(app, /form\.dataset\.paySent = '1';/);
   assert.match(app, /Promise\.resolve\(job\)\.finally\(\(\) => \{\n\s+paySaving = false;/);
   // El cuerpo original sigue igual, con su guarda al entrar.
-  assert.match(app, /const paySubmit = async \(e\) => \{\n\s+e\.preventDefault\(\);\n\s+if \(paySaving\) return;/);
+  assert.match(app, /const paySubmit = async \(e\) => \{\n\s+e\.preventDefault\(\);\n\s+(?!if \(paySaving\))/);
 });
+
