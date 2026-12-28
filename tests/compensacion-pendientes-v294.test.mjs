@@ -166,9 +166,9 @@ test('la huella del cálculo no cambia por un pendiente (no cuenta) pero sí al 
   assert.notEqual(compensationFingerprint([m], b, staff), compensationFingerprint([m], c, staff));
 });
 
-test('versión f7c-v326 sin CACHE_REV; reglas sin cambios para esto', () => {
-  assert.match(sw, /const VERSION = 'f7c-v326';/);
+test('versión f7c-v329 sin CACHE_REV; reglas sin cambios para esto', () => {
+  assert.match(sw, /const VERSION = 'f7c-v329';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
   assert.doesNotMatch(rules, /v294/);
-  assert.match(app, /const APP_VERSION = 'f7c-v326';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v329';/);
 });
