@@ -1,6 +1,6 @@
 import { ACCESS_CODE, VENUE } from '../config.js';
 import * as appConfig from '../config.js';
-import { createStore } from './store.js';
+import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
 import { SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v330';
+const APP_VERSION = 'f7c-v331';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2166,7 +2166,7 @@ function renderHome(focusPending = false) {
   const laterBtn = $('#btn-later');
   if (laterBtn) laterBtn.onclick = () => { rememberLater(!app.showLater); renderHome(); };
   bindReminderBanners();
-  const pending = $('#pending-signups');
+  const pending = $('#jugadores-a-confirmar') || $('#pending-signups');
   if (pending) pending.onclick = (event) => {
     const accept = event.target.closest('[data-accept]');
     if (accept) {
@@ -2179,12 +2179,15 @@ function renderHome(focusPending = false) {
       const player = app.players.find((item) => item.id === reject.dataset.reject);
       return rejectPendingSpot(player);
     }
-    const dismiss = event.target.closest('[data-dismiss-wait]');
+    const dismiss = event.target.closest('[data-dismiss-waits]');
     if (dismiss) {
-      const player = app.players.find((item) => item.id === dismiss.dataset.dismissWait);
-      if (player) dismissWait(player);
-      dismiss.closest('li')?.remove();
-      if (!pending.querySelector('li')) document.getElementById('jugadores-a-confirmar')?.remove();
+      // v331: la × cierra los avisos de «se anotó en la lista de espera» de esta tarjeta.
+      for (const { player } of myWaitingNotices()) dismissWait(player);
+      pending.querySelectorAll('.pending-wait-row').forEach((row) => row.remove());
+      dismiss.remove();
+      const card = document.getElementById('jugadores-a-confirmar');
+      card?.classList.remove('has-close');
+      if (!pending.querySelector('li')) card?.remove();
     }
   };
   if (focusPending) requestAnimationFrame(() => {
@@ -3057,6 +3060,7 @@ function renderMatch(id) {
     ${reminderBanners([m])}
     ${readOnly || m.cancelled ? '' : '<button type="button" class="btn block remind-open" id="btn-remind">Enviar recordatorios</button>'}
     ${!readOnly && !m.cancelled && simultaneousMatches(m).length ? '<button type="button" class="btn block swap-open" id="btn-swap">⇄ Intercambiar jugadores</button>' : ''}
+    ${!readOnly && !m.cancelled && moveDestinationsFor(m).length ? '<button type="button" class="btn block move-open" id="btn-move-other">Mover jugadores a otro partido</button>' : ''}
     <h2 class="section">Jugadores</h2>
     <ul class="slots" id="slots">${slots.join('')}</ul>
     ${waitingSection(m, everyone.length >= cap, readOnly)}
@@ -3076,6 +3080,7 @@ function renderMatch(id) {
     if (others.length === 1) openSwapSheet(m.id, others[0].id);
     else if (others.length > 1) openSwapChooser(m, others);
   };
+  if ($('#btn-move-other')) $('#btn-move-other').onclick = () => openMoveSheet(m.id);
   bindReminderBanners();
   bindCompensation($('#view'));
   if ($('#btn-add-player')) $('#btn-add-player').onclick = (event) => {
@@ -4147,6 +4152,215 @@ function openSwapSheet(leftId, rightId) {
   // v321: si llegan cambios de los jugadores con la hoja abierta (otro dispositivo, listener),
   // se redibujan las dos columnas al instante.
   app.refreshSwapSheet = () => { if ($('#swap-sheet')) repaint(); };
+}
+
+/* ───────── v331: mover jugadores a otro partido (otra fecha/hora) ───────── */
+const moveWhen = (m) => `${capitalize(labelDate(m.date))} ${m.time || '--:--'}`;
+/** Destinos: los mismos partidos de Próximos (hoy hasta hoy + 7), sin el de origen, donde organizo. */
+function moveDestinationsFor(m) {
+  if (!m || m.cancelled === true || !canAdd(m, actor().uid)) return [];
+  return moveDestinationMatches({ originId: m.id, matches: knownMatches(), uid: actor().uid, canOrganize: canAdd });
+}
+function moveFreeSpots(match) {
+  return Math.max(0, capOf(match) - playersOf(match.id).length);
+}
+function moveDestinationLabel(match) {
+  const free = moveFreeSpots(match);
+  const court = courtLabel(match);
+  const spots = free === 0 ? 'sin lugares libres' : `${free} ${free === 1 ? 'lugar libre' : 'lugares libres'}`;
+  return `${moveWhen(match)} · ${placeOf(match)}${court ? ` · ${court}` : ''} · ${spots}`;
+}
+/** Invitados de un anfitrión en este partido (titulares y lista de espera). */
+function moveGuestsOf(matchId, hostId) {
+  const mates = matesOf(matchId).filter((p) => !isNoPlay(p));
+  const byId = new Map(mates.map((p) => [p.id, p]));
+  return mates.filter((p) => p.id !== hostId && (p.invitedBy === hostId || rootInviterId(p, byId) === hostId));
+}
+/** Marca o desmarca. Al marcar un anfitrión se marcan sus invitados; después se pueden desmarcar de a uno. */
+function toggleMovePick(selected, matchId, id, on) {
+  if (on) {
+    selected.add(id);
+    for (const guest of moveGuestsOf(matchId, id)) selected.add(guest.id);
+  } else selected.delete(id);
+  return selected;
+}
+
+function openMoveSheet(matchId, draft = null) {
+  const m = matchById(matchId) || knownMatches().find((x) => x.id === matchId);
+  if (!m) return;
+  const destinations = moveDestinationsFor(m);
+  if (!destinations.length) { toast('No hay otros partidos próximos para mover jugadores.'); return; }
+  const selected = draft?.selected instanceof Set ? new Set(draft.selected) : new Set();
+  let destId = draft?.destId && destinations.some((d) => d.id === draft.destId) ? draft.destId : '';
+  const mains = () => playersOf(m.id);
+  const waits = () => waitingOf(m.id);
+  const allRows = () => [...mains(), ...waits()];
+  const rowHtml = (p, i) => `<li class="swap-row move-row${selected.has(p.id) ? ' checked' : ''}" data-move-player="${esc(p.id)}">
+      <input type="checkbox" class="swap-cb" tabindex="-1" data-move-check="${esc(p.id)}" aria-label="Marcar ${esc(shownName(p))}"${selected.has(p.id) ? ' checked' : ''}>
+      <span class="swap-num">${i + 1}</span>
+      <span class="swap-name${suspendedClass(p)}">${suspendedName(p, shownName(p))}</span>
+      ${isGuest(p) ? '<span class="move-guest muted small">invitado</span>' : ''}
+    </li>`;
+  const listsHtml = () => {
+    const main = mains();
+    const wait = waits();
+    return `<ul class="swap-list move-list" id="move-list-main">${main.map((p, i) => rowHtml(p, i)).join('') || '<li class="swap-empty muted">Sin jugadores</li>'}</ul>
+      ${wait.length ? `<h4 class="move-wait-title" id="move-wait-title">En lista de espera</h4>
+      <ul class="swap-list move-list move-wait-list" id="move-list-wait">${wait.map((p, i) => rowHtml(p, i)).join('')}</ul>` : ''}`;
+  };
+  const destOptions = () => `<option value="">Elegí el partido destino</option>${destinations.map((d) => `<option value="${esc(d.id)}"${d.id === destId ? ' selected' : ''}>${esc(moveDestinationLabel(d))}</option>`).join('')}`;
+  openSheet(`<div class="move-sheet" id="move-sheet" data-match="${esc(m.id)}">
+    <h3>Mover jugadores a otro partido</h3>
+    <p class="hint">Desde ${esc(moveWhen(m))} · ${esc(placeOf(m))}. Marcá los jugadores y elegí a qué partido van. Los de la lista de espera entran como titulares en el destino.</p>
+    <label class="move-all"><input type="checkbox" id="move-all"> <span>Seleccionar todos</span></label>
+    <div id="move-lists">${listsHtml()}</div>
+    <label class="move-dest-label" for="move-dest">Partido destino</label>
+    <select id="move-dest" class="move-dest">${destOptions()}</select>
+    <div class="move-count" id="move-count"></div>
+    <div class="err" id="move-err" role="alert"></div>
+    <div class="sheet-actions"><button type="button" class="btn" data-close>Cancelar</button><button type="button" class="btn primary" id="move-go">Mover</button></div>
+  </div>`);
+  const root = $('#move-sheet');
+  const prune = () => {
+    const ids = new Set(allRows().map((p) => p.id));
+    for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
+  };
+  const paint = () => {
+    prune();
+    root.querySelectorAll('[data-move-player]').forEach((row) => {
+      const on = selected.has(row.dataset.movePlayer);
+      row.classList.toggle('checked', on);
+      const cb = row.querySelector('.swap-cb');
+      if (cb) cb.checked = on;
+    });
+    const all = $('#move-all');
+    const rows = allRows();
+    if (all) {
+      all.checked = rows.length > 0 && rows.every((p) => selected.has(p.id));
+      all.indeterminate = !all.checked && rows.some((p) => selected.has(p.id));
+    }
+    const n = selected.size;
+    const count = $('#move-count');
+    if (count) count.textContent = `${n} ${n === 1 ? 'jugador seleccionado' : 'jugadores seleccionados'}`;
+    const go = $('#move-go');
+    if (go) go.disabled = n === 0;
+  };
+  const setErr = (text) => { const err = $('#move-err'); if (err) err.textContent = text || ''; };
+  root.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-move-player]');
+    if (!row || !root.contains(row)) return;
+    event.preventDefault();
+    const id = row.dataset.movePlayer;
+    toggleMovePick(selected, m.id, id, !selected.has(id));
+    setErr('');
+    paint();
+  });
+  if (all) all.onchange = () => {
+    const rows = allRows();
+    if (all.checked) for (const p of rows) selected.add(p.id);
+    else selected.clear();
+    setErr('');
+    paint();
+  };
+  const dest = $('#move-dest');
+  if (dest) dest.onchange = () => { destId = dest.value; setErr(''); };
+  let busy = false;
+  const go = $('#move-go');
+  if (go) go.onclick = async () => {
+    if (busy) return;
+    prune();
+    if (!selected.size) { setErr('Marcá al menos un jugador.'); return; }
+    if (!destId) { setErr('Elegí el partido destino.'); return; }
+    const target = matchById(destId) || knownMatches().find((x) => x.id === destId);
+    if (!target) { setErr('Ese partido ya no está.'); return; }
+    // Lugares: cuentan todos los que se van a mover, también los que vienen de la lista de espera.
+    const ids = allRows().filter((p) => selected.has(p.id)).map((p) => p.id);
+    let preview;
+    try {
+      preview = planMoveToOtherMatch({ fromId: m.id, toId: target.id, ids, players: app.players, matches: knownMatches() });
+    } catch (error) {
+      setErr(error?.code === 'no-spots' || error?.code === 'move-invalid' ? error.message : 'No se pudo preparar el movimiento.');
+      return;
+    }
+    if (!preview.moving.length) {
+      setErr(`No se movió a nadie: ${preview.skipped.map((s) => s.name).join(', ')} ya ${preview.skipped.length === 1 ? 'está anotado' : 'están anotados'} en el partido destino.`);
+      return;
+    }
+    const n = preview.moving.length;
+    const question = `¿Mover ${n} ${n === 1 ? 'jugador' : 'jugadores'} del ${moveWhen(m)} al ${moveWhen(target)}?`;
+    const ok = await askMoveConfirm(question);
+    if (!ok) { openMoveSheet(m.id, { selected, destId }); return; }
+    busy = true;
+    try {
+      const result = await app.store.movePlayersToOtherMatch(m.id, target.id, ids, app.who);
+      closeSheet();
+      const moved = result?.moved || [];
+      const skipped = result?.skipped || [];
+      const parts = [];
+      if (moved.length) parts.push(`${moved.length} ${moved.length === 1 ? 'jugador movido' : 'jugadores movidos'} al ${moveWhen(target)}`);
+      if (skipped.length) parts.push(`No se ${skipped.length === 1 ? 'movió' : 'movieron'} porque ya ${skipped.length === 1 ? 'estaba anotado' : 'estaban anotados'} en el destino: ${skipped.map((s) => s.name).join(', ')}`);
+      if (parts.length) toast(parts.join('. '), skipped.length ? 6000 : 3000);
+      if (moved.length) await offerPromotionAfterMove(m.id, moved);
+    } catch (error) {
+      const text = error?.code === 'no-spots' || error?.code === 'move-invalid' ? error.message : '';
+      openMoveSheet(m.id, { selected, destId });
+      if (text) { const err = $('#move-err'); if (err) err.textContent = text; }
+      else toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
+    } finally {
+      busy = false;
+    }
+  };
+  paint();
+}
+
+function askMoveConfirm(title) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (yes) => {
+      if (settled) return;
+      settled = true;
+      resolve(!!yes);
+    };
+    openSheet(`
+      <h3 id="move-confirm-title">${esc(title)}</h3>
+      <div class="choice">
+        <button type="button" class="btn primary" id="move-confirm-yes">Confirmar</button>
+        <button type="button" class="btn" id="move-confirm-no">Cancelar</button>
+      </div>`);
+    $('#move-confirm-yes').onclick = () => finish(true);
+    $('#move-confirm-no').onclick = () => finish(false);
+    const onClose = () => {
+      if (sheet.open) return;
+      sheet.removeEventListener('close', onClose);
+      finish(false);
+    };
+    sheet.addEventListener('close', onClose);
+  });
+}
+
+/** v331: si al mover titulares se liberó lugar y queda lista de espera, pregunta si subir al primero (igual que al borrar). */
+async function offerPromotionAfterMove(fromId, moved) {
+  const m = matchById(fromId) || knownMatches().find((x) => x.id === fromId);
+  if (!m) return;
+  if (!moved.some((row) => row.wasWaiting !== true)) return;
+  const top = firstEligibleWaiting({
+    match: m,
+    waiting: waitingOf(m.id),
+    players: app.players,
+    matches: knownMatches(),
+    roster: app.roster,
+  });
+  if (!top || playersOf(m.id).length >= capOf(m)) return;
+  const promote = await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`);
+  if (!promote) return;
+  try {
+    await app.store.promoteFromWaiting(top.id);
+    await applyAutoCredit(top.id);
+    await offerPromotionWhatsApp(top, m);
+    toast(`${top.name} pasó al partido`);
+  } catch (error) {
+    toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
+  }
 }
 
 const sheet = $('#sheet');
@@ -7921,9 +8135,6 @@ function pendingWaitRowHtml({ player, match }) {
         <p class="pending-when">${esc(when)}${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}</p>
         <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
       </div>
-      <div class="pending-actions">
-        <button type="button" class="pending-icon pending-dismiss" data-dismiss-wait="${esc(player.id)}" aria-label="Quitar este aviso" title="Quitar este aviso">❎</button>
-      </div>
     </li>`;
 }
 
@@ -7946,8 +8157,14 @@ function pendingSignupBlock() {
       </div>
     </li>`;
   }).join('');
-  return `<section id="jugadores-a-confirmar" class="pending-card" tabindex="-1">
-    <h2 class="section">Jugadores a confirmar</h2>
+  // v331: el aviso marrón se llama «Autoservicio» y, si hay avisos de lista de espera, lleva la × común
+  // arriba a la derecha (igual que el aviso de recordatorios). La × descarta esos avisos de espera.
+  const waitClose = waits.length
+    ? `<button type="button" class="remind-x pending-x" data-dismiss-waits aria-label="Cerrar este aviso" title="Cerrar este aviso">×</button>`
+    : '';
+  return `<section id="jugadores-a-confirmar" class="pending-card${waits.length ? ' has-close' : ''}" tabindex="-1">
+    ${waitClose}
+    <h2 class="section">Autoservicio</h2>
     <ul id="pending-signups">${items}${waitItems}</ul>
   </section>`;
 }

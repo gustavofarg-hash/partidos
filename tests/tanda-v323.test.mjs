@@ -158,7 +158,8 @@ test('v323 ítem 3: stepper - N + para número de cancha y 0 = vacío / sin asig
 // ---------- 4. Botón ⇄ Intercambiar jugadores ----------
 test('v323 ítem 4: botón renombrado a «⇄ Intercambiar jugadores»', () => {
   assert.ok(app.includes('id="btn-swap">⇄ Intercambiar jugadores</button>'));
-  assert.ok(!app.includes('Mover jugadores a otro partido'));
+  // v331: «Mover jugadores a otro partido» vuelve como botón nuevo (otra fecha/hora); el de simultáneos sigue siendo «⇄ Intercambiar jugadores».
+  assert.ok(!app.includes('id="btn-swap">Mover jugadores a otro partido'));
 });
 
 // ---------- 5. Filtros fijo arriba en Registro sin fechas por defecto ----------
@@ -191,11 +192,11 @@ test('v323 ítems 6 y 7: CSS landscape a pantalla completa para Intercambiar jug
   assert.ok(app.includes(`sheet.classList.toggle('sheet-swap-full', html.includes('id="swap-sheet"'));`));
 });
 
-// ---------- Versión f7c-v330 ----------
-test('v323: versión f7c-v330 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v330';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v330';/);
+// ---------- Versión f7c-v331 ----------
+test('v323: versión f7c-v331 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v331';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v331';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v330/, page);
+    assert.match(read(page), /f7c-v331/, page);
   }
 });

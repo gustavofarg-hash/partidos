@@ -2359,3 +2359,18 @@ html:root .owe-box.played-box { background: #eef2f8; color: var(--text); }
 html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
 .played-box .played-org { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; }
 .played-box .played-org > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* v331: × común arriba a la derecha del aviso marrón de Autoservicio (mismo estilo que la × de recordatorios) */
+#jugadores-a-confirmar { position: relative; }
+#jugadores-a-confirmar.has-close .section { padding-right: 36px; }
+
+/* v331: hoja «Mover jugadores a otro partido» */
+.move-all { display: flex; align-items: center; gap: 8px; font-weight: 800; padding: 6px 4px; cursor: pointer; }
+.move-all input { width: 18px; height: 18px; margin: 0; accent-color: #65a30d; }
+.move-row .swap-cb { width: 18px; height: 18px; }
+.move-guest { margin-left: auto; }
+.move-wait-title { margin: 12px 4px 4px; font-size: 0.9rem; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.move-wait-list { border-top: 1px dashed var(--line); padding-top: 4px; }
+.move-dest-label { display: block; margin: 12px 0 4px; font-weight: 800; }
+.move-dest { width: 100%; min-height: 44px; }
+.move-count { margin: 8px 0 0; font-weight: 700; }

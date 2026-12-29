@@ -93,14 +93,14 @@
 // así un importador puede hacer upsert sin duplicar.
 import { ORGANIZERS, firebaseConfig } from '../config.js';
 import { blocksProductionFirebase, isTrialPage } from './trial.js';
-import { toEpoch, todayISO, addDays } from './dates.js';
+import { toEpoch, todayISO, addDays, clockTime } from './dates.js';
 import { COMP_LISTEN, CONFIRM_LISTEN, PLAYER_LISTEN, USAGE_FLUSH_MS, meterFirestore, quotaDay, recentCutoff, usageFlushDecision, UsageMeter } from './usage.js';
 import { chunkList, rosterDatesOf } from './roster-load.js';
 import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIndexedDbAvailable, isRosterCacheFresh, loadRosterCache, rosterDeltaSince, saveRosterCache } from './roster-cache.js';
 
 // v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
 const PLAYER_CONTACT_CHUNK = 30;
-import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, shareTokenStamps, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
+import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, shareTokenStamps, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, splitNear, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
 import { paymentRecord, receivePendingTransfer } from './payments.js';
 import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidAmountToCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
@@ -110,6 +110,7 @@ import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isP
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
 import { canResetLink, isLinkKey, linkKeyTargets, newLinkKey, rosterMirror, sameMirror } from './link-reset.js';
+import { matchCapacity } from './venues.js';
 import { bumpGoals, bumpScore, dropPlayer, nextInGoalAt, scoreRecord, teamsRecord } from './teams.js';
 import { confirmationIdentity, confirmationRecord, newConfirmToken, overlayConfirmations, upcomingConfirmSlots } from './reminders.js';
 import { isShortCode } from './short.js';
@@ -2928,6 +2929,37 @@ export class LocalStore {
     this._emit();
     reportBackupProgress(onProgress, 1, 1);
   }
+  /**
+   * v331: mueve jugadores (titulares o de la lista de espera) a otro partido de otra fecha/hora.
+   * Cambia solo el partido del jugador; el de la espera pasa a titular. Pago, confirmación,
+   * invitado/anfitrión, «Se anotó con», etc. quedan igual. Saca a los que se van de los equipos del origen.
+   */
+  async movePlayersToOtherMatch(fromId, toId, ids, who = '') {
+    const db = this._load();
+    const players = dbPlayers(db);
+    const matches = dbMatches(db);
+    const rosterKey = (rid) => String((db.roster || {})[String(rid || '')]?.phoneKey || '');
+    const plan = planMoveToOtherMatch({ fromId, toId, ids, players, matches, rosterKey });
+    const now = Date.now();
+    for (const mv of plan.moving) {
+      Object.assign(db.players[mv.id], movedPlayerPatch(mv, who, now));
+    }
+    for (const matchId of [fromId, toId]) {
+      const match = db.matches[matchId];
+      if (!match || matchId !== fromId) continue;
+      let teams = match.teams;
+      let changed = false;
+      for (const mv of plan.moving) {
+        if (!teams) continue;
+        const next = dropPlayer(teams, mv.id);
+        if (next.changed) { teams = next.teams; changed = true; }
+      }
+      if (changed) match.teams = teams;
+    }
+    this._save(db);
+    return { moved: plan.moving.map((mv) => ({ id: mv.id, name: mv.player.name || '', wasWaiting: mv.wasWaiting })), skipped: plan.skipped.map((s) => ({ id: s.id, name: s.name })) };
+  }
+
   async clearAll() {
     localStorage.removeItem(this.key);
     const db = this._load();
@@ -3063,6 +3095,113 @@ function planPlayerMoves({ moves, players, matches, rosterKey = () => '' }) {
     }
   }
   return { moved, matchIds };
+}
+
+/**
+ * v331: partidos destino para «Mover jugadores a otro partido»: los mismos que muestra Próximos
+ * (hoy hasta hoy + 7), sin cancelados, sin el partido de origen y donde el usuario puede anotar
+ * (participa como organizador, aunque el partido sea compartido con otros).
+ */
+export function moveDestinationMatches({ originId, matches, uid, now = Date.now(), canOrganize = canAdd } = {}) {
+  const { next } = splitNear(matches || [], now);
+  return next
+    .filter((m) => m && m.id && m.id !== originId && m.cancelled !== true && canOrganize(m, uid))
+    .sort((a, b) => startsAtSort(a) - startsAtSort(b) || String(a.id).localeCompare(String(b.id)));
+}
+function startsAtSort(m) {
+  const t = Number(m?.startsAt);
+  if (Number.isFinite(t) && t > 0) return t;
+  return toEpoch(m?.date, m?.time) || 0;
+}
+
+/** v331: lugares libres de titulares en un partido. */
+export function freeSpotsOf(match, players) {
+  const cap = matchCapacity(match);
+  const taken = (players || []).filter((p) => p && p.matchId === match?.id && occupiesSpot(p)).length;
+  return Math.max(0, cap - taken);
+}
+
+export const MOVE_NO_SPOTS_TEXT = 'No hay lugares suficientes en el partido destino. Seleccioná menos jugadores y probá de nuevo.';
+
+/**
+ * v331: arma el plan para mover jugadores (titulares o de la lista de espera) de un partido a otro
+ * de otra fecha/hora. Los de la lista de espera entran como titulares. Quien ya está en el destino
+ * (titular, espera o «no jugó») se saltea y se informa. Si no alcanzan los lugares libres, no se mueve nada.
+ */
+export function planMoveToOtherMatch({ fromId, toId, ids, players, matches, rosterKey = () => '' } = {}) {
+  const fail = (message, code = 'move-invalid') => Object.assign(new Error(message), { code });
+  const matchById = new Map((matches || []).map((m) => [m.id, m]));
+  const from = matchById.get(fromId);
+  const to = matchById.get(toId);
+  if (!from || !to) throw fail('Uno de los partidos ya no está.');
+  if (from.id === to.id) throw fail('Elegí otro partido como destino.');
+  if (from.cancelled === true || to.cancelled === true) throw fail('Uno de los partidos está cancelado.');
+  const byId = new Map((players || []).map((p) => [p.id, p]));
+  const keysOf = (p) => {
+    const keys = [];
+    if (p?.rosterId) keys.push('r:' + p.rosterId);
+    const k = guardKeyFor(p, rosterKey(p?.rosterId));
+    if (k) keys.push('k:' + k);
+    return keys;
+  };
+  const destRows = (players || []).filter((p) => p && p.matchId === to.id);
+  const moving = [];
+  const skipped = [];
+  const seen = new Set();
+  const movingKeys = new Set();
+  for (const id of ids || []) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const player = byId.get(id);
+    if (!player || player.matchId !== from.id) throw fail('Uno de los jugadores ya no está en este partido.');
+    if (player.noPlay === true) throw fail('Los jugadores de «No jugó pero pagó» no se pueden mover.');
+    const mine = keysOf(player);
+    // Misma persona por ficha o teléfono, y también por nombre como al anotar (alreadyInMatch).
+    const dup = !!alreadyInMatch(destRows.filter((other) => other.id !== player.id), player, { roster: true })
+      || (mine.length > 0 && destRows.some((other) => other.id !== player.id && keysOf(other).some((k) => mine.includes(k))));
+    const dupSelected = mine.some((k) => movingKeys.has(k));
+    if (dup || dupSelected) { skipped.push({ id: player.id, player, name: player.name || '' }); continue; }
+    for (const k of mine) movingKeys.add(k);
+    moving.push({ id: player.id, player, from, to, wasWaiting: player.waiting === true });
+  }
+  if (!moving.length && !skipped.length) throw fail('No hay jugadores para mover.');
+  const free = freeSpotsOf(to, players);
+  if (moving.length > free) throw Object.assign(fail(MOVE_NO_SPOTS_TEXT, 'no-spots'), { free, needed: moving.length });
+  return { moving, skipped, free, from, to };
+}
+
+/** v331: cambios del jugador al moverlo: solo el partido (y, si venía de la espera, pasa a titular). */
+function movedPlayerPatch(mv, who, now) {
+  const patch = { matchId: mv.to.id, matchDate: mv.to.date || mv.player.matchDate || '', updatedAt: now };
+  if (who) patch.updatedBy = who;
+  if (mv.wasWaiting) {
+    patch.waiting = false;
+    patch.waitOrder = null;
+    patch.rosterAt = now;
+  }
+  return patch;
+}
+
+/** v331: la tarjeta de confirmación lleva fecha, hora y sede: se actualizan al partido destino. */
+function movedConfirmationPatch(mv) {
+  const time = clockTime(mv.to.time) || String(mv.to.time || '');
+  const patch = {
+    matchId: mv.to.id,
+    date: mv.to.date || '',
+    note: String(mv.to.note || '').slice(0, 300),
+    notes: String(mv.to.notes || '').slice(0, 2000),
+    venue: String(mv.to.venueName || '').trim().slice(0, 80) || 'Polideportivo Colegiales',
+    cancelled: mv.to.cancelled === true,
+    also: [],
+  };
+  if (/^\d{2}:\d{2}$/.test(time)) patch.time = time;
+  return patch;
+}
+
+function moveCountDeltas(moving, matchId) {
+  const out = moving.filter((mv) => mv.from.id === matchId && occupiesSpot(mv.player)).length;
+  const inn = moving.filter((mv) => mv.to.id === matchId).length;
+  return inn - out;
 }
 
 /* ───────────── Firebase / Firestore ───────────── */
@@ -9011,6 +9150,154 @@ export class FirebaseStore {
         if (dropped.changed) { teams = dropped.teams; changed = true; }
       }
       if (changed) next.teams = teams;
+      return next;
+    };
+    const pb = this._buckets?.players;
+    if (pb) for (const key of Object.keys(pb)) if (Array.isArray(pb[key])) pb[key] = pb[key].map(patchPlayer);
+    const mb = this._buckets?.matches;
+    if (mb) for (const key of Object.keys(mb)) if (Array.isArray(mb[key])) mb[key] = mb[key].map(patchMatch);
+    if (this._rosterParts?.players) {
+      for (const item of Object.values(this._rosterParts.players)) {
+        for (const part of ['star', 'mine']) if (Array.isArray(item?.[part])) item[part] = item[part].map(patchPlayer);
+      }
+    }
+    if (pb || mb) {
+      if (pb) this._rebuild('players');
+      if (mb) this._rebuild('matches');
+      if (pb && mb) return;
+    }
+    if (Array.isArray(this.state.players)) this.state.players = this.state.players.map(patchPlayer);
+    if (Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
+    this._emit();
+  }
+
+  /**
+   * v331: mueve jugadores (titulares o de la lista de espera) a otro partido de otra fecha/hora,
+   * todo en una transacción. Cambia solo el partido del jugador (matchId y matchDate); si venía de
+   * la lista de espera, pasa a titular. Pago, deuda, confirmación, recordatorio, invitado/anfitrión
+   * y «Se anotó con» quedan igual. Acompaña la guardia de teléfono y la tarjeta de confirmación
+   * (fecha, hora y sede nuevas), saca a los que se van de los equipos del origen y ajusta playerCount.
+   */
+  async movePlayersToOtherMatch(fromId, toId, ids, who = '') {
+    const { doc, runTransaction } = this.fs;
+    const wanted = [...new Set((ids || []).filter(Boolean))];
+    if (!wanted.length) throw Object.assign(new Error('No hay jugadores para mover.'), { code: 'move-invalid' });
+    let applied = null;
+    await runTransaction(this.db, async (tx) => {
+      applied = null;
+      const playerSnaps = new Map();
+      for (const id of wanted) playerSnaps.set(id, await tx.get(doc(this.db, 'players', id)));
+      const players = [];
+      for (const [id, snap] of playerSnaps) if (snap.exists()) players.push({ id, ...snap.data() });
+      const matchSnaps = new Map();
+      for (const id of [fromId, toId]) matchSnaps.set(id, await tx.get(doc(this.db, 'matches', id)));
+      const matches = [...matchSnaps].filter(([, snap]) => snap.exists()).map(([id, snap]) => ({ id, ...snap.data() }));
+      // Igual que v320: para saber quién ya está en el destino alcanza con lo cargado en la app
+      // más los jugadores que se mueven, leídos del servidor.
+      const known = new Map((this.state.players || []).map((p) => [p.id, p]));
+      for (const p of players) known.set(p.id, p);
+      for (const m of this.state.matches || []) if (m?.id && !matches.some((x) => x.id === m.id) && (m.id === fromId || m.id === toId)) matches.push(m);
+      const rosterKey = (rid) => this._rosterPhoneKey(rid);
+      const plan = planMoveToOtherMatch({ fromId, toId, ids: wanted, players: [...known.values()], matches, rosterKey });
+      const guardReads = [];
+      for (const mv of plan.moving) {
+        const key = guardKeyFor(mv.player, rosterKey(mv.player.rosterId));
+        if (!key) continue;
+        const oldId = phoneGuardId(mv.from.id, key);
+        const newId = phoneGuardId(mv.to.id, key);
+        const oldSnap = await tx.get(doc(this.db, GUARD_COLLECTION, oldId));
+        const newSnap = await tx.get(doc(this.db, GUARD_COLLECTION, newId));
+        guardReads.push({ mv, key, oldId, newId, oldSnap, newSnap });
+      }
+      const confirmReads = [];
+      for (const mv of plan.moving) {
+        const token = String(mv.player.confirmToken || '');
+        if (!token) continue;
+        const snap = await tx.get(doc(this.db, 'confirmations', token));
+        confirmReads.push({ mv, token, snap });
+      }
+      const now = Date.now();
+      const skipped = [...plan.skipped];
+      const blocked = new Set();
+      for (const g of guardReads) {
+        if (g.newSnap.exists()) {
+          const owner = g.newSnap.data()?.playerId;
+          if (owner && owner !== g.mv.id) {
+            const live = known.get(owner);
+            if (!live || live.matchId === g.mv.to.id) {
+              // Ese número ya está en el destino: se saltea, como pide la tanda.
+              blocked.add(g.mv.id);
+            }
+          }
+        }
+      }
+      const moving = plan.moving.filter((mv) => !blocked.has(mv.id));
+      for (const mv of plan.moving) if (blocked.has(mv.id)) skipped.push({ id: mv.id, player: mv.player, name: mv.player.name || '' });
+      for (const g of guardReads) {
+        if (blocked.has(g.mv.id)) continue;
+        if (g.oldSnap.exists() && g.oldSnap.data()?.playerId === g.mv.id) tx.delete(doc(this.db, GUARD_COLLECTION, g.oldId));
+      }
+      for (const g of guardReads) {
+        if (blocked.has(g.mv.id)) continue;
+        tx.set(doc(this.db, GUARD_COLLECTION, g.newId), phoneGuardDoc(g.mv.id, { ...g.mv.player, matchId: g.mv.to.id }, g.key, now));
+      }
+      for (const mv of moving) tx.update(doc(this.db, 'players', mv.id), movedPlayerPatch(mv, who, now));
+      for (const c of confirmReads) {
+        if (blocked.has(c.mv.id)) continue;
+        if (c.snap.exists()) tx.update(doc(this.db, 'confirmations', c.token), movedConfirmationPatch(c.mv));
+      }
+      for (const matchId of [fromId, toId]) {
+        const snap = matchSnaps.get(matchId);
+        if (!snap?.exists() || !moving.length) continue;
+        const data = snap.data() || {};
+        const patch = {};
+        const delta = moveCountDeltas(moving, matchId);
+        if (Number.isInteger(data.playerCount) && delta) patch.playerCount = Math.max(0, Math.min(500, data.playerCount + delta));
+        if (matchId === fromId && data.teams) {
+          let teams = data.teams;
+          let changed = false;
+          for (const mv of moving) {
+            const next = dropPlayer(teams, mv.id);
+            if (next.changed) { teams = next.teams; changed = true; }
+          }
+          if (changed) patch.teams = teams;
+        }
+        if (Object.keys(patch).length) tx.update(doc(this.db, 'matches', matchId), { ...patch, updatedAt: now });
+      }
+      applied = { moving, now, skipped };
+    });
+    if (applied?.moving?.length) this._applyMovedToOtherLocally(applied);
+    const skipped = applied?.skipped || [];
+    return {
+      moved: (applied?.moving || []).map((mv) => ({ id: mv.id, name: mv.player.name || '', wasWaiting: mv.wasWaiting })),
+      skipped: skipped.map((s) => ({ id: s.id, name: s.name })),
+    };
+  }
+
+  /** v331: refleja al instante en memoria los jugadores movidos a otro partido. */
+  _applyMovedToOtherLocally({ moving, now }) {
+    const dest = new Map(moving.map((mv) => [mv.id, mv]));
+    const ids = new Set(moving.flatMap((mv) => [mv.from.id, mv.to.id]));
+    const patchPlayer = (row) => {
+      const mv = row?.id ? dest.get(row.id) : null;
+      if (!mv) return row;
+      return { ...row, ...movedPlayerPatch(mv, '', now), ...(row.updatedBy !== undefined ? { updatedBy: row.updatedBy } : {}) };
+    };
+    const patchMatch = (row) => {
+      if (!row?.id || !ids.has(row.id)) return row;
+      const next = { ...row };
+      const delta = moveCountDeltas(moving, row.id);
+      if (Number.isInteger(row.playerCount) && delta) next.playerCount = Math.max(0, Math.min(500, row.playerCount + delta));
+      if (moving.some((mv) => mv.from.id === row.id) && row.teams) {
+        let teams = row.teams;
+        let changed = false;
+        for (const mv of moving) {
+          if (mv.from.id !== row.id) continue;
+          const dropped = dropPlayer(teams, mv.id);
+          if (dropped.changed) { teams = dropped.teams; changed = true; }
+        }
+        if (changed) next.teams = teams;
+      }
       return next;
     };
     const pb = this._buckets?.players;
