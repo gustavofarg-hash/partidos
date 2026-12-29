@@ -1,0 +1,179 @@
+// v334: invitados desde el Autoservicio. Lógica pura (sin Firestore).
+// El anfitrión anota invitados con su link, sin sesión. Cada invitado es una fila de players
+// vinculada como en el formulario del organizador (invitedBy / invitedByName), marcada
+// selfGuest y con hostRosterId = ficha del anfitrión (para que su link la pueda leer).
+import { occupiesSpot } from './self-signup.js';
+import { paymentParts, roundARS } from './payments.js';
+
+export const GUEST_LIMIT_DEFAULT = 10;
+export const GUEST_LIMIT_MAX = 20;
+export const GUEST_SLOTS = 20;
+export const GUEST_NAME_MAX = 60;
+export const GUEST_BOOK_MAX = 40;
+export const GUEST_LIMIT_TEXT = 'Llegaste al límite de jugadores permitido';
+export const GUEST_NAME_REQUIRED_TEXT = 'Escribí el nombre del invitado';
+export const GUEST_BRAKE_TEXT = 'Para volver a sumar invitados a este partido, escribile al organizador';
+export const GUEST_GROUP = 'selfGuestGroups';
+export const GUEST_BOOK = 'selfGuestBooks';
+
+const clean = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
+export const foldGuestName = (value) => clean(value).toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+export function cleanGuestName(value) {
+  return clean(value).slice(0, GUEST_NAME_MAX);
+}
+
+/** «Límite de invitados» de Ajustes. Sin dato válido, 10. */
+export function guestLimitFrom(raw) {
+  const n = Number(raw?.guestLimit);
+  return Number.isInteger(n) && n >= 0 && n <= GUEST_LIMIT_MAX ? n : GUEST_LIMIT_DEFAULT;
+}
+
+/** Jugadores por equipo: la mitad del cupo. */
+export function perTeamOf(match) {
+  const cap = Number(match?.capacity) > 0 ? Number(match.capacity) : 14;
+  return Math.max(1, Math.floor(cap / 2));
+}
+
+/** Tope efectivo por jugador y partido: el menor entre el de Ajustes y un equipo menos uno. */
+export function effectiveGuestLimit(match, settingsLimit = GUEST_LIMIT_DEFAULT) {
+  const setting = Number.isInteger(settingsLimit) ? settingsLimit : GUEST_LIMIT_DEFAULT;
+  return Math.max(0, Math.min(setting, perTeamOf(match) - 1));
+}
+
+export function guestGroupId(matchId, rosterId) {
+  return `${String(matchId || '')}__${String(rosterId || '')}`;
+}
+
+export function guestSlotId(hostId, slot) {
+  return `${hostId}__g${slot}`;
+}
+
+export function isSelfGuest(player) {
+  return player?.selfGuest === true && !!String(player?.invitedBy || '').trim();
+}
+
+/** Invitados del anfitrión en el partido (los cargue él o el organizador). */
+export function guestsOfHost(players, host) {
+  if (!host?.id) return [];
+  return (players || []).filter((p) => p && p.matchId === host.matchId && String(p.invitedBy || '') === host.id);
+}
+
+export function freeGuestSlots(players, hostId) {
+  const used = new Set((players || []).map((p) => p?.id));
+  const out = [];
+  for (let slot = 1; slot <= GUEST_SLOTS; slot += 1) if (!used.has(guestSlotId(hostId, slot))) out.push(slot);
+  return out;
+}
+
+export function hostState(host) {
+  if (!host) return 'none';
+  if (host.waiting === true) return 'waiting';
+  if (host.tentative === true) return 'pending';
+  return 'confirmed';
+}
+
+export function matchTaken(match, players) {
+  if (Number.isInteger(match?.playerCount)) return match.playerCount;
+  return (players || []).filter((p) => p && p.matchId === match?.id && occupiesSpot(p)).length;
+}
+
+export function matchCapacityOf(match) {
+  return Number(match?.capacity) > 0 ? Number(match.capacity) : 14;
+}
+
+/**
+ * Dónde entran los invitados nuevos.
+ * - Anfitrión nuevo: con el partido completo, todos a la espera; si no, pendientes (aunque no entren todos).
+ * - Anfitrión en espera: a la espera.
+ * - Anfitrión confirmado: pendiente, salvo partido completo, que va a la espera.
+ */
+export function guestPlacement({ host, hostIsNew, match, players }) {
+  const full = matchTaken(match, players) >= matchCapacityOf(match);
+  if (hostIsNew) return full ? 'waiting' : 'pending';
+  const state = hostState(host);
+  if (state === 'waiting') return 'waiting';
+  if (state === 'confirmed') return full ? 'waiting' : 'pending';
+  return 'blocked';
+}
+
+/** Lugares libres sin contar al grupo pendiente (ni al anfitrión si también está pendiente). */
+export function freeSpotsForGroup(match, players, group) {
+  const ids = new Set((group || []).map((p) => p.id));
+  const taken = (players || []).filter((p) => p && p.matchId === match?.id && occupiesSpot(p) && !ids.has(p.id)).length;
+  return Math.max(0, matchCapacityOf(match) - taken);
+}
+
+export function joinNames(names) {
+  const list = (names || []).map(clean).filter(Boolean);
+  if (list.length <= 1) return list.join('');
+  return `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}`;
+}
+
+/** Texto del aviso al organizador. */
+export function groupNoticeText({ hostName, guests, kind }) {
+  const names = (guests || []).map((g) => clean(g.name ?? g));
+  const n = names.length;
+  const plural = n === 1 ? '1 invitado' : `${n} invitados`;
+  if (kind === 'later') return n === 1 ? `${hostName} quiere sumar a ${names[0]}` : `${hostName} quiere sumar a ${n} invitados: ${names.join(', ')}`;
+  if (kind === 'waiting') return `${hostName} se anotó en la lista de espera con ${plural}: ${names.join(', ')}`;
+  return `${hostName} se quiere anotar con ${plural}: ${names.join(', ')}`;
+}
+
+/** Nombres del pedido que ya están anotados en el partido (solo lo ve el organizador). */
+export function alreadyInMatchNames(guests, players, matchId) {
+  const inMatch = (players || []).filter((p) => p && p.matchId === matchId);
+  const ids = new Set((guests || []).map((g) => g.id));
+  const out = [];
+  for (const g of guests || []) {
+    const key = foldGuestName(g.name);
+    if (!key) continue;
+    if (inMatch.some((p) => !ids.has(p.id) && foldGuestName(p.name) === key)) out.push(clean(g.name));
+  }
+  return out;
+}
+
+export function bookId(rosterId, organizerUid) {
+  return `${String(rosterId || '')}__${String(organizerUid || '')}`;
+}
+
+/** Suma nombres al libro de invitados anteriores (los más nuevos primero, sin repetir). */
+export function mergeBookNames(prev, names) {
+  const out = [];
+  const seen = new Set();
+  for (const name of [...(names || []), ...(prev || [])]) {
+    const c = cleanGuestName(name);
+    const key = foldGuestName(c);
+    if (!c || seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
+  }
+  return out.slice(0, GUEST_BOOK_MAX);
+}
+
+/** v334: lo que vuelve al saldo al rechazar una fila pendiente, igual que el rechazo simple:
+ * el crédito automático va a su dueño y lo pagado queda a favor del beneficiario. */
+export function rejectGroupCredits(row, plan) {
+  if (!row || !plan) return [];
+  const parts = paymentParts(row);
+  const out = [];
+  let left = (parts.cash || 0) + (parts.transfer || 0) + (parts.credit || 0);
+  const auto = row.autoCredit === true ? (parts.credit || 0) : 0;
+  if (auto > 0 && plan.auto?.personKey && plan.auto?.organizerUid) {
+    out.push({ ...plan.auto, delta: roundARS(auto), reason: 'Devolución de crédito automático (baja)', kind: 'auto' });
+    left -= auto;
+  }
+  const paid = roundARS(left);
+  if (paid > 0 && plan.paid?.personKey && plan.paid?.organizerUid) {
+    out.push({ ...plan.paid, delta: paid, reason: 'Rechazo de a confirmar (pago a crédito)', kind: 'paid' });
+  }
+  return out;
+}
+
+/** v334: ids del grupo que ya no son invitados vivos de ese anfitrión en ese partido. */
+export function staleGuestIds(ids, rows, matchId, hostId) {
+  return (ids || []).filter((id) => {
+    const row = rows?.[id];
+    return !row || row.matchId !== matchId || row.invitedBy !== hostId;
+  });
+}

@@ -106,6 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
+import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds } from './self-guests.js';
 import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
@@ -1398,7 +1399,8 @@ export class LocalStore {
     db.signupRates[id] = { windowStart: next.windowStart, count: next.count };
   }
   async loadSignupLimit() {
-    return signupLimitFrom(this._load().settings?.signup);
+    const raw = this._load().settings?.signup;
+    return { ...signupLimitFrom(raw), guestLimit: guestLimitFrom(raw) };
   }
   async loadOrgColors() {
     return this._load().settings?.colors || { byUid: {} };
@@ -1426,9 +1428,10 @@ export class LocalStore {
     if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-signup-limit' });
     const db = this._load();
     db.settings ||= {};
-    db.settings.signup = rec.patch;
+    const keep = Number.isInteger(db.settings.signup?.guestLimit) ? { guestLimit: db.settings.signup.guestLimit } : {};
+    db.settings.signup = { ...rec.patch, ...keep };
     this._save(db);
-    return rec.patch;
+    return signupLimitFrom(db.settings.signup);
   }
   async selfJoin(match, person, { waiting = false, organizer = null } = {}) {
     const rosterId = String(person?.id || '').trim();
@@ -3010,6 +3013,177 @@ export class LocalStore {
     if (!actor.uid && !actor.name && who) return { uid: '', name: String(who) };
     return actor;
   }
+  // ---------- v334: invitados desde el Autoservicio (demo) ----------
+  _sgAll(db) {
+    return Object.entries(db.players || {}).map(([id, row]) => ({ id, ...row }));
+  }
+  async loadSelfGuests(rosterId, organizerUid = '') {
+    const db = this._load();
+    const rid = String(rosterId || this._guestLink || '').trim();
+    const all = this._sgAll(db);
+    const groups = {};
+    for (const [id, g] of Object.entries(db.selfGuestGroups || {})) groups[g.matchId + '|' + g.rosterId] = { id, ...g };
+    const hostIds = new Set(all.filter((p) => p.rosterId && !p.invitedBy && (!rid || p.rosterId === rid)).map((p) => p.id));
+    const guests = all.filter((p) => p.invitedBy && hostIds.has(p.invitedBy));
+    const org = String(organizerUid || '').trim();
+    const book = org && rid ? (db.selfGuestBooks?.[`${rid}__${org}`]?.names || []) : [];
+    return { groups, guests, book };
+  }
+  async selfGuestJoin(match, person, names, { organizer = null } = {}) {
+    const rosterId = String(person?.id || '').trim();
+    if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
+    const clean = (names || []).map((n) => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 60));
+    if (!clean.length) throw Object.assign(new Error('Agregá al menos un invitado.'), { code: 'no-guests' });
+    if (clean.some((n) => !n)) throw Object.assign(new Error('Escribí el nombre del invitado'), { code: 'guest-name' });
+    const db = this._load();
+    const all = this._sgAll(db);
+    const mates = all.filter((row) => row.matchId === match.id);
+    const host = mates.find((row) => row.rosterId === rosterId && !row.invitedBy) || null;
+    const hostIsNew = !host;
+    if (hostIsNew) refuseSelfDuplicate(mates, { ...person, id: rosterId });
+    const org = linkStamp(organizer, person) || { uid: '', name: String(person?.name || ''), token: '' };
+    if (hostIsNew) {
+      const denied = selfJoinDenial({ match, person, organizerUid: org?.uid });
+      if (denied) throw denied;
+    }
+    const limit = effectiveGuestLimit(match, guestLimitFrom(db.settings?.signup));
+    const already = host ? guestsOfHost(mates, host).length : 0;
+    if (already + clean.length > limit) throw Object.assign(new Error(GUEST_LIMIT_TEXT), { code: 'guest-limit' });
+    const hostId = host ? host.id : (selfSignupPlayerId(match.id, rosterId) || rid());
+    db.selfGuestGroups ||= {};
+    const group = db.selfGuestGroups[guestGroupId(match.id, rosterId)] || null;
+    if (group?.brake === true) throw Object.assign(new Error(GUEST_BRAKE_TEXT), { code: 'guest-brake' });
+    const placement = guestPlacement({ host, hostIsNew, match: { id: match.id, ...(db.matches[match.id] || {}) }, players: mates });
+    if (placement === 'blocked') throw Object.assign(new Error('Esperá la respuesta del organizador antes de sumar invitados.'), { code: 'host-pending' });
+    this._chargeSignupRate(db, rosterId);
+    const now = Date.now();
+    const onWait = placement === 'waiting';
+    const access = playerAccess({ id: match.id, ...(db.matches[match.id] || {}) });
+    let hostRow = host;
+    if (hostIsNew) {
+      hostRow = {
+        matchId: match.id, matchDate: match.date, name: String(person?.name || ''), rosterId,
+        selfSignup: true, waiting: onWait,
+        waitOrder: onWait ? nextWaitOrder(mates.filter((row) => row.waiting === true)) : null,
+        tentative: !onWait, tentativeAt: onWait ? null : now, rosterAt: onWait ? null : now,
+        addedByUid: org.uid || '', addedBy: org.name || '', signedUpWith: org.uid || '', signedUpWithName: org.name || '', shareToken: org.token || '',
+        createdAt: now, updatedAt: now, viewers: access.viewers, adders: access.adders,
+      };
+      db.players[hostId] = hostRow;
+    }
+    const slots = freeGuestSlots(mates, guestGroupId(match.id, rosterId));
+    let order = nextWaitOrder(mates.filter((row) => row.waiting === true));
+    clean.forEach((name, i) => {
+      const slot = slots[i];
+      db.players[`${guestGroupId(match.id, rosterId)}__g${slot}`] = {
+        matchId: match.id, matchDate: match.date, name, selfSignup: true, selfGuest: true, guestSlot: slot,
+        hostRosterId: rosterId, invitedBy: hostId, invitedByName: String(hostRow?.name || person?.name || '').slice(0, 60),
+        waiting: onWait, waitOrder: onWait ? order : null, tentative: !onWait, tentativeAt: onWait ? null : now, rosterAt: onWait ? null : now,
+        addedByUid: org.uid || '', addedBy: org.name || '', signedUpWith: org.uid || '', signedUpWithName: org.name || '', shareToken: org.token || '',
+        createdAt: now, updatedAt: now, viewers: access.viewers, adders: access.adders,
+      };
+      if (onWait) order += 1;
+    });
+    const liveBefore = mates.filter((p) => p.selfGuest === true && p.invitedBy === hostId).length;
+    db.selfGuestGroups[guestGroupId(match.id, rosterId)] = {
+      matchId: match.id, rosterId, hostId, organizerUid: org.uid || '', shareToken: org.token || '',
+      brake: false, answered: group?.answered === true, live: liveBefore + clean.length, updatedAt: now,
+    };
+    if (org.uid) {
+      db.selfGuestBooks ||= {};
+      const bid = `${rosterId}__${org.uid}`;
+      db.selfGuestBooks[bid] = { rosterId, organizerUid: org.uid, names: mergeBookNames(db.selfGuestBooks[bid]?.names || [], clean), updatedAt: now };
+    }
+    this._queueSignupPing?.(db, onWait ? 'espera' : 'alta', { id: hostId, ...hostRow }, match);
+    this._pushLogs?.(db, [selfMoveEntry(match, this._venuesOf(db), { id: hostId, ...hostRow }, {
+      type: 'se anotó', detail: onWait ? 'En la lista de espera' : 'Pendiente de confirmación',
+      actorName: org?.name || person?.name || '', actorUid: org?.uid || '', rosterId, guest: true, shareToken: org?.token || '',
+    })]);
+    this._save(db);
+    this._emit?.();
+    return { placement };
+  }
+  async selfGuestDrop(playerId, { now = Date.now() } = {}) {
+    const db = this._load();
+    const player = db.players[playerId] ? { id: playerId, ...db.players[playerId] } : null;
+    if (!player) return;
+    const match = db.matches[player.matchId] || {};
+    const isGuest = !!player.invitedBy;
+    const hostId = isGuest ? player.invitedBy : player.id;
+    const rosterId = isGuest ? (player.hostRosterId || db.players[hostId]?.rosterId) : player.rosterId;
+    const lockRef = isGuest ? { ...player, rosterId, selfSignup: true } : player;
+    if (!canSelfCancel(lockRef, match, now)) throw Object.assign(new Error('Avisale al organizador para bajarte.'), { code: 'too-late' });
+    const all = this._sgAll(db);
+    const guests = all.filter((p) => p.invitedBy === hostId && p.matchId === player.matchId);
+    const remove = isGuest ? [player] : [player, ...guests];
+    this._chargeSignupRate(db, rosterId, now);
+    if (!isGuest) {
+      const drop = this.actor?.uid ? null : selfDropEntry({ playerId, player, match: { id: player.matchId, ...match }, decision: selfDropPenalty({ player, match, now }), now });
+      if (drop) { db.behavior ||= {}; if (!db.behavior[drop.docId]) db.behavior[drop.docId] = drop.entry; }
+    }
+    for (const row of remove) delete db.players[row.id];
+    db.selfGuestGroups ||= {};
+    const group = db.selfGuestGroups[guestGroupId(player.matchId, rosterId)] || null;
+    if (group || guests.length) {
+      const liveBefore = guests.length;
+      const liveAfter = isGuest ? Math.max(0, liveBefore - 1) : 0;
+      const answered = group?.answered === true;
+      db.selfGuestGroups[guestGroupId(player.matchId, rosterId)] = {
+        matchId: player.matchId, rosterId, hostId, organizerUid: group?.organizerUid || '', shareToken: group?.shareToken || '',
+        brake: group?.brake === true || (answered && liveBefore > 0 && liveAfter === 0), answered, live: liveAfter, updatedAt: now,
+      };
+    }
+    this._save(db);
+    this._emit?.();
+  }
+  async answerGuestGroup(kind, ids, host, credits = null) {
+    const db = this._load();
+    const credited = [];
+    const all = this._sgAll(db);
+    const rows = ids.map((id) => all.find((p) => p.id === id)).filter(Boolean);
+    if (!rows.length || rows.some((p) => !isSelfPending(p))) throw Object.assign(new Error('Este pedido ya cambió.'), { code: 'group-changed' });
+    const match = { id: rows[0].matchId, ...(db.matches[rows[0].matchId] || {}) };
+    if (kind === 'accept') {
+      const free = freeSpotsForGroup(match, all, rows);
+      if (free < rows.length) throw Object.assign(new Error('No entran todos.'), { code: 'group-full', free });
+    }
+    let order = nextWaitOrder(all.filter((p) => p.matchId === match.id && p.waiting === true));
+    for (const p of rows) {
+      if (kind === 'accept') await this.confirmSelf(p.id);
+      else if (kind === 'wait') await this.updatePlayer(p.id, { waiting: true, tentative: null, tentativeAt: null, waitOrder: order++, rosterAt: null });
+      else {
+        if (p.id === host?.id) await this.rejectSelf(p.id, { logOnly: true });
+        const moves = rejectGroupCredits(p, credits?.[p.id]).map((m) => ({ ...m, match }));
+        for (const m of moves) {
+          await this.adjustCredit({ ...m, historyId: 'sg_' + rid() }, this._actor().name);
+          if (m.kind === 'paid') credited.push({ id: p.id, amount: m.delta });
+        }
+        await this.deletePlayer(p.id, { skipLog: p.id === host?.id });
+      }
+    }
+    const rosterId = String(host?.rosterId || rows.find((p) => p.hostRosterId)?.hostRosterId || '');
+    if (!rosterId) return { rows, credited };
+    const next = this._load();
+    next.selfGuestGroups ||= {};
+    const gid = guestGroupId(match.id, rosterId);
+    const prev = next.selfGuestGroups[gid] || null;
+    next.selfGuestGroups[gid] = {
+      matchId: match.id, rosterId, hostId: host?.id || prev?.hostId || '', organizerUid: prev?.organizerUid || '', shareToken: prev?.shareToken || '',
+      brake: prev?.brake === true, answered: kind !== 'reject' || prev?.answered === true, updatedAt: Date.now(),
+    };
+    this._save(next);
+    return { rows, credited };
+  }
+  async setGuestLimit(value) {
+    const n = Number(String(value ?? '').trim());
+    if (!Number.isInteger(n) || n < 0 || n > 20) throw Object.assign(new Error('El límite de invitados tiene que ser entre 0 y 20.'), { code: 'invalid-guest-limit' });
+    const db = this._load();
+    db.settings ||= {};
+    const base = signupLimitFrom(db.settings.signup);
+    db.settings.signup = { ...(db.settings.signup || {}), maxMoves: base.maxMoves, windowMinutes: base.windowMinutes, guestLimit: n };
+    this._save(db);
+    return n;
+  }
 }
 
 /** v301: el aviso al organizador (signupPings) es de mejor esfuerzo, pero un fallo queda en la consola. */
@@ -4144,8 +4318,38 @@ export class FirebaseStore {
         missed += 1;
       }
     }
+    await this._sgRekeyLink(id, key);
     this._emit();
     return { key, updated, missed };
+  }
+  /** v334: grupos, invitados y nombres anteriores pasan al link nuevo. */
+  async _sgRekeyLink(rosterId, key) {
+    const { doc, updateDoc, getDocs, collection, query, where } = this.fs;
+    if (!doc || !this.db) return;
+    const touch = async (col, did) => {
+      try { await updateDoc(doc(this.db, col, did), { linkKey: key }); } catch { /* no existe o no es visible */ }
+    };
+    let groups = [];
+    try { groups = (await getDocs(query(collection(this.db, 'selfGuestGroups'), where('rosterId', '==', rosterId)))).docs.map((d) => ({ id: d.id, ...d.data() })); } catch { /* sigue con lo cargado */ }
+    const guests = new Set();
+    const orgs = new Set();
+    for (const g of groups) {
+      await touch('selfGuestGroups', g.id);
+      this._sgSeen?.set(g.id, { ...g, linkKey: key });
+      for (const pid of g.ids || []) guests.add(pid);
+      if (g.organizerUid) orgs.add(g.organizerUid);
+    }
+    for (const p of this.state.players || []) {
+      if (p.selfGuest === true && p.hostRosterId === rosterId) guests.add(p.id);
+      if (p.rosterId === rosterId && p.addedByUid) orgs.add(p.addedByUid);
+    }
+    const person = (this.state.roster || []).find((r) => r.id === rosterId);
+    for (const h of person?.holders || []) orgs.add(h);
+    orgs.add(this.actor?.uid || '');
+    await Promise.all([...guests].map(async (pid) => {
+      try { await updateDoc(doc(this.db, 'players', pid), { hostRosterId: rosterId, selfKey: key }); } catch { /* no está */ }
+    }));
+    await Promise.all([...orgs].filter(Boolean).map((o) => touch('selfGuestBooks', rosterId + '__' + o)));
   }
   /** Staff: si cambió el nombre o la guardia de una ficha reseteada, se actualiza lo que ve el link. */
   async _syncLinkMirrors() {
@@ -4696,7 +4900,7 @@ export class FirebaseStore {
     if (!uid || !date || !getDocs) return [];
     const base = collection(this.db, 'matches');
     const [star, mine] = await Promise.all([
-      getDocs(query(base, where('viewers', 'array-contains', '*'), where('date', '==', date))),
+      getDocs(query(base, where('viewers', 'array-contains', EVERYONE), where('date', '==', date))),
       getDocs(query(base, where('viewers', 'array-contains', uid), where('date', '==', date))),
     ]);
     const byId = new Map();
@@ -6559,7 +6763,8 @@ export class FirebaseStore {
         try {
           const { doc, getDoc } = this.fs;
           const snap = await getDoc(doc(this.db, 'settings', 'signup'));
-          return signupLimitFrom(snap.exists() ? snap.data() : null);
+          const raw = snap.exists() ? snap.data() : null;
+          return { ...signupLimitFrom(raw), guestLimit: guestLimitFrom(raw) };
         } catch {
           return signupLimitFrom(null);
         }
@@ -6621,10 +6826,16 @@ export class FirebaseStore {
   async setSignupLimit(input) {
     const rec = signupLimitRecord(input);
     if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-signup-limit' });
-    const { doc, setDoc } = this.fs;
-    await setDoc(doc(this.db, 'settings', 'signup'), rec.patch);
-    this._signupLimit = rec.patch;
-    this._signupLimitPromise = Promise.resolve(rec.patch);
+    const { doc, setDoc, getDoc } = this.fs;
+    // v334: no pisar el «Límite de invitados» al guardar los movimientos.
+    let keep = {};
+    try {
+      const prev = await getDoc(doc(this.db, 'settings', 'signup'));
+      if (prev.exists() && Number.isInteger(prev.data()?.guestLimit)) keep = { guestLimit: prev.data().guestLimit };
+    } catch { keep = {}; }
+    await setDoc(doc(this.db, 'settings', 'signup'), { ...rec.patch, ...keep });
+    this._signupLimit = { ...rec.patch, ...keep };
+    this._signupLimitPromise = Promise.resolve(this._signupLimit);
     return rec.patch;
   }
   async _chargeSignupRate(rosterId, playerId) {
@@ -6907,9 +7118,18 @@ export class FirebaseStore {
     catch (error) { warnPingFailed(onWait ? 'espera' : 'alta', error); } // v301: la anotación queda, pero el error ya no se pierde
     return id;
   }
-  async _guestSelfCancel(playerId, now = Date.now()) {
+  async _guestSelfCancel(playerId, now = Date.now(), pruned = false) {
     const player = this.state.players.find((row) => row.id === playerId);
     if (!player) return;
+    // v334: si el grupo de invitados tiene ids (vivos o vencidos), la baja va por ahí.
+    if (!pruned && player.rosterId && player.matchId && !player.invitedBy) {
+      const gid = guestGroupId(player.matchId, player.rosterId);
+      const g = await this._sgRead('selfGuestGroups', gid);
+      if (g?.ids?.length) {
+        const fresh = await this._sgFreshGroup(gid, g);
+        if (fresh?.ids?.length) throw Object.assign(new Error('Revisá tus invitados antes de bajarte.'), { code: 'guest-gone' });
+      }
+    }
     const match = this.state.matches.find((row) => row.id === player.matchId) || {};
     if (!canSelfCancel(player, match, now)) {
       throw Object.assign(new Error('Avisale al organizador para bajarte.'), { code: 'too-late' });
@@ -7753,13 +7973,16 @@ export class FirebaseStore {
     let countedInDelete = false;
     if (player?.matchId && typeof this.fs?.runTransaction === 'function') {
       const matchRef = doc(this.db, 'matches', player.matchId);
+      // v334: un grupo aceptado sin WhatsApp puede no tener tarjeta; borrar una que no existe se niega.
+      const noCard = !!player.confirmToken && (player.selfGuest === true || player.hostRosterId || (player.selfSignup === true && !!player.rosterId && !!await this._sgRead('selfGuestGroups', guestGroupId(player.matchId, player.rosterId))))
+        && !(await this._sgRead('confirmations', player.confirmToken));
       const removeTx = async (withLink, gid) => {
         let counted = false;
         await this.fs.runTransaction(this.db, async (tx) => {
           counted = false;
           const mSnap = await tx.get(matchRef);
           tx.delete(doc(this.db, 'players', id));
-          if (player?.confirmToken) tx.delete(doc(this.db, 'confirmations', player.confirmToken));
+          if (player?.confirmToken && !noCard) tx.delete(doc(this.db, 'confirmations', player.confirmToken));
           if (withLink) tx.delete(doc(this.db, 'links', player.shortCode));
           if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
           if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
@@ -7906,6 +8129,8 @@ export class FirebaseStore {
     let removed = false;
     let credited = 0;
     let livePlayer = cachedPlayer;
+    const noCard = !!cachedPlayer?.confirmToken && (cachedPlayer.selfGuest === true || cachedPlayer.hostRosterId || (cachedPlayer.selfSignup === true && !!cachedPlayer.rosterId && !!await this._sgRead('selfGuestGroups', guestGroupId(matchId, cachedPlayer.rosterId))))
+      && !(await this._sgRead('confirmations', cachedPlayer.confirmToken));
 
     await runTransaction(this.db, async (tx) => {
       const pSnap = await tx.get(playerRef);
@@ -7952,7 +8177,7 @@ export class FirebaseStore {
       }
 
       tx.delete(playerRef);
-      if (livePlayer.confirmToken) tx.delete(doc(this.db, 'confirmations', livePlayer.confirmToken));
+      if (livePlayer.confirmToken && !noCard) tx.delete(doc(this.db, 'confirmations', livePlayer.confirmToken));
       if (isShortCode(livePlayer.shortCode) && this._linksLive !== false) tx.delete(doc(this.db, 'links', livePlayer.shortCode));
       if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
       const gKey = guardKeyFor(livePlayer, this._rosterPhoneKey(livePlayer.rosterId));
@@ -9179,6 +9404,7 @@ export class FirebaseStore {
     // v321: la transacción ya quedó guardada; se refleja al instante en lo cargado en la app, sin esperar
     // al listener (y aunque otra copia en memoria, como la de Jugadores/Historial, pise la lista general).
     if (applied) this._applyMovedPlayersLocally(applied);
+    if (applied) await this._sgAfterMove(applied.moved);
     if (applied) await this._writeMoveLogs(applied.moved, applied.now);
     return ids.length;
   }
@@ -9357,6 +9583,7 @@ export class FirebaseStore {
       }
     }
     if (applied?.moving?.length) this._applyMovedToOtherLocally(applied);
+    if (applied?.moving?.length) await this._sgAfterMove(applied.moving);
     if (applied?.moving?.length) await this._writeMoveLogs(applied.moving, applied.now);
     const skipped = applied?.skipped || [];
     return {
@@ -9536,6 +9763,677 @@ export class FirebaseStore {
     if (!pb && Array.isArray(this.state.players)) this.state.players = once(this.state.players, patchPlayer);
     if (!mb && Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
     this._emit();
+  }
+  // ---------- v334: invitados desde el Autoservicio ----------
+  _sgKeyed(col, rosterId, key, matchId = '') {
+    const { collection, query, where } = this.fs;
+    const base = collection(this.db, col);
+    if (col === 'players') return query(base, where('hostRosterId', '==', rosterId), where('matchId', '==', matchId), where('selfKey', '==', key));
+    if (col === 'selfGuestGroups') return query(base, where('rosterId', '==', rosterId), where('matchId', '==', matchId), where('linkKey', '==', key));
+    return query(base, where('rosterId', '==', rosterId), where('linkKey', '==', key));
+  }
+  async _sgRead(col, id, matchId = '') {
+    const { doc, getDoc } = this.fs;
+    const key = this._guestLinkKey();
+    if (key && (col === 'selfGuestGroups' || col === 'selfGuestBooks' || (col === 'players' && matchId))) {
+      try {
+        const rid0 = String(this._guestRosterId || '');
+        const snap = await (this.fs.getDocsFromServer || this.fs.getDocs)(this._sgKeyed(col, rid0, key, col === 'selfGuestGroups' ? id.slice(0, -(rid0.length + 2)) : matchId));
+        const d = snap.docs.find((x) => x.id === id);
+        return d ? d.data() : null;
+      } catch { return null; }
+    }
+    try { const s = await getDoc(doc(this.db, col, id)); return s.exists() ? s.data() : null; } catch { return null; }
+  }
+  /** Lee grupos, invitados (los ids que guarda el grupo) y nombres anteriores de esta ficha. */
+  async loadSelfGuests(rosterId, organizerUid = '') {
+    const rid = String(rosterId || this._guest || '').trim();
+    if (!rid || !this.fs?.getDoc) return { groups: {}, guests: [], book: [] };
+    const hosts = (this.state.players || []).filter((p) => p && p.rosterId === rid && !p.invitedBy);
+    const hostBy = new Map(hosts.map((h) => [h.matchId, h]));
+    const matchIds = new Set([...hostBy.keys(), ...(this.state.matches || []).filter((m) => m && m.id && m.cancelled !== true).map((m) => m.id)]);
+    const groups = {};
+    const guests = [];
+    await Promise.all([...matchIds].map(async (matchId) => {
+      const g = await this._sgRead('selfGuestGroups', guestGroupId(matchId, rid));
+      if (!g || g.rosterId !== rid) return;
+      groups[matchId] = g;
+      const host = hostBy.get(matchId);
+      if (!host || !Array.isArray(g.ids)) return;
+      const rows = await this._sgGuestRows(matchId, rid, g.ids);
+      for (const { id, row } of rows) if (row && row.matchId === matchId && row.invitedBy === host.id) guests.push({ id, ...row });
+    }));
+    let book = [];
+    const org = String(organizerUid || this._shareOrgUid || this.state.shareOrganizer?.uid || '').trim();
+    if (org) {
+      const b = await this._sgRead('selfGuestBooks', rid + '__' + org);
+      book = Array.isArray(b?.names) ? b.names.filter((n) => typeof n === 'string') : [];
+    }
+    this.state.selfGuestGroups = groups;
+    this.state.selfGuests = guests;
+    this.state.selfGuestBook = book;
+    return { groups, guests, book };
+  }
+  async _sgGuestRows(matchId, rosterId, ids, strict = false) {
+    const key = this._guestLinkKey();
+    if (key) {
+      const read = this.fs.getDocsFromServer || this.fs.getDocs;
+      let found = new Map();
+      try { found = new Map((await read(this._sgKeyed('players', rosterId, key, matchId))).docs.map((d) => [d.id, d.data()])); }
+      catch (e) { if (strict) throw e; }
+      const out = [];
+      for (const id of ids) out.push({ id, row: found.get(id) || (strict ? undefined : null) });
+      return out;
+    }
+    return Promise.all(ids.map(async (id) => {
+      if (!strict) return { id, row: await this._sgRead('players', id) };
+      const { doc, getDoc, getDocFromServer } = this.fs;
+      try { const s = await (getDocFromServer || getDoc)(doc(this.db, 'players', id)); return { id, row: s.exists() ? s.data() : null }; }
+      catch (e) { if (!permissionDenied(e)) throw e; return { id, row: null }; }
+    }));
+  }
+  /** v334: cambios en vivo de los invitados cargados (subida de espera, pagos, bajas). */
+  watchSelfGuests(guests, onChange) {
+    for (const un of this._sgWatch || []) un();
+    this._sgWatch = [];
+    const { doc, onSnapshot } = this.fs || {};
+    if (!onSnapshot || !doc || !this.db || this.actor?.uid) return;
+    const key = this._guestLinkKey();
+    if (key) {
+      for (const mid of new Set((guests || []).map((g) => g.matchId))) {
+        this._sgWatch.push(onSnapshot(this._sgKeyed('players', String(this._guestRosterId || ''), key, mid), (s) => {
+          const cur = (this.state.selfGuests || []).filter((x) => x.matchId === mid);
+          const now = new Map(s.docs.map((d) => [d.id, d.data()]));
+          if (cur.some((x) => { const d = now.get(x.id); return !d || d.updatedAt !== x.updatedAt || d.waiting !== x.waiting || d.tentative !== x.tentative; })) onChange();
+        }, () => {}));
+      }
+      return;
+    }
+    for (const g of guests || []) {
+      this._sgWatch.push(onSnapshot(doc(this.db, 'players', g.id), (s) => {
+        const d = s.exists() ? s.data() : null;
+        const cur = (this.state.selfGuests || []).find((x) => x.id === g.id);
+        if (!cur) return;
+        if (d && d.updatedAt === cur.updatedAt && d.matchId === cur.matchId && d.waiting === cur.waiting && d.tentative === cur.tentative) return;
+        onChange();
+      }, () => { if ((this.state.selfGuests || []).some((x) => x.id === g.id)) onChange(); }));
+    }
+  }
+  _sgGuestRow({ match, hostId, rosterId, slot, index, name, hostRow, org, placement, waitOrder, linkKey, now, at }) {
+    const access = playerAccess(match);
+    const onWait = placement === 'waiting';
+    const row = {
+      matchId: match.id,
+      matchDate: match.date,
+      name,
+      selfSignup: true,
+      selfGuest: true,
+      guestSlot: slot,
+      hostRosterId: rosterId,
+      invitedBy: hostId,
+      invitedByName: String(hostRow?.name || ''),
+      waiting: onWait,
+      waitOrder: onWait ? waitOrder : null,
+      tentative: !onWait,
+      tentativeAt: onWait ? null : now,
+      rosterAt: onWait ? null : now,
+      addedByUid: org.uid,
+      addedBy: org.name,
+      signedUpWith: org.uid,
+      signedUpWithName: org.name,
+      shareToken: org.token,
+      createdAt: now,
+      updatedAt: now,
+      phone: '',
+      hasPhone: false,
+      phoneKey: '',
+      phoneOwnerUid: '',
+      phoneShared: false,
+      confirmToken: newConfirmToken(),
+      viewers: hostRow?.viewers || access.viewers,
+      adders: hostRow?.adders || access.adders,
+      sgAt: at,
+      sgI: index,
+    };
+    if (linkKey) { row.linkKey = linkKey; row.selfKey = linkKey; }
+    return row;
+  }
+  /** v334: saca del grupo los ids vencidos (borrados o movidos a otro partido). Devuelve el grupo al día. */
+  async _sgFreshGroup(gid, group) {
+    if (!group || !Array.isArray(group.ids) || !group.ids.length) return group;
+    const { doc, writeBatch, serverTimestamp } = this.fs;
+    const rows = {};
+    const seen = await this._sgGuestRows(group.matchId, group.rosterId, group.ids, true);
+    const unknown = [];
+    for (const { id, row } of seen) {
+      if (row === undefined) unknown.push(id);
+      else rows[id] = row;
+    }
+    let stale = staleGuestIds(group.ids.filter((id) => !unknown.includes(id)), rows, group.matchId, group.hostId);
+    // Con link reseteado solo se ven las filas vivas del partido: las otras se prueban de a una con las reglas.
+    if (unknown.length) {
+      let cur0 = group;
+      for (const id of unknown) {
+        const at0 = serverTimestamp();
+        const nx = { ...cur0, ids: cur0.ids.filter((x) => x !== id), op: 'prune', chg: [id], delta: 0, wait: false, at: at0, linkKey: this._guestLinkKey() };
+        const b0 = writeBatch(this.db);
+        b0.set(doc(this.db, 'selfGuestGroups', gid), nx);
+        b0.set(doc(this.db, 'selfGuestPrunes', gid), { at: at0 });
+        this._addLinkProof(b0, cur0.rosterId);
+        try { await b0.commit(); cur0 = nx; } catch (e) { if (!permissionDenied(e)) throw e; }
+      }
+      group = cur0;
+    }
+    let cur = group;
+    while (stale.length) {
+      const chg = stale.slice(0, 8);
+      stale = stale.slice(8);
+      const at = serverTimestamp();
+      const key = this._guestLinkKey();
+      const next = { ...cur, ids: cur.ids.filter((id) => !chg.includes(id)), op: 'prune', chg, delta: 0, wait: false, at, ...(key ? { linkKey: key } : {}) };
+      const b = writeBatch(this.db);
+      b.set(doc(this.db, 'selfGuestGroups', gid), next);
+      b.set(doc(this.db, 'selfGuestPrunes', gid), { at });
+      this._addLinkProof(b, cur.rosterId);
+      await b.commit();
+      cur = next;
+    }
+    return cur;
+  }
+  async _sgRate(rosterId) {
+    return (await this._sgRead('signupRates', rosterId)) || {};
+  }
+  /**
+   * v334: anota invitados desde el link. Si el anfitrión todavía no está en el partido,
+   * se anota junto con ellos en el mismo lote.
+   */
+  async selfGuestJoin(match, person, names, { organizer = null } = {}) {
+    if (this.actor?.uid) throw Object.assign(new Error('Abrí tu link de Autoservicio para anotar invitados.'), { code: 'no-link' });
+    const rosterId = String(person?.id || '').trim();
+    if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
+    const clean = (names || []).map((n) => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 60));
+    if (!clean.length) throw Object.assign(new Error('Agregá al menos un invitado.'), { code: 'no-guests' });
+    if (clean.some((n) => !n)) throw Object.assign(new Error('Escribí el nombre del invitado'), { code: 'guest-name' });
+    const gid = guestGroupId(match.id, rosterId);
+    const mates = this.state.players.filter((row) => row.matchId === match.id);
+    const host = mates.find((row) => row.rosterId === rosterId && !row.invitedBy) || null;
+    const hostIsNew = !host;
+    if (hostIsNew) refuseSelfDuplicate(mates, { ...person, id: rosterId });
+    const org = await this._linkOrganizer(organizer);
+    if (hostIsNew) {
+      const denied = selfJoinDenial({ match, person, organizerUid: org.uid });
+      if (denied) throw denied;
+    }
+    const limit = effectiveGuestLimit(match, guestLimitFrom(await this.loadSignupLimit().catch(() => null)));
+    const group = await this._sgFreshGroup(gid, await this._sgRead('selfGuestGroups', gid));
+    if (group?.brake === true) throw Object.assign(new Error(GUEST_BRAKE_TEXT), { code: 'guest-brake' });
+    const before = Array.isArray(group?.ids) ? group.ids : [];
+    if (before.length + clean.length > limit) throw Object.assign(new Error(GUEST_LIMIT_TEXT), { code: 'guest-limit' });
+    const hostId = host ? host.id : gid;
+    const isOpen = Array.isArray(match?.viewers) ? match.viewers.includes('*') : true;
+    let fresh = match;
+    if (isOpen) {
+      const m = await this._sgRead('matches', match.id);
+      if (m) fresh = { ...match, ...m, id: match.id };
+    }
+    const placeFor = (m) => guestPlacement({ host, hostIsNew, match: m });
+    let placement = placeFor(fresh);
+    if (placement === 'blocked') throw Object.assign(new Error('Esperá la respuesta del organizador antes de sumar invitados.'), { code: 'host-pending' });
+    if (hostIsNew && placement !== 'waiting') refuseOverlap({ person: { ...person, rosterId, id: undefined }, match, players: this.state.players, matches: this.state.matches, roster: this.state.roster || [] }, true);
+    // Un lugar cuyo id quedó usado por un invitado que pasó a otro partido no se reutiliza.
+    const used = new Set(before);
+    const probes = freeGuestSlots(before.map((id) => ({ id })), gid).slice(0, clean.length + 6).map((s) => gid + '__g' + s);
+    await Promise.all(probes.map(async (id) => { if (await this._sgRead('players', id)) used.add(id); }));
+    let slots = freeGuestSlots([...used].map((id) => ({ id })), gid);
+    if (probes.some((id) => used.has(id))) {
+      const rest = freeGuestSlots([...used].map((id) => ({ id })), gid).slice(0, clean.length).map((s) => gid + '__g' + s);
+      await Promise.all(rest.map(async (id) => { if (await this._sgRead('players', id)) used.add(id); }));
+      slots = freeGuestSlots([...used].map((id) => ({ id })), gid);
+    }
+    if (slots.length < clean.length) throw Object.assign(new Error(GUEST_LIMIT_TEXT), { code: 'guest-limit' });
+    await this._chargeSignupRate(rosterId, hostId);
+    const rate = await this._sgRate(rosterId);
+    const { doc, writeBatch, increment, serverTimestamp } = this.fs;
+    const linkKey = this._guestLinkKey();
+    let hostRow = host;
+    const send = async (where) => {
+      const now = Date.now();
+      const at = serverTimestamp();
+      const batch = writeBatch(this.db);
+      const onWait = where === 'waiting';
+      let order = nextWaitOrder([...mates, ...(this.state.selfGuests || []).filter((g) => g.matchId === match.id)].filter((row) => row.waiting === true));
+      if (hostIsNew) {
+        const access = playerAccess(match);
+        hostRow = {
+          matchId: match.id, matchDate: match.date, name: String(person?.name || ''), rosterId,
+          selfSignup: true, waiting: onWait,
+          waitOrder: onWait ? order++ : null,
+          tentative: !onWait, tentativeAt: onWait ? null : now, rosterAt: onWait ? null : now,
+          addedByUid: org.uid, addedBy: org.name, signedUpWith: org.uid, signedUpWithName: org.name, shareToken: org.token,
+          createdAt: now, updatedAt: now, phone: '', hasPhone: false, phoneKey: '', phoneOwnerUid: '', phoneShared: false,
+          confirmToken: newConfirmToken(), viewers: access.viewers, adders: access.adders,
+        };
+        if (linkKey) hostRow.linkKey = linkKey;
+        batch.set(doc(this.db, 'players', hostId), hostRow);
+        const guardKey = guardKeyFor(hostRow, String(person?.phoneKey || '') || this._rosterPhoneKey(rosterId));
+        if (guardKey) batch.set(doc(this.db, GUARD_COLLECTION, phoneGuardId(match.id, guardKey)), phoneGuardDoc(hostId, hostRow, guardKey));
+      }
+      const chg = clean.map((name, i) => {
+        const slot = slots[i];
+        const id = gid + '__g' + slot;
+        batch.set(doc(this.db, 'players', id), this._sgGuestRow({ match, hostId, rosterId, slot, index: i, name, hostRow, org, placement: where, waitOrder: order + i, linkKey, now, at }));
+        return id;
+      });
+      const delta = chg.length + (hostIsNew ? 1 : 0);
+      batch.set(doc(this.db, 'selfGuestGroups', gid), {
+        matchId: match.id, rosterId, hostId, ids: [...before, ...chg], op: 'add', chg, delta, wait: onWait,
+        brake: false, answered: group?.answered === true, at, rateAt: rate.windowStart, rateN: rate.count,
+        shareToken: org.token, organizerUid: org.uid, ...(linkKey ? { linkKey } : {}),
+      });
+      batch.set(doc(this.db, 'selfGuestLeads', gid), { at, pid: chg[0] });
+      batch.update(doc(this.db, 'matches', match.id), { playerCount: increment(delta), updatedAt: now, lastSelfAction: 'sg:' + gid });
+      this._addLinkProof(batch, rosterId);
+      await batch.commit();
+    };
+    try {
+      await send(placement);
+    } catch (error) {
+      if (!permissionDenied(error) || placement !== 'pending') throw error;
+      if (hostIsNew) {
+        const guardKey = guardKeyFor({ matchId: match.id, rosterId, phoneKey: '' }, String(person?.phoneKey || '') || this._rosterPhoneKey(rosterId));
+        if (guardKey) {
+          const taken = await this._explainGuardDenied(match.id, guardKey, hostId, { self: true, rosterId });
+          if (taken) throw taken;
+        }
+      }
+      // Se ocupó el último lugar mientras tanto: todos a la espera.
+      await this.refreshGuestMatches?.();
+      const again = (this.state.matches || []).find((row) => row.id === match.id);
+      if (!again || placeFor(again) !== 'waiting') throw error;
+      placement = 'waiting';
+      await send(placement);
+    }
+    if (hostIsNew) this.state.players = [...this.state.players.filter((r) => r.id !== hostId), { id: hostId, ...hostRow }];
+    try {
+      const bid = rosterId + '__' + org.uid;
+      const b = await this._sgRead('selfGuestBooks', bid);
+      const prev = Array.isArray(b?.names) ? b.names : [];
+      const b2 = writeBatch(this.db);
+      b2.set(doc(this.db, 'selfGuestBooks', bid), { rosterId, organizerUid: org.uid, shareToken: org.token, names: mergeBookNames(prev, clean), updatedAt: Date.now(), ...(linkKey ? { linkKey } : {}) });
+      this._addLinkProof(b2, rosterId);
+      await b2.commit();
+    } catch { /* las sugerencias no frenan la anotación */ }
+    try {
+      await this._appendLogs([selfMoveEntry(match, this.state.venues, { id: hostId, ...(hostRow || {}) }, {
+        type: 'se anotó',
+        detail: placement === 'waiting' ? 'En la lista de espera' : 'Pendiente de confirmación',
+        actorName: org?.name || person?.name || '', actorUid: org?.uid || '', rosterId, guest: true, shareToken: org?.token || '',
+      })]);
+    } catch { /* la anotación ya quedó */ }
+    try { await this._writeSignupPing(placement === 'waiting' ? 'espera' : 'alta', { id: hostId, ...(hostRow || {}) }, match, org); }
+    catch (error) { console.warn('No se pudo guardar el aviso (signupPings)', error?.code || 'sin-codigo', error); }
+    return { placement };
+  }
+  /** v334: baja de un invitado, o del anfitrión junto con todos sus invitados. */
+  async selfGuestDrop(playerId, { now = Date.now() } = {}) {
+    if (this.actor?.uid) throw Object.assign(new Error('Abrí tu link de Autoservicio.'), { code: 'no-link' });
+    const known = [...(this.state.selfGuests || []), ...this.state.players];
+    const player = known.find((row) => row.id === playerId);
+    if (!player) return;
+    const match = this.state.matches.find((row) => row.id === player.matchId) || {};
+    const isGuest = !!player.invitedBy;
+    const hostId = isGuest ? player.invitedBy : player.id;
+    const host = this.state.players.find((row) => row.id === hostId) || null;
+    const rosterId = String((isGuest ? (host?.rosterId || player.hostRosterId) : player.rosterId) || '');
+    const lockRef = isGuest ? { ...player, rosterId, selfSignup: true } : player;
+    if (!canSelfCancel(lockRef, match, now)) throw Object.assign(new Error('Avisale al organizador para bajarte.'), { code: 'too-late' });
+    const gid = guestGroupId(player.matchId, rosterId);
+    const group = await this._sgFreshGroup(gid, await this._sgRead('selfGuestGroups', gid));
+    const ids = Array.isArray(group?.ids) ? group.ids : [];
+    if (!isGuest && !ids.length) return this._guestSelfCancel(playerId, now, true);
+    if (isGuest && !ids.includes(playerId)) throw Object.assign(new Error('Este invitado ya no está.'), { code: 'guest-gone' });
+    await this._chargeSignupRate(rosterId, hostId);
+    const rate = await this._sgRate(rosterId);
+    const { doc, writeBatch, increment, serverTimestamp } = this.fs;
+    const chg = isGuest ? [playerId] : [...ids];
+    const left = isGuest ? ids.filter((id) => id !== playerId) : [];
+    const delta = -chg.length - (isGuest ? 0 : 1);
+    const fresh = (Array.isArray(match?.viewers) ? match.viewers.includes('*') : true) ? await this._sgRead('matches', player.matchId) : null;
+    const count = Number((fresh || match)?.playerCount) || 0;
+    const linkKey = this._guestLinkKey();
+    const drop = isGuest ? null : selfDropEntry({ playerId, player, match, decision: selfDropPenalty({ player, match, now }), now });
+    const commit = async (withDrop, guardId) => {
+      const at = serverTimestamp();
+      const batch = writeBatch(this.db);
+      for (const id of chg) batch.delete(doc(this.db, 'players', id));
+      if (!isGuest) {
+        batch.delete(doc(this.db, 'players', hostId));
+        batch.set(doc(this.db, 'selfGuestExits', gid), { at });
+        if (guardId) batch.delete(doc(this.db, GUARD_COLLECTION, guardId));
+        if (withDrop && drop) batch.set(doc(this.db, 'behavior', drop.docId), drop.entry);
+      }
+      const answered = group?.answered === true;
+      batch.set(doc(this.db, 'selfGuestGroups', gid), {
+        matchId: player.matchId, rosterId, hostId, ids: left, op: isGuest ? 'drop' : 'leave', chg, delta, wait: false,
+        brake: group?.brake === true || (answered && left.length === 0), answered, at, rateAt: rate.windowStart, rateN: rate.count,
+        shareToken: String(group?.shareToken || ''), organizerUid: String(group?.organizerUid || ''), ...(linkKey ? { linkKey } : {}),
+      });
+      if (count >= -delta) batch.update(doc(this.db, 'matches', player.matchId), { playerCount: increment(delta), updatedAt: Date.now(), lastSelfAction: 'sg:' + gid });
+      this._addLinkProof(batch, rosterId);
+      await batch.commit();
+    };
+    if (isGuest) await commit(false, '');
+    else {
+      try { await this._deleteWithGuard((guardId) => commit(true, guardId), player); }
+      catch (error) {
+        if (!drop || !permissionDenied(error)) throw error;
+        await this._deleteWithGuard((guardId) => commit(false, guardId), player);
+      }
+      this.state.players = this.state.players.filter((r) => r.id !== hostId);
+    }
+    this.state.selfGuests = (this.state.selfGuests || []).filter((g) => !chg.includes(g.id));
+    const logRow = isGuest ? { ...player, rosterId } : player;
+    try {
+      await this._appendLogs([selfMoveEntry(match, this.state.venues, logRow, {
+        type: 'se bajó', detail: 'Anuló su lugar', actorName: host?.name || player.name, rosterId, guest: true, shareToken: '',
+      })]);
+    } catch { /* la baja ya quedó */ }
+    try { await this._writeSignupPing('baja', logRow, match, null); } catch { /* el aviso no es parte de la baja */ }
+  }
+  /** En un partido «Solo yo» el grupo tiene que llevar el enlace de ese partido. */
+  _sgToken(matchId, prev, shareToken) {
+    const m = (this.state.matches || []).find((x) => x?.id === matchId);
+    if (m && Array.isArray(m.viewers) && !m.viewers.includes('*') && m.playerKey) return String(m.playerKey);
+    return String(prev?.shareToken || shareToken || '');
+  }
+  /** v334: después de mover o intercambiar, deja al día los grupos de los dos partidos. */
+  async _sgAfterMove(moved) {
+    try {
+      const byId = new Map((this.state.players || []).map((p) => [p.id, p]));
+      for (const mv of moved || []) byId.set(mv.id, { ...mv.player, ...(byId.get(mv.id) || {}), ...movedPlayerPatch(mv, '', Date.now()), id: mv.id });
+      const carried = new Map();
+      for (const mv of moved || []) {
+        const p = mv.player || {};
+        const rid0 = p.invitedBy ? (byId.get(p.invitedBy)?.rosterId || p.hostRosterId) : p.rosterId;
+        if (!rid0) continue;
+        const fromG = await this._sgRead('selfGuestGroups', guestGroupId(mv.from.id, rid0));
+        if (fromG) { this._sgSeen ||= new Map(); this._sgSeen.set(guestGroupId(mv.from.id, rid0), fromG); }
+        if (!p.invitedBy && fromG?.answered === true) carried.set(guestGroupId(mv.to.id, rid0), true);
+      }
+      if ((moved || []).some((mv) => mv.player?.selfGuest === true || mv.player?.selfSignup === true || mv.player?.hostRosterId)) {
+        for (const mid of new Set(moved.flatMap((mv) => [mv.from.id, mv.to.id]))) { try { await this.repairPlayerCount(mid); } catch { /* se corrige al abrir el partido */ } }
+      }
+      while (this._sgSyncing) await new Promise((r) => setTimeout(r, 100));
+      await this.syncGuestGroups([...new Set((moved || []).flatMap((mv) => [mv.from.id, mv.to.id]))], carried, [...byId.values()]);
+    } catch (error) { console.warn('selfGuestGroups', error?.code || 'sin-codigo'); }
+  }
+  _sgStaffBody(prev, { matchId, rosterId, hostId, ids, answered, organizerUid = '', shareToken = '' }) {
+    const key = this.rosterLinkKey?.(rosterId) || prev?.linkKey || '';
+    return {
+      matchId, rosterId, hostId: String(hostId || prev?.hostId || ''), ids: ids.slice(0, 40), op: 'sync', chg: [], delta: 0, wait: false,
+      brake: prev?.brake === true, answered: answered === true || prev?.answered === true, at: Date.now(),
+      rateAt: prev?.rateAt ?? null, rateN: prev?.rateN ?? 0,
+      shareToken: this._sgToken(matchId, prev, shareToken), organizerUid: String(prev?.organizerUid || organizerUid || ''),
+      ...(key ? { linkKey: key } : {}),
+    };
+  }
+  /** v334: el organizador mantiene en el grupo a todos los invitados del anfitrión, también los que carga él. */
+  async syncGuestGroups(matchIds, carried = null, overlay = null) {
+    if (!this.actor?.uid || !this.fs?.runTransaction || this._sgSyncing || this._sgSyncOff) return;
+    const { doc, getDocs, collection, query, where } = this.fs;
+    const players = overlay || this.state.players || [];
+    const wanted = new Set(matchIds || []);
+    if (!wanted.size) return;
+    this._sgSeen ||= new Map();
+    const byHost = new Map();
+    const byId = new Map(players.map((p) => [p.id, p]));
+    for (const p of players) {
+      if (!p?.invitedBy || !wanted.has(p.matchId)) continue;
+      const host = byId.get(p.invitedBy);
+      if (!host?.rosterId || host.invitedBy || host.matchId !== p.matchId) continue;
+      const gid = guestGroupId(host.matchId, host.rosterId);
+      if (!byHost.has(gid)) byHost.set(gid, { host, guests: [] });
+      byHost.get(gid).guests.push(p);
+    }
+    this._sgSyncing = true;
+    try {
+      // Una vez por sesión: grupos guardados de estos partidos, para limpiar los que quedaron sin invitados.
+      this._sgScanned ||= new Set();
+      const scan = [...wanted].filter((id) => !this._sgScanned.has(id));
+      for (let i = 0; i < scan.length; i += 10) {
+        const chunk = scan.slice(i, i + 10);
+        chunk.forEach((id) => this._sgScanned.add(id));
+        const snap = await getDocs(query(collection(this.db, 'selfGuestGroups'), where('matchId', 'in', chunk)));
+        for (const d of snap.docs || []) this._sgSeen.set(d.id, d.data());
+      }
+      const jobs = new Set([...byHost.keys()]);
+      for (const [gid, g] of this._sgSeen) if (wanted.has(g.matchId) && Array.isArray(g.ids) && (g.ids.length || (g.linkKey || '') !== (this.rosterLinkKey?.(g.rosterId) || g.linkKey || '')) && !byHost.has(gid)) jobs.add(gid);
+      for (const gid of jobs) {
+        const job = byHost.get(gid);
+        const seen = this._sgSeen.get(gid);
+        const ids = job ? job.guests.map((g) => g.id) : [];
+        const tag = job ? job.guests.filter((g) => g.hostRosterId !== job.host.rosterId) : [];
+        const same = seen && (seen.hostId === (job?.host.id || seen.hostId)) && JSON.stringify([...(seen.ids || [])].sort()) === JSON.stringify([...ids].sort());
+        const lk = this.rosterLinkKey?.(job?.host.rosterId || seen?.rosterId) || '';
+        const lockNow = this.rosterLinkKey?.(job?.host.rosterId || seen?.rosterId) || '';
+        const keyOk = !lockNow || seen?.linkKey === lockNow;
+        const keep = carried?.get(gid) === true;
+        if (same && !tag.length && keyOk && !keep && !(lk && job?.guests.some((g) => g.selfKey !== lk))) continue;
+        if (!job && !(seen?.ids || []).length && keyOk) continue;
+        const matchId = job?.host.matchId || seen.matchId;
+        const rosterId = job?.host.rosterId || seen.rosterId;
+        // Releer lo que se va a cambiar: lo local puede venir atrasado.
+        const ref = doc(this.db, 'selfGuestGroups', gid);
+        const body = await this.fs.runTransaction(this.db, async (tx) => {
+          const s = await tx.get(ref);
+          const prev = s.exists() ? s.data() : null;
+          const hostId = job?.host.id || prev?.hostId || '';
+          if (!hostId) return null;
+          const all = [...new Set([...ids, ...(prev?.ids || [])])];
+          const snaps = await Promise.all(all.map((id) => tx.get(doc(this.db, 'players', id))));
+          const live = [];
+          const hs = job ? null : await tx.get(doc(this.db, 'players', hostId));
+          const hostGone = !!hs && (!hs.exists() || hs.data().matchId !== matchId);
+          snaps.forEach((ps, k) => {
+            if (hostGone) return;
+            const row = ps.exists() ? ps.data() : null;
+            if (row && row.matchId === matchId && row.invitedBy === hostId) live.push({ id: all[k], row });
+          });
+          const next = this._sgStaffBody(prev, { matchId, rosterId, hostId, ids: live.map((x) => x.id), answered: keep, organizerUid: job?.host.addedByUid || '', shareToken: job?.host.shareToken || '' });
+          for (const x of live) {
+            if (lk && x.row.selfKey !== lk) tx.update(doc(this.db, 'players', x.id), { hostRosterId: rosterId, selfKey: lk });
+            else if (x.row.hostRosterId !== rosterId) tx.update(doc(this.db, 'players', x.id), { hostRosterId: rosterId });
+          }
+          if (prev && prev.hostId === next.hostId && prev.linkKey === next.linkKey && prev.answered === next.answered && prev.shareToken === next.shareToken && JSON.stringify([...(prev.ids || [])].sort()) === JSON.stringify([...next.ids].sort())) return prev;
+          tx.set(ref, next);
+          return next;
+        }).catch((error) => { console.warn('selfGuestGroups', error?.code || 'sin-codigo'); return null; });
+        if (body) this._sgSeen.set(gid, body);
+      }
+    } catch (error) {
+      if (permissionDenied(error)) this._sgSyncOff = true;
+      console.warn('selfGuestGroups', error?.code || 'sin-codigo', error);
+    } finally {
+      this._sgSyncing = false;
+    }
+  }
+  /** v334: aceptar, pasar a la espera o rechazar todo el pedido en una sola transacción. */
+  async guestGroupStillPending(ids) {
+    const rows = await Promise.all(ids.map((id) => this._sgRead('players', id)));
+    return rows.every((r) => r && isSelfPending(r));
+  }
+  async answerGuestGroup(kind, ids, host, credits = null) {
+    const { doc, getDocsFromServer, getDocs, collection, query, where } = this.fs;
+    const local = this.state.players || [];
+    const first = local.find((p) => ids.includes(p.id));
+    if (!first) throw Object.assign(new Error('Este pedido ya cambió.'), { code: 'group-changed' });
+    const matchId = first.matchId;
+    const rosterId = String(host?.rosterId || local.find((p) => ids.includes(p.id) && p.hostRosterId)?.hostRosterId || '');
+    const hostId = host?.id || first.invitedBy || '';
+    const changeErr = () => Object.assign(new Error('Este pedido ya cambió.'), { code: 'group-changed' });
+    let known = local.filter((p) => p.matchId === matchId).map((p) => p.id);
+    try {
+      const read = getDocsFromServer || getDocs;
+      const base = collection(this.db, 'players');
+      const uid = this.actor.uid;
+      const snaps = await Promise.all([
+        read(query(base, where('matchId', '==', matchId), where('viewers', 'array-contains', '*'))),
+        read(query(base, where('matchId', '==', matchId), where('viewers', 'array-contains', uid))),
+      ]);
+      known = [...new Set([...known, ...snaps.flatMap((s) => s.docs.map((d) => d.id))])];
+    } catch { /* queda la lista local */ }
+    known = [...new Set([...known, ...ids])];
+    const gid = rosterId ? guestGroupId(matchId, rosterId) : '';
+    const actor = this._actor();
+    let rows = [];
+    let prevGroup = null;
+    let matchNow = null;
+    let credited = [];
+    const histTag = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
+    const run = (withGuards) => this.fs.runTransaction(this.db, async (tx) => {
+      credited = [];
+      const mRef = doc(this.db, 'matches', matchId);
+      const mSnap = await tx.get(mRef);
+      if (!mSnap.exists()) throw changeErr();
+      matchNow = { id: matchId, ...mSnap.data() };
+      const gRef = gid ? doc(this.db, 'selfGuestGroups', gid) : null;
+      const gSnap = gRef ? await tx.get(gRef) : null;
+      prevGroup = gSnap?.exists() ? gSnap.data() : null;
+      const readIds = [...new Set([...known, ...(prevGroup?.ids || [])])];
+      const snaps = await Promise.all(readIds.map((id) => tx.get(doc(this.db, 'players', id))));
+      const all = [];
+      snaps.forEach((s, k) => { if (s.exists() && s.data().matchId === matchId) all.push({ id: readIds[k], ...s.data() }); });
+      const byId = new Map(all.map((p) => [p.id, p]));
+      rows = ids.map((id) => byId.get(id));
+      if (rows.some((p) => !p || !isSelfPending(p))) throw changeErr();
+      // Un invitado nuevo que entró después: no dejar medio pedido.
+      if (hostId && all.some((p) => p.selfGuest === true && p.invitedBy === hostId && isSelfPending(p) && !ids.includes(p.id))) throw changeErr();
+      const now = Date.now();
+      const mPatch = { updatedAt: now };
+      const cards = new Set();
+      if (kind === 'reject') {
+        const toks = rows.map((p) => p.confirmToken).filter(Boolean);
+        const cs = await Promise.all(toks.map((t) => tx.get(doc(this.db, 'confirmations', t))));
+        cs.forEach((c, k) => { if (c.exists()) cards.add(toks[k]); });
+      }
+      // Devolución de crédito y de lo pagado en la misma transacción que la baja.
+      const money = [];
+      if (kind === 'reject' && credits) {
+        const moves = rows.flatMap((p) => rejectGroupCredits(p, credits[p.id]).map((m) => ({ ...m, rowId: p.id, match: matchNow })));
+        for (const g of groupCreditMoves(moves, actor.name)) {
+          const ref = doc(this.db, 'credits', g.id);
+          const snap = await tx.get(ref);
+          const next = nextCredit(snap.exists() ? Number(snap.data()?.amount) || 0 : 0, g.delta);
+          if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+          money.push({ g, ref, amount: next.amount });
+        }
+        money.forEach(({ g, ref, amount }, gi) => {
+          tx.set(ref, { personKey: g.personKey, organizerUid: g.organizerUid, organizerName: g.organizerName, name: g.name, amount, updatedAt: now, updatedBy: String(actor.name || '').slice(0, 40) });
+          g.moves.forEach((m, mi) => {
+            const entry = creditHistoryEntry({ ...m, organizerName: g.organizerName, name: m.name || g.name }, actor);
+            if (entry) tx.set(doc(this.db, 'creditHistory', 'sg_' + histTag + '_' + gi + '_' + mi), entry);
+            if (m.kind === 'paid') credited.push({ id: m.rowId, amount: m.delta });
+          });
+        });
+      }
+      if (kind === 'accept') {
+        const free = freeSpotsForGroup(matchNow, all, rows);
+        if (free < rows.length || matchNow.cancelled === true) throw Object.assign(new Error('No entran todos.'), { code: 'group-full', free });
+        for (const p of rows) tx.update(doc(this.db, 'players', p.id), { tentative: null, tentativeAt: null, ...acceptedByPatch(p, actor, { accepted: true }), updatedAt: now });
+      } else if (kind === 'wait') {
+        let order = nextWaitOrder(all.filter((p) => p.waiting === true));
+        let teams = matchNow.teams;
+        for (const p of rows) {
+          tx.update(doc(this.db, 'players', p.id), { waiting: true, tentative: null, tentativeAt: null, waitOrder: order++, rosterAt: null, updatedAt: now });
+          const d = dropPlayer(teams, p.id);
+          if (d.changed) { teams = d.teams; mPatch.teams = teams; }
+        }
+      } else {
+        let teams = matchNow.teams;
+        for (const p of rows) {
+          tx.delete(doc(this.db, 'players', p.id));
+          if (cards.has(p.confirmToken)) tx.delete(doc(this.db, 'confirmations', p.confirmToken));
+          if (this._contactsLive && (p.hasPhone || p.phone)) tx.delete(doc(this.db, 'playerContacts', p.id));
+          if (withGuards) {
+            const gk = guardKeyFor(p, this._rosterPhoneKey(p.rosterId));
+            if (gk) tx.delete(doc(this.db, GUARD_COLLECTION, phoneGuardId(matchId, gk)));
+          }
+          const d = dropPlayer(teams, p.id);
+          if (d.changed) { teams = d.teams; mPatch.teams = teams; }
+        }
+        mPatch.playerCount = Math.max(0, (Number(matchNow.playerCount) || 0) - rows.length);
+      }
+      // Se escribe el partido siempre: cualquier alta o baja simultánea hace reintentar la transacción.
+      tx.update(mRef, mPatch);
+      if (gRef && hostId) {
+        const gone = kind === 'reject' ? new Set(ids) : new Set();
+        const hostHere = byId.has(hostId) && !gone.has(hostId);
+        const left = hostHere ? all.filter((p) => p.invitedBy === hostId && !gone.has(p.id)).map((p) => p.id) : [];
+        const body = this._sgStaffBody(prevGroup, { matchId, rosterId, hostId, ids: left, answered: kind !== 'reject', organizerUid: rows[0].addedByUid || '', shareToken: rows[0].shareToken || '' });
+        tx.set(gRef, body);
+        this._sgSeen?.set(gid, body);
+      }
+    });
+    try { await run(true); } catch (error) {
+      if (kind !== 'reject' || !permissionDenied(error)) throw error;
+      await run(false);
+    }
+    const gone = new Set(ids);
+    if (kind === 'accept') {
+      this.state.players = (this.state.players || []).map((p) => (gone.has(p.id) ? { ...p, tentative: null, tentativeAt: null, ...acceptedByPatch(p, actor, { accepted: true }) } : p));
+      const hostRow = rows.find((p) => p.id === hostId);
+      if (hostRow && hostRow.addedByUid === this.actor?.uid) {
+        const ficha = (this.state.roster || []).find((row) => row?.id === hostRow.rosterId) || null;
+        const phone = fichaPhonePatch(hostRow, ficha);
+        if (phone.phoneKey) { try { await this.updatePlayer(hostRow.id, phone); } catch { /* queda confirmado igual */ } }
+      }
+    } else if (kind === 'reject') {
+      this.state.players = (this.state.players || []).filter((p) => !gone.has(p.id));
+    } else if (kind === 'wait') {
+      this.state.players = (this.state.players || []).map((p) => (gone.has(p.id) ? { ...p, waiting: true, tentative: null, tentativeAt: null, rosterAt: null } : p));
+      for (const p of rows) { try { await this.refreshDue(p.id, { ...p, waiting: true, tentative: null, tentativeAt: null }); } catch { /* se recalcula después */ } }
+      try { await this.repairPlayerCount(matchId); } catch { /* se corrige al abrir el partido */ }
+    }
+    try {
+      const mates = local.filter((p) => p.matchId === matchId);
+      const type = kind === 'accept' ? 'aceptó' : (kind === 'reject' ? 'rechazó' : '');
+      if (type) {
+        await this._appendLogs(rows.map((p) => selfMoveEntry(matchNow, this.state.venues, p, {
+          type, detail: kind === 'accept' ? 'Aceptó la anotación' : 'Rechazó la anotación', actorName: actor.name, actorUid: actor.uid,
+        }, { mates, roster: this._logRoster() })));
+      } else if (kind === 'wait') {
+        await this._appendLogs(rows.map((p) => partidoEntry(actor, matchNow, this.state.venues, { type: 'pasó a lista de espera', ...playerLogFields({ ...p, waiting: true }, mates, this._logRoster()), detail: '' })));
+      }
+    } catch (error) { console.warn('registro invitados', error?.code || 'sin-codigo', error); }
+    let pingFailed = false;
+    if (kind === 'accept') {
+      const told = rows.find((p) => p.id === hostId) || host;
+      if (told && rows.some((p) => p.id === hostId)) {
+        try { await this._writeSignupPing('confirmado', told, matchNow, null); }
+        catch (error) { pingFailed = true; console.error('aviso confirmado', error?.code || 'sin-codigo', error); }
+      }
+      for (const p of rows) { try { await this.refreshDue(p.id, { ...p, tentative: null, tentativeAt: null }); } catch { /* se recalcula después */ } }
+    }
+    if (kind === 'reject') {
+      for (const p of rows) { try { await this._syncConfirmGroup(p.id, { ...p, confirmToken: '' }, matchNow, { skipId: p.id }); } catch { /* sigue */ } }
+      if (rows[0]) { try { await this.refreshDueAfterExit(rows[0]); } catch { /* sigue */ } }
+    }
+    this._emit?.();
+    return { rows, credited, match: matchNow, cap: matchCapacityOf(matchNow), ...(pingFailed ? { pingFailed } : {}) };
+  }
+  /** v334: «Límite de invitados» (solo admin). Conserva los movimientos. */
+  async setGuestLimit(value) {
+    const n = Number(String(value ?? '').trim());
+    if (!Number.isInteger(n) || n < 0 || n > 20) throw Object.assign(new Error('El límite de invitados tiene que ser entre 0 y 20.'), { code: 'invalid-guest-limit' });
+    const { doc, setDoc, getDoc } = this.fs;
+    const ref = doc(this.db, 'settings', 'signup');
+    let prev = {};
+    try { const snap = await getDoc(ref); prev = snap.exists() ? snap.data() : {}; } catch { prev = {}; }
+    const base = signupLimitFrom(prev);
+    await setDoc(ref, { maxMoves: base.maxMoves, windowMinutes: base.windowMinutes, guestLimit: n });
+    this._signupLimit = null;
+    this._signupLimitPromise = null;
+    return n;
   }
 }
 

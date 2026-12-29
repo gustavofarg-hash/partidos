@@ -392,10 +392,12 @@ service cloud.firestore {
       return raw is int && raw >= 1 && raw <= 1440 ? raw : 30;
     }
     function validSignupLimit(d) {
-      return d.keys().hasOnly(['maxMoves', 'windowMinutes'])
+      return d.keys().hasOnly(['maxMoves', 'windowMinutes', 'guestLimit'])
           && d.maxMoves is int && d.maxMoves >= 1 && d.maxMoves <= 100
-          && d.windowMinutes is int && d.windowMinutes >= 1 && d.windowMinutes <= 1440;
+          && d.windowMinutes is int && d.windowMinutes >= 1 && d.windowMinutes <= 1440
+          && (!('guestLimit' in d) || (d.guestLimit is int && d.guestLimit >= 0 && d.guestLimit <= 20));
     }
+
 
     // El nombre del organizador, en minúsculas. Sin uid de creador, el
     // jugador viejo se edita solo si ese nombre coincide. No pliega tildes:
@@ -725,6 +727,30 @@ service cloud.firestore {
           );
     }
 
+    // v334: playerCount en el mismo lote que una alta o baja de invitados del Autoservicio.
+    // El grupo (selfGuestGroups) prueba las filas; acá solo se compara su delta.
+    function guestGroupCountUpdateOk(matchId) {
+      let n = request.resource.data;
+      let tag = n.get('lastSelfAction', '');
+      let prev = resource.data.get('playerCount', 0);
+      let delta = n.playerCount - prev;
+      return tag is string && tag.matches('^sg:.+')
+          && !signedIn()
+          && resource.data.get('playerVisible', true) != false
+          && resource.data.get('cancelled', false) != true
+          && n.diff(resource.data).affectedKeys().hasOnly(['playerCount', 'updatedAt', 'lastSelfAction'])
+          && n.playerCount is int && n.playerCount >= 0 && n.playerCount <= 500
+          && n.updatedAt is number
+          && delta != 0
+          && sgCountTied(getAfter(/databases/$(database)/documents/selfGuestGroups/$(tag[3:])).data, matchId, delta, prev);
+    }
+    function sgCountTied(g, matchId, delta, prev) {
+      return g.at == request.time && g.op != 'sync'
+          && g.matchId == matchId && g.delta == delta
+          && (delta < 0 || g.wait == true || prev < resource.data.get('capacity', 14))
+          && (resource.data.get('viewers', ['*']).hasAny(['*']) || g.shareToken == resource.data.get('playerKey', ''));
+    }
+
     match /matches/{matchId} {
       // get acepta partidos viejos sin viewers. list solo la consulta
       // array-contains-any [uid, '*']: si no, Firestore rechaza la lista.
@@ -747,6 +773,7 @@ service cloud.firestore {
       allow update: if isActiveStaff() && validMatch(request.resource.data) && isViewer(resource.data)
           && (isCreator() || (accessSame() && isAdder(resource.data)) || legacyStamp());
       allow update: if guestCountUpdateOk(matchId);
+      allow update: if guestGroupCountUpdateOk(matchId);
       // playerCount lo mantiene quien anota o quita jugadores. Si el campo no
       // está, vale 0 y un partido viejo se puede borrar. La regla no puede
       // contar los documentos de players: quien edita el partido podría
@@ -1107,11 +1134,92 @@ service cloud.firestore {
           && organizerLinkTokenOk(d);
     }
 
+
+    // ---------- v334: invitados desde el Autoservicio ----------
+    // Cada fila solo mira el estado compartido del grupo; el grupo prueba las filas.
+    function sgPath(gid) {
+      return /databases/$(database)/documents/selfGuestGroups/$(gid);
+    }
+    function sgP(id) {
+      return /databases/$(database)/documents/players/$(id);
+    }
+    function sgCreateOk(pid, d) {
+      let gid = d.matchId + '__' + d.hostRosterId;
+      let g = getAfter(sgPath(gid)).data;
+      return g.at == request.time && g.op == 'add' && g.chg[d.sgI] == pid
+          && d.sgAt == request.time
+          && pid == gid + '__g' + string(d.guestSlot)
+          && d.invitedBy == g.hostId
+          && d.addedByUid == g.organizerUid && d.shareToken == g.shareToken
+          && d.signedUpWith == d.addedByUid && d.signedUpWithName == d.addedBy
+          && d.waiting == g.wait && d.tentative == !g.wait
+            && (d.sgI == g.chg.size() - 1 || sgChain(getAfter(sgP(g.chg[d.sgI + 1])).data, d));
+    }
+    // Prueba de la tanda: anfitrión, lugar (pendiente o espera) y organizador del enlace.
+    match /selfGuestLeads/{gid} {
+      allow read: if false;
+      allow create, update: if !signedIn()
+          && request.resource.data.keys().hasOnly(['at', 'pid'])
+          && request.resource.data.at == request.time
+          && gid == getAfter(sgP(request.resource.data.pid)).data.matchId + '__' + getAfter(sgP(request.resource.data.pid)).data.hostRosterId
+          && getAfter(sgPath(gid)).data.at == request.time
+          && getAfter(sgPath(gid)).data.chg[0] == request.resource.data.pid
+          && sgLead(getAfter(sgP(request.resource.data.pid)).data);
+      allow delete: if isAdmin();
+    }
+    function sgLead(d) {
+      let h = getAfter(sgP(d.invitedBy)).data;
+      let h0 = get(sgP(d.invitedBy));
+      let m = matchData(d.matchId);
+      return h.matchId == d.matchId && h.rosterId == d.hostRosterId
+          && h.get('invitedBy', '') == '' && h.get('noPlay', false) != true
+          && d.viewers == h.viewers && d.adders == h.adders && d.invitedByName == h.name
+          && d.matchDate == m.date && (!linkLocked(d.hostRosterId) || d.linkKey == linkKeyOf(d.hostRosterId))
+          && (h0 == null
+              ? (d.waiting == h.waiting && d.shareToken == h.shareToken && d.addedByUid == h.addedByUid && d.addedBy == h.addedBy)
+              : ((h0.data.get('waiting', false) == true
+                    ? d.waiting == true
+                    : (h0.data.get('tentative', false) != true && d.waiting == (m.get('playerCount', 0) >= m.get('capacity', 14))))
+                 && d.addedByUid != '' && guestAddedBy(d) && rosterHolders(d.hostRosterId).hasAny([d.addedByUid])));
+    }
+    function sgChain(nx, d) {
+      return nx.sgAt == request.time && nx.sgI == d.sgI + 1 && nx.addedBy == d.addedBy
+          && nx.viewers == d.viewers && nx.adders == d.adders && nx.invitedByName == d.invitedByName
+          && nx.matchDate == d.matchDate && nx.get('linkKey', '') == d.get('linkKey', '');
+    }
+    function sgShapeOk(d) {
+      return d.keys().hasOnly(['matchId', 'matchDate', 'name', 'selfSignup', 'selfGuest', 'guestSlot', 'hostRosterId', 'invitedBy', 'invitedByName', 'waiting', 'tentative', 'addedByUid', 'addedBy', 'shareToken', 'createdAt', 'updatedAt', 'viewers', 'adders', 'signedUpWith', 'signedUpWithName', 'linkKey', 'confirmToken', 'waitOrder', 'tentativeAt', 'rosterAt', 'phone', 'hasPhone', 'phoneKey', 'phoneOwnerUid', 'phoneShared', 'sgAt', 'sgI', 'selfKey'])
+          && (!('selfKey' in d) || d.selfKey == d.get('linkKey', ''))
+          && d.selfSignup == true && d.selfGuest == true
+          && d.guestSlot is int && d.guestSlot >= 1 && d.guestSlot <= 20
+          && d.sgI is int && d.sgI >= 0
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+          && d.invitedByName is string && d.invitedByName.size() <= 60
+          && d.matchDate is string && d.matchDate.size() == 10
+          && d.phone == '' && d.hasPhone == false && d.phoneKey == '' && d.phoneOwnerUid == '' && d.phoneShared == false
+          && d.confirmToken is string && d.confirmToken.size() >= 16 && d.confirmToken.size() <= 80
+          && d.createdAt is number && d.updatedAt is number
+          && d.viewers is list && d.adders is list;
+    }
+    function sgDeleteOk(pid, d) {
+      let g = getAfter(sgPath(d.matchId + '__' + d.hostRosterId)).data;
+      return g.at == request.time && (g.op == 'drop' || g.op == 'leave')
+          && pid in g.chg && g.hostId == d.invitedBy;
+    }
+    function sgReadOk(pid, d) {
+      return guestRosterBase(d.hostRosterId) && !linkLocked(d.hostRosterId)
+          && (d.get('selfGuest', false) == true
+              || sgOrgRead(get(sgPath(d.matchId + '__' + d.hostRosterId)).data, pid, d));
+    }
+    function sgOrgRead(g, pid, d) {
+      return pid in g.ids && g.hostId == d.invitedBy;
+    }
     match /players/{playerId} {
-      allow get: if isActiveStaff() && canReadListed(resource.data);
+      allow get: if isActiveStaff() && (resource == null || canReadListed(resource.data));
       // v237: la fila de una ficha reseteada no se lee suelta sin sesión.
       allow get: if resource.data.viewers.hasAny(['*'])
-          && (resource.data.get('rosterId', '') == '' || !linkLocked(resource.data.rosterId));
+          && (resource.data.get('rosterId', '') == '' || !linkLocked(resource.data.rosterId))
+          && (resource.data.get('selfGuest', false) != true || !linkLocked(resource.data.hostRosterId));
       allow list: if isActiveStaff() && resource.data.viewers.hasAny([request.auth.uid, '*']);
       // v232: sin sesión (o sin ser organizador activo) solo se listan las filas de UNA ficha:
       // la consulta tiene que fijar rosterId con == (o in). Así la página del jugador ve lo suyo
@@ -1122,6 +1230,12 @@ service cloud.firestore {
           && resource.data.rosterId.size() <= 80
           && linkListed(resource.data);
       allow list: if guestSignupListed();
+      // v334: el link del anfitrión lee a sus invitados por id (los del Autoservicio y los que cargó el organizador).
+      allow get: if resource.data.get('hostRosterId', '') != '' && !signedIn()
+          && sgReadOk(playerId, resource.data);
+      // v334: con el link reseteado, los invitados se leen listando con la clave vigente.
+      allow list: if resource.data.selfKey == linkKeyOf(resource.data.hostRosterId)
+          && resource.data.hostRosterId is string && resource.data.matchId is string;
       allow create: if isActiveStaff()
           && organizerSlotShape(request.resource.data)
           && invitedByOk()
@@ -1144,6 +1258,10 @@ service cloud.firestore {
           && invitedByOk()
           && playerListsOk(request.resource.data.matchId)
           && phoneGuardWritten(request.resource.data, playerId);
+      // v334: invitado anotado por su anfitrión desde el enlace.
+      allow create: if request.resource.data.get('selfGuest', false) == true && !signedIn()
+          && sgCreateOk(playerId, request.resource.data)
+          && sgShapeOk(request.resource.data);
       // El enlace #/jugador/{id}, sin cuenta de organizador.
       // Va antes y no llama a validPlayer: si no, el tope de 1000
       // expresiones niega el alta y la pantalla vuelve a «Anotarme».
@@ -1216,6 +1334,21 @@ service cloud.firestore {
             )
             || playerFollowsMatch()
           );
+      // v334: resetear el link del anfitrión pasa también a sus invitados.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['selfKey', 'hostRosterId'])
+          && resource.data.get('invitedBy', '') != '' && isActiveStaff()
+          && request.resource.data.get('hostRosterId', '') is string && request.resource.data.hostRosterId != ''
+          && (resource.data.get('hostRosterId', '') == '' || resource.data.hostRosterId == request.resource.data.hostRosterId || isAdder(matchData(resource.data.matchId)))
+          && request.resource.data.selfKey == linkKeyOf(request.resource.data.hostRosterId)
+          && (linkResetter(request.resource.data.hostRosterId) || isAdder(matchData(resource.data.matchId)));
+      // v334: el organizador marca a quién pertenece un invitado cargado por él.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostRosterId'])
+          && isActiveStaff() && isAdder(matchData(resource.data.matchId))
+          && resource.data.get('invitedBy', '') != ''
+          && request.resource.data.hostRosterId is string && request.resource.data.hostRosterId.size() <= 80;
+      // v334: el dueño del enlace (o admin) saca invitados del Autoservicio.
+      allow delete: if resource.data.get('selfGuest', false) == true && signedIn()
+          && isActiveStaff() && (isAdmin() || resource.data.addedByUid == request.auth.uid);
       allow delete: if signedIn()
           && resource.data.selfSignup == true
           && (resource.data.selfPending == true || resource.data.tentative == true || resource.data.waiting == true)
@@ -1224,10 +1357,15 @@ service cloud.firestore {
       allow delete: if guestRoster(resource.data.rosterId)
           && resource.data.name == rosterDoc(resource.data.rosterId).get('name', '')
           && selfRateOk(resource.data.rosterId, playerId)
+          // v334: si se baja el anfitrión no pueden quedar sus invitados.
+          && sgHostFree(getAfter(sgPath(resource.data.matchId + '__' + resource.data.rosterId)))
           && (
             (resource.data.selfSignup == true && (resource.data.tentative == true || resource.data.waiting == true || resource.data.selfPending == true))
             || (resource.data.get('waiting', false) != true && resource.data.get('noPlay', false) != true && resource.data.get('tentative', false) != true)
           );
+      // v334: el anfitrión baja a su invitado.
+      allow delete: if resource.data.get('hostRosterId', '') != '' && !signedIn()
+          && sgDeleteOk(playerId, resource.data);
       // v314: en un partido abierto a todos (adders * o sin adders) cualquier organizador activo sigue
       // pudiendo quitar. En un partido restringido (Solo yo / lista de anotadores) solo quitan jugadores
       // el admin, quien lo anotó, el creador del partido, quien está en adders y los anotadores del partido.
@@ -2391,6 +2529,205 @@ service cloud.firestore {
           && (d.shareToken == '' ? selfMatchForHolder(d.matchId, d.rosterId) : rosterHolders(d.rosterId).hasAny([d.actorUid]))
           && matchData(d.matchId).get('playerVisible', true) != false;
     }
+
+    // v334: estado del grupo de invitados de un anfitrión en un partido. ids = todos sus invitados vivos.
+    // Guarda el freno aunque se borren las filas. Sin nombres.
+    function sgHostFree(s) {
+      return s == null || s.data.ids.size() == 0;
+    }
+    function sgGone(c) {
+      return (c.size() <= 0 || getAfter(/databases/$(database)/documents/players/$(c[0])) == null)
+          && (c.size() <= 1 || getAfter(/databases/$(database)/documents/players/$(c[1])) == null)
+          && (c.size() <= 2 || getAfter(/databases/$(database)/documents/players/$(c[2])) == null)
+          && (c.size() <= 3 || getAfter(/databases/$(database)/documents/players/$(c[3])) == null)
+          && (c.size() <= 4 || getAfter(/databases/$(database)/documents/players/$(c[4])) == null)
+          && (c.size() <= 5 || getAfter(/databases/$(database)/documents/players/$(c[5])) == null)
+          && (c.size() <= 6 || getAfter(/databases/$(database)/documents/players/$(c[6])) == null)
+          && (c.size() <= 7 || getAfter(/databases/$(database)/documents/players/$(c[7])) == null)
+          && (c.size() <= 8 || getAfter(/databases/$(database)/documents/players/$(c[8])) == null)
+          && (c.size() <= 9 || getAfter(/databases/$(database)/documents/players/$(c[9])) == null)
+          && (c.size() <= 10 || getAfter(/databases/$(database)/documents/players/$(c[10])) == null)
+          && (c.size() <= 11 || getAfter(/databases/$(database)/documents/players/$(c[11])) == null)
+          && (c.size() <= 12 || getAfter(/databases/$(database)/documents/players/$(c[12])) == null)
+          && (c.size() <= 13 || getAfter(/databases/$(database)/documents/players/$(c[13])) == null)
+          && (c.size() <= 14 || getAfter(/databases/$(database)/documents/players/$(c[14])) == null)
+          && (c.size() <= 15 || getAfter(/databases/$(database)/documents/players/$(c[15])) == null)
+          && (c.size() <= 16 || getAfter(/databases/$(database)/documents/players/$(c[16])) == null)
+          && (c.size() <= 17 || getAfter(/databases/$(database)/documents/players/$(c[17])) == null)
+          && (c.size() <= 18 || getAfter(/databases/$(database)/documents/players/$(c[18])) == null)
+          && (c.size() <= 19 || getAfter(/databases/$(database)/documents/players/$(c[19])) == null);
+    }
+    function sgCfg() {
+      let s = get(signupSettingsPath());
+      return s == null ? {} : s.data;
+    }
+    // Prueba de la salida del anfitrión con sus invitados: ninguna fila de la baja queda viva.
+    match /selfGuestExits/{gid} {
+      allow read: if false;
+      allow create, update: if !signedIn()
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.at == request.time
+          && getAfter(sgPath(gid)).data.at == request.time
+          && sgGone(getAfter(sgPath(gid)).data.chg);
+      allow delete: if isAdmin();
+    }
+    function sgLimit(m, n, c) {
+      let byTeam = m.get('capacity', 14) / 2 - 1;
+      let raw = c.get('guestLimit', 10);
+      let lim = raw is int && raw >= 0 && raw <= 20 ? raw : 10;
+      return n <= (lim < byTeam ? lim : byTeam);
+    }
+    function sgShape(gid, d) {
+      return d.keys().size() <= 16 && d.keys().size() >= 15
+          && gid == d.matchId + '__' + d.rosterId
+          && d.hostId is string && d.hostId.size() > 0 && d.hostId.size() <= 128
+          && d.ids is list && d.ids.size() <= 40
+          && d.chg is list && d.chg.size() > 0 && d.chg.size() <= 20
+          && d.chg.toSet().size() == d.chg.size()
+          && d.ids.toSet().size() == d.ids.size()
+          && d.delta is int && d.wait is bool && d.brake is bool && d.at == request.time;
+    }
+    function sgRate(d, before, c) {
+      let r = get(ratePath(d.rosterId)).data;
+      let mx = c.get('maxMoves', 5);
+      let wn = c.get('windowMinutes', 30);
+      return r.lastId == d.hostId && d.rateAt == r.windowStart && d.rateN == r.count
+          && r.count <= (mx is int && mx >= 1 ? mx : 5)
+          && request.time < r.windowStart + duration.value(wn is int && wn >= 1 ? wn : 30, 'm')
+          && (before == null || before.get('rateAt', null) != d.rateAt || before.get('rateN', 0) != d.rateN);
+    }
+    function sgCount(gid, d, m) {
+      let a = getAfter(/databases/$(database)/documents/matches/$(d.matchId)).data;
+      let prev = m.get('playerCount', 0);
+      return (a.lastSelfAction == 'sg:' + gid && a.playerCount == prev + d.delta)
+          || (d.delta < 0 && prev < -d.delta && a.get('playerCount', 0) == prev);
+    }
+    function sgAdd(d, old, m, c) {
+      let f = getAfter(sgP(d.chg[0])).data;
+      return d.brake == false && !old.toSet().hasAny(d.chg)
+          && d.ids.toSet() == old.toSet().union(d.chg.toSet())
+          && d.delta == d.chg.size() + (get(sgP(d.hostId)) == null ? 1 : 0)
+          && sgLimit(m, d.ids.size(), c)
+          && f.sgAt == request.time && f.sgI == 0 && f.selfGuest == true
+          && getAfter(/databases/$(database)/documents/selfGuestLeads/$(d.matchId + '__' + d.rosterId)).data.at == request.time;
+    }
+    function sgRemove(d, before, old) {
+      let left = old.toSet().difference(d.chg.toSet());
+      return old.toSet().hasAll(d.chg)
+          && d.ids.toSet() == left
+          && (d.op == 'drop' ? getAfter(sgP(d.chg[0])) == null
+              : getAfter(/databases/$(database)/documents/selfGuestExits/$(d.matchId + '__' + d.rosterId)).data.at == request.time)
+          && (d.op == 'drop'
+              ? (d.chg.size() == 1 && d.delta == -1 && getAfter(sgP(d.hostId)) != null)
+              : (d.op == 'leave' && d.ids.size() == 0 && d.delta == -1 - d.chg.size()
+                 && get(sgP(d.hostId)) != null && getAfter(sgP(d.hostId)) == null));
+    }
+    function sgLinkWrite(gid, d, before) {
+      let old = before == null ? [] : before.ids;
+      let m = matchData(d.matchId);
+      let c = sgCfg();
+      return sgShape(gid, d)
+          && guestRoster(d.rosterId)
+          && (!linkLocked(d.rosterId) || d.get('linkKey', '') == linkKeyOf(d.rosterId))
+          && m.get('playerVisible', true) != false && m.get('cancelled', false) != true
+          && d.answered == (before == null ? false : before.answered)
+          && (d.brake == (before == null ? false : before.brake)
+              || (before != null && d.op != 'add' && d.brake == true))
+          && (!(before != null && before.answered == true && old.size() > 0 && d.ids.size() == 0) || d.brake == true)
+          && (d.op == 'add' || (before != null && d.hostId == before.hostId && d.shareToken == before.shareToken && d.organizerUid == before.organizerUid))
+          && sgRate(d, before, c)
+          && sgCount(gid, d, m)
+          && (d.op == 'add' ? sgAdd(d, old, m, c) : sgRemove(d, before, old));
+    }
+    // v334: limpia del grupo ids que ya no son invitados de ese anfitrión en ese partido
+    // (borrados o movidos). No toca filas, ni el cupo, ni el freno.
+    function sgStale(s, g) {
+      return s == null || s.data.matchId != g.matchId || s.data.get('invitedBy', '') != g.hostId;
+    }
+    match /selfGuestPrunes/{gid} {
+      allow read: if false;
+      allow create, update: if !signedIn()
+          && request.resource.data.keys().hasOnly(['at'])
+          && request.resource.data.at == request.time
+          && sgPruneProof(getAfter(sgPath(gid)).data, getAfter(sgPath(gid)).data.chg);
+      allow delete: if isAdmin();
+    }
+    function sgPruneProof(g, c) {
+      return g.at == request.time && g.op == 'prune' && c.size() > 0 && c.size() <= 20
+          && (c.size() <= 0 || sgStale(get(sgP(c[0])), g))
+          && (c.size() <= 1 || sgStale(get(sgP(c[1])), g))
+          && (c.size() <= 2 || sgStale(get(sgP(c[2])), g))
+          && (c.size() <= 3 || sgStale(get(sgP(c[3])), g))
+          && (c.size() <= 4 || sgStale(get(sgP(c[4])), g))
+          && (c.size() <= 5 || sgStale(get(sgP(c[5])), g))
+          && (c.size() <= 6 || sgStale(get(sgP(c[6])), g))
+          && (c.size() <= 7 || sgStale(get(sgP(c[7])), g))
+          && (c.size() <= 8 || sgStale(get(sgP(c[8])), g))
+          && (c.size() <= 9 || sgStale(get(sgP(c[9])), g))
+          && (c.size() <= 10 || sgStale(get(sgP(c[10])), g))
+          && (c.size() <= 11 || sgStale(get(sgP(c[11])), g))
+          && (c.size() <= 12 || sgStale(get(sgP(c[12])), g))
+          && (c.size() <= 13 || sgStale(get(sgP(c[13])), g))
+          && (c.size() <= 14 || sgStale(get(sgP(c[14])), g))
+          && (c.size() <= 15 || sgStale(get(sgP(c[15])), g))
+          && (c.size() <= 16 || sgStale(get(sgP(c[16])), g))
+          && (c.size() <= 17 || sgStale(get(sgP(c[17])), g))
+          && (c.size() <= 18 || sgStale(get(sgP(c[18])), g))
+          && (c.size() <= 19 || sgStale(get(sgP(c[19])), g));
+    }
+    function sgRekey(rid) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkKey'])
+          && isActiveStaff() && request.resource.data.get('linkKey', '') == linkKeyOf(rid);
+    }
+    function sgPrune(gid, d, b) {
+      return d.op == 'prune' && d.at == request.time
+          && d.diff(b).affectedKeys().hasOnly(['ids', 'op', 'chg', 'delta', 'wait', 'at', 'linkKey'])
+          && d.chg is list && d.chg.size() > 0 && b.ids.toSet().hasAll(d.chg)
+          && d.ids is list && d.ids.toSet() == b.ids.toSet().difference(d.chg.toSet()) && d.ids.size() == d.ids.toSet().size()
+          && d.delta == 0
+          && getAfter(/databases/$(database)/documents/selfGuestPrunes/$(gid)).data.at == request.time
+          && guestRoster(b.rosterId)
+          && (!linkLocked(b.rosterId) || d.get('linkKey', '') == linkKeyOf(b.rosterId));
+    }
+    match /selfGuestGroups/{gid} {
+      allow get: if isActiveStaff()
+          || (guestRosterBase(resource.data.rosterId) && !linkLocked(resource.data.rosterId));
+      allow list: if isActiveStaff();
+      allow list: if resource.data.linkKey == linkKeyOf(resource.data.rosterId) && resource.data.rosterId is string;
+      allow create, update: if !signedIn()
+          && sgLinkWrite(gid, request.resource.data, resource == null ? null : resource.data);
+      // Organizadores: responden el pedido y mantienen ids (incluye los invitados que cargan ellos).
+      allow create, update: if isActiveStaff()
+          && sgStaffWrite(gid, request.resource.data);
+      allow update: if !signedIn() && sgPrune(gid, request.resource.data, resource.data);
+      allow update: if sgRekey(resource.data.rosterId) && linkResetter(resource.data.rosterId);
+      allow delete: if isAdmin();
+    }
+    function sgStaffWrite(gid, d) {
+      return d.op == 'sync'
+          && d.keys().hasOnly(['matchId', 'rosterId', 'hostId', 'ids', 'op', 'chg', 'delta', 'wait', 'brake', 'answered', 'at', 'rateAt', 'rateN', 'shareToken', 'organizerUid', 'linkKey'])
+          && gid == d.matchId + '__' + d.rosterId
+          && d.ids is list && d.ids.size() <= 40
+          && d.brake is bool && d.answered is bool
+          && (resource == null || (d.brake == resource.data.brake && (d.answered == true || resource.data.answered == false)))
+          && isAdder(matchData(d.matchId));
+    }
+
+    // v334: nombres de invitados que llevó este jugador con este organizador. Solo nombres.
+    match /selfGuestBooks/{bid} {
+      allow get: if guestRosterBase(resource.data.rosterId) && !linkLocked(resource.data.rosterId);
+      allow list: if resource.data.linkKey == linkKeyOf(resource.data.rosterId) && resource.data.rosterId is string;
+      allow create, update: if !signedIn()
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey'])
+          && bid == request.resource.data.rosterId + '__' + request.resource.data.organizerUid
+          && guestRoster(request.resource.data.rosterId)
+          && (!linkLocked(request.resource.data.rosterId) || request.resource.data.get('linkKey', '') == linkKeyOf(request.resource.data.rosterId))
+          && shareTokenData(request.resource.data.shareToken).uid == request.resource.data.organizerUid
+          && request.resource.data.names is list && request.resource.data.names.size() <= 40;
+      allow update: if sgRekey(resource.data.rosterId) && linkResetter(resource.data.rosterId);
+      allow delete: if isAdmin();
+    }
+
     match /log/{entryId} {
       allow get: if isActiveStaff() && canReadLog(resource.data);
       allow list: if isActiveStaff() && resource.data.editors.hasAny([request.auth.uid, '*']);
