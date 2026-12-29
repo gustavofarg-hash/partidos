@@ -9,8 +9,8 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v340: versión', () => {
-  assert.match(read('sw.js'), /f7c-v342/);
-  assert.match(app, /APP_VERSION = 'f7c-v342'/);
+  assert.match(read('sw.js'), /f7c-v343/);
+  assert.match(app, /APP_VERSION = 'f7c-v343'/);
 });
 
 test('v340: texto del máximo de invitados', () => {

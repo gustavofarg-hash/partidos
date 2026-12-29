@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames, bookMeta, guestEntry, guestLabels, foldGuestName } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames, guestEntry, guestLabels, guestBookView } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v342';
+const APP_VERSION = 'f7c-v343';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -13738,22 +13738,22 @@ function sgLabels() {
   for (const d of sgDrafts.values()) d.names.forEach((n, i) => { if (!d.picks?.[i] && String(n || '').trim() && !(d.suggest?.mode === 'type' && d.suggest.index === i)) typedNow.push(n); });
   const key = JSON.stringify([book, raw, rows.map((r) => [r.id, r.name, r.shortName || '', r.selfGuest === true]), typedNow]);
   if (sgLabelCache?.key === key) return sgLabelCache;
-  const meta = bookMeta(raw);
+  const view = guestBookView(book, raw, rows);
   const entries = [];
   const byKey = new Map();
-  const add = (e) => { const k = foldGuestName(e.name); if (k && !byKey.has(k)) { byKey.set(k, e); entries.push(e); } };
-  for (const r of rows) add(guestEntry(r.name, meta, r));
-  for (const n of book) add(guestEntry(n, meta));
+  const add = (e) => { const k = e.key || view.keyOf(e.name); if (k && !byKey.has(k)) { const x = { ...e, key: k }; byKey.set(k, x); entries.push(x); } };
+  for (const e of view.entries) add(e);
   for (const n of typedNow) add({ name: n, short: false });
-  sgLabelCache = { key, meta, byKey, labels: guestLabels(entries) };
+  sgLabelCache = { key, view, meta: view.meta, byKey, labels: guestLabels(entries) };
   return sgLabelCache;
 }
 function sgLabel(name) {
-  return sgLabels().labels.get(foldGuestName(name)) || name;
+  const c = sgLabels();
+  return c.labels.get(c.view.keyOf(name)) || name;
 }
 function sgRowLabel(p) {
   const c = sgLabels();
-  const k = foldGuestName(p.name);
+  const k = c.view.keyOf(p.name);
   if (c.labels.has(k)) return c.labels.get(k);
   return guestLabels([guestEntry(p.name, c.meta, p)]).get(k) || p.name;
 }
@@ -13829,8 +13829,9 @@ function sgOwnGuests(match, person) {
 const SG_ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 const sgArrowLabel = (open) => (open ? 'Cerrar la lista' : 'Ver invitados anteriores');
 function sgHasArrow(match, draft, i, person) {
-  const book = app.selfGuestBook || [];
-  return !!book.length && !!match && guestPickAvailable({ book, names: draft.names, index: i, own: sgOwnGuests(match, person) });
+  if (!(app.selfGuestBook || []).length || !match) return false;
+  const { book, keyOf } = sgLabels().view;
+  return !!book.length && guestPickAvailable({ book, names: draft.names, index: i, own: sgOwnGuests(match, person), keyOf });
 }
 function sgArrowHtml(match, draft, i, person, open) {
   if (!sgHasArrow(match, draft, i, person)) return '';
@@ -13840,11 +13841,12 @@ function sgSuggestHtml(match, draft, i, person) {
   const book = app.selfGuestBook || [];
   if (!book.length || !match) return '';
   const own = sgOwnGuests(match, person);
-  if (!guestPickAvailable({ book, names: draft.names, index: i, own })) return '';
-  const mode = draft.suggest.mode;
   const c = sgLabels();
-  const alias = (n) => { const k = foldGuestName(n); const e = c.byKey.get(k); return e?.short ? [c.labels.get(k), e.nick] : [c.labels.get(k) || n]; };
-  const list = guestPickList({ book, names: draft.names, index: i, own, mode, alias });
+  const { book: people, keyOf } = c.view;
+  if (!guestPickAvailable({ book: people, names: draft.names, index: i, own, keyOf })) return '';
+  const mode = draft.suggest.mode;
+  const alias = (n) => { const k = keyOf(n); const e = c.byKey.get(k); return [c.labels.get(k) || n, ...(e?.short ? [e.nick] : []), ...c.view.aliasesOf(n)]; };
+  const list = guestPickList({ book: people, names: draft.names, index: i, own, mode, alias, keyOf });
   if (!list.length) return '';
   const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(sgLabel(n))}</button></li>`).join('');
   return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;

@@ -106,7 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor, guestSources, guestNickFor, organizerBookMeta, playerBookMeta, GUEST_BOOK_MAX } from './self-guests.js';
+import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor, guestSources, guestNickFor, organizerBook, playerBookMeta, playerBookNames, guestBookView, GUEST_BOOK_MAX } from './self-guests.js';
 import { spotPatch, countRepairPatch, realWaitCount, waitTailOf, hasWaiting, nextSelfWaitOrder, isWaitingRow } from './self-signup.js';
 import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
@@ -3048,12 +3048,14 @@ export class LocalStore {
     const guests = all.filter((p) => p.invitedBy && hostIds.has(p.invitedBy));
     const org = String(organizerUid || '').trim();
     // v335: también los invitados que cargó ese organizador para esta ficha.
-    const book = org && rid ? addBookNames(db.selfGuestBooks?.[`${rid}__${org}`]?.names || [], organizerGuestNames(all, org, isAutoGuestName).get(rid) || []) : [];
+    let book = org && rid ? addBookNames(db.selfGuestBooks?.[`${rid}__${org}`]?.names || [], organizerGuestNames(all, org, isAutoGuestName).get(rid) || []) : [];
     // v342: en el demo el origen y el apodo salen directo de las filas.
     let meta = { org: {}, typed: [] };
     if (org && rid) {
       const roster = Object.entries(db.roster || {}).map(([id, r]) => rosterSeenBy({ ...r, id }, { uid: org, name: '' }));
-      meta = organizerBookMeta(db.selfGuestBooks?.[`${rid}__${org}`], book, guestSources(all, org, isAutoGuestName).get(rid), roster);
+      const built = organizerBook(db.selfGuestBooks?.[`${rid}__${org}`], organizerGuestNames(all, org, isAutoGuestName).get(rid) || [], guestSources(all, org, isAutoGuestName).get(rid), roster);
+      book = built.names;
+      meta = { org: built.org, typed: built.typed };
     }
     return { groups, guests, book, meta };
   }
@@ -3123,7 +3125,7 @@ export class LocalStore {
       db.selfGuestBooks ||= {};
       const bid = `${rosterId}__${org.uid}`;
       const prevBook = db.selfGuestBooks[bid];
-      const bookNames = mergeBookNames(prevBook?.names || [], clean);
+      const bookNames = playerBookNames(prevBook, clean);
       db.selfGuestBooks[bid] = { rosterId, organizerUid: org.uid, names: bookNames, updatedAt: now, ...playerBookMeta(prevBook, bookNames, typed) };
     }
     this._queueSignupPing?.(db, onWait ? 'espera' : 'alta', { id: hostId, ...hostRow }, match);
@@ -9994,7 +9996,13 @@ export class FirebaseStore {
       book = Array.isArray(b?.names) ? b.names.filter((n) => typeof n === 'string') : [];
       meta = { org: b?.org && typeof b.org === 'object' ? b.org : {}, typed: Array.isArray(b?.typed) ? b.typed : [] };
     }
-    if (org) book = addBookNames(book, guests.filter((g) => guestOrganizerOf(g) === org && g.guestAuto !== true && !isAutoGuestName(g.name)).map((g) => g.name));
+    if (org) {
+      // v343: una fila con otro nombre de alguien que ya está en el libro no lo mueve.
+      const view = guestBookView(book, meta);
+      const extra = guests.filter((g) => guestOrganizerOf(g) === org && g.guestAuto !== true && !isAutoGuestName(g.name)).map((g) => g.name)
+        .filter((n) => !view.people.has(view.keyOf(n)));
+      book = addBookNames(book, extra);
+    }
     this.state.selfGuestGroups = groups;
     this.state.selfGuests = guests;
     this.state.selfGuestBook = book;
@@ -10277,8 +10285,9 @@ export class FirebaseStore {
         this._addLinkProof(b2, rosterId);
         await b2.commit();
       };
-      const extra = this._gbMetaOff ? {} : playerBookMeta(b, body.names, typed);
-      try { await save({ ...body, ...extra }); }
+      const names2 = this._gbMetaOff ? body.names : playerBookNames(b, clean);
+      const extra = this._gbMetaOff ? {} : playerBookMeta(b, names2, typed);
+      try { await save({ ...body, names: names2, ...extra }); }
       catch (e) {
         // v342: con las reglas anteriores se guarda como antes.
         if (!permissionDenied(e) || !Object.keys(extra).length) throw e;
@@ -10539,18 +10548,18 @@ export class FirebaseStore {
   }
   async _gbWrite(rows, uid) {
     const { doc, runTransaction } = this.fs;
-    const storeKey = 'f7c-gb2-seen-' + uid;
+    const storeKey = 'f7c-gb3-seen-' + uid;
     const seen = this._gbStore(storeKey) || {};
     const rosterList = this.state.roster || [];
     const roster = new Map(rosterList.map((r) => [r.id, r]));
     const admin = this.actor?.role === 'admin' || this.actor?.isAdmin === true;
-    const map = organizerGuestNames(rows, uid, isAutoGuestName);
+    const map = organizerGuestNames(rows, uid, isAutoGuestName, GUEST_BOOK_MAX * 2);
     const prior = new Map();
     for (const [rid, entries] of Object.entries(seen)) {
       const mine = new Map();
       for (const e of entries || []) {
         const row = e.t ? null : { name: e.n, shortName: e.s || '', rosterId: e.r || '', phoneKey: e.p || '', createdAt: e.c || 0 };
-        mine.set(foldGuestName(e.n), { name: e.n, typed: !!e.t, row, at: e.a || 0, self: e.f || 0, nick: e.k || '' });
+        mine.set(foldGuestName(e.n), { name: e.n, typed: !!e.t, row, at: e.a || 0, self: e.f || 0, nick: e.k || '', cards: e.i || (e.r ? [e.r] : []), cardName: e.m || '' });
       }
       prior.set(rid, mine);
     }
@@ -10568,10 +10577,13 @@ export class FirebaseStore {
       const entries = [];
       for (const [k, v] of mine) {
         if (!wanted.has(k)) continue;
-        const nick = v.typed ? '' : guestNickFor(v.row, rosterList);
+        const cards = v.cards?.length ? v.cards : (v.row?.rosterId ? [String(v.row.rosterId)] : []);
+        const cid = String(v.row?.rosterId || '') || cards[cards.length - 1] || '';
+        const nick = v.typed ? '' : guestNickFor(cid ? { ...v.row, rosterId: cid } : v.row, rosterList);
+        const cardName = cid ? String(roster.get(cid)?.name || '') : '';
         const was = before0.get(k);
         // Un alta nueva por Autoservicio de un nombre del organizador se revisa por si una app vieja borró el origen.
-        if (!was || was.typed !== v.typed || was.nick !== nick || (!v.typed && (v.self || 0) > (was.self || 0))) dirty = true;
+        if (!was || was.typed !== v.typed || was.nick !== nick || was.cardName !== cardName || was.cards.length !== cards.length || (!v.typed && (v.self || 0) > (was.self || 0))) dirty = true;
         const e = { n: v.name, a: v.at };
         if (v.typed) e.t = 1;
         else {
@@ -10579,6 +10591,8 @@ export class FirebaseStore {
           e.c = Number(v.row?.createdAt) || 0;
           if (v.row?.shortName) e.s = String(v.row.shortName);
           if (v.row?.rosterId) e.r = String(v.row.rosterId);
+          if (cards.length) e.i = cards;
+          if (cardName) e.m = cardName;
           const pk = phoneIdentity(v.row);
           if (pk) e.p = pk;
           if (v.self) e.f = v.self;
@@ -10592,9 +10606,9 @@ export class FirebaseStore {
         const s = await tx.get(ref);
         const prev = s.exists() ? s.data() : null;
         const before = Array.isArray(prev?.names) ? prev.names : [];
-        const next = addBookNames(before, names);
+        const meta = withMeta ? organizerBook(prev, names, mine, rosterList) : null;
+        const next = meta ? meta.names : addBookNames(before, names);
         const key = lk || prev?.linkKey || '';
-        const meta = withMeta ? organizerBookMeta(prev, next, mine, rosterList) : null;
         const sameMeta = !meta || (JSON.stringify(Object.entries(meta.org).sort()) === JSON.stringify(Object.entries(prev?.org || {}).sort())
           && JSON.stringify(meta.typed) === JSON.stringify(prev?.typed || []));
         if (prev && sameMeta && JSON.stringify(next) === JSON.stringify(before) && (!key || prev.linkKey === key)) return;
@@ -10666,7 +10680,7 @@ export class FirebaseStore {
     }
   }
   async _gbBackfill(uid) {
-    const key = 'f7c-gb2-old-' + uid;
+    const key = 'f7c-gb3-old-' + uid;
     if (this._gbStore(key) === true || this._gbMetaOff) return false;
     const { collection, query, where, orderBy, limit, startAfter, getDocs } = this.fs;
     if (!getDocs || !startAfter) return false;

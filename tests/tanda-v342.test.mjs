@@ -16,8 +16,8 @@ const host = (mid) => ({ id: mid + '__' + RID, matchId: mid, matchDate: '2099-01
 const guest = (mid, n, name, at, o = {}) => ({ id: mid + '_' + n, matchId: mid, matchDate: '2099-01-01', name, invitedBy: mid + '__' + RID, addedByUid: ORG, signedUpWith: ORG, createdAt: at, ...o });
 
 test('v342: versión', () => {
-  assert.match(read('sw.js'), /f7c-v342/);
-  assert.match(app, /APP_VERSION = 'f7c-v342'/);
+  assert.match(read('sw.js'), /f7c-v343/);
+  assert.match(app, /APP_VERSION = 'f7c-v343'/);
 });
 
 test('v342: corto igual que el saludo del anfitrión', () => {
@@ -105,7 +105,7 @@ test('v342: la pantalla usa el corto y guarda el completo', () => {
 test('v342: demo guarda el completo y recuerda el origen', async () => {
   const m = mem();
   const demo = createDemoStore();
-  demo.key = 'f7c-v342-demo';
+  demo.key = 'f7c-v343-demo';
   demo.setActor({ uid: ORG, name: 'Pablo', role: 'organizer' });
   const a = await demo.addMatch({ date: '2099-03-02', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');
   const b = await demo.addMatch({ date: '2099-03-03', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');
@@ -184,7 +184,7 @@ test('v342: con reglas viejas el organizador sigue como v341', async () => {
   await s.syncGuestBooks();
   assert.deepEqual(docs['selfGuestBooks/' + RID + '__' + ORG].names, ['Juan Gómez']);
   assert.equal(docs['selfGuestBooks/' + RID + '__' + ORG].org, undefined);
-  assert.equal(m.get('f7c-gb2-old-' + ORG), undefined);
+  assert.equal(m.get('f7c-gb3-old-' + ORG), undefined);
   const tx = count.tx;
   await s.syncGuestBooks();
   assert.equal(count.tx, tx);
