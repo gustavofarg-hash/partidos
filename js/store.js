@@ -2943,6 +2943,8 @@ export class LocalStore {
     const now = Date.now();
     for (const mv of plan.moving) {
       Object.assign(db.players[mv.id], movedPlayerPatch(mv, who, now));
+      const contact = db.contacts?.players?.[mv.id];
+      if (contact) contact.viewers = [...playerAccess(mv.to).viewers];
     }
     for (const matchId of [fromId, toId]) {
       const match = db.matches[matchId];
@@ -3170,9 +3172,22 @@ export function planMoveToOtherMatch({ fromId, toId, ids, players, matches, rost
   return { moving, skipped, free, from, to };
 }
 
-/** v331: cambios del jugador al moverlo: solo el partido (y, si venía de la espera, pasa a titular). */
+/** v332: el jugador cambia de partido y toma la visibilidad y el enlace del destino, como un alta normal ahí. Si venía de la lista de espera, pasa a titular. Pago, atribución, confirmaciones y recordatorios quedan igual. */
 function movedPlayerPatch(mv, who, now) {
-  const patch = { matchId: mv.to.id, matchDate: mv.to.date || mv.player.matchDate || '', updatedAt: now };
+  const access = playerAccess(mv.to);
+  const patch = {
+    matchId: mv.to.id,
+    matchDate: mv.to.date || mv.player.matchDate || '',
+    updatedAt: now,
+    viewers: [...access.viewers],
+    adders: [...access.adders],
+  };
+  const token = mv.to.playerVisible === false
+    ? ''
+    : (playerLinkKey(mv.to, mv.to.playerKey) || playerLinkKey(mv.to, mv.fallbackToken || ''));
+  const hasRoster = !!String(mv.player.rosterId || '').trim();
+  if (hasRoster && token) patch.shareToken = token;
+  else if ('shareToken' in mv.player || mv.player.shareToken) patch.shareToken = '';
   if (who) patch.updatedBy = who;
   if (mv.wasWaiting) {
     patch.waiting = false;
@@ -3193,9 +3208,14 @@ function movedConfirmationPatch(mv) {
     venue: String(mv.to.venueName || '').trim().slice(0, 80) || 'Polideportivo Colegiales',
     cancelled: mv.to.cancelled === true,
     also: [],
+    viewers: [...playerAccess(mv.to).viewers],
   };
   if (/^\d{2}:\d{2}$/.test(time)) patch.time = time;
   return patch;
+}
+
+function sameAccessList(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 function moveCountDeltas(moving, matchId) {
@@ -9183,6 +9203,16 @@ export class FirebaseStore {
     const wanted = [...new Set((ids || []).filter(Boolean))];
     if (!wanted.length) throw Object.assign(new Error('No hay jugadores para mover.'), { code: 'move-invalid' });
     let applied = null;
+    // v332: igual que un alta normal, si el destino no tiene playerKey se usa el enlace de quien anota.
+    let fallbackToken = '';
+    const knownDest = (this.state.matches || []).find((m) => m?.id === toId);
+    if (!knownDest || (knownDest.playerVisible !== false && !playerLinkKey(knownDest, knownDest.playerKey))) {
+      try { fallbackToken = await this._playerLinkToken(knownDest || {}); } catch { fallbackToken = ''; }
+    }
+    // El teléfono guardado en playerContacts va en la misma transacción. Si algún jugador dice tener
+    // teléfono pero no tiene esa ficha (o no se puede escribir), se reintenta sin teléfonos y se corrigen después.
+    const hasContact = (p) => !!p && (p.hasPhone === true || !!this.state.playerContacts?.[p.id]);
+    const attempt = async (withContacts) => {
     await runTransaction(this.db, async (tx) => {
       applied = null;
       const playerSnaps = new Map();
@@ -9241,7 +9271,15 @@ export class FirebaseStore {
         if (blocked.has(g.mv.id)) continue;
         tx.set(doc(this.db, GUARD_COLLECTION, g.newId), phoneGuardDoc(g.mv.id, { ...g.mv.player, matchId: g.mv.to.id }, g.key, now));
       }
-      for (const mv of moving) tx.update(doc(this.db, 'players', mv.id), movedPlayerPatch(mv, who, now));
+      const contactIds = [];
+      for (const mv of moving) {
+        mv.fallbackToken = fallbackToken;
+        tx.update(doc(this.db, 'players', mv.id), movedPlayerPatch(mv, who, now));
+        if (withContacts && hasContact(mv.player)) {
+          tx.update(doc(this.db, 'playerContacts', mv.id), { viewers: [...playerAccess(mv.to).viewers] });
+          contactIds.push(mv.id);
+        }
+      }
       for (const c of confirmReads) {
         if (blocked.has(c.mv.id)) continue;
         if (c.snap.exists()) tx.update(doc(this.db, 'confirmations', c.token), movedConfirmationPatch(c.mv));
@@ -9264,8 +9302,29 @@ export class FirebaseStore {
         }
         if (Object.keys(patch).length) tx.update(doc(this.db, 'matches', matchId), { ...patch, updatedAt: now });
       }
-      applied = { moving, now, skipped };
+      applied = { moving, now, skipped, contactIds };
     });
+    };
+    let contactsAfter = false;
+    try {
+      await attempt(true);
+    } catch (error) {
+      const code = String(error?.code || '').replace(/^firestore\//, '');
+      const candidates = wanted.some((id) => hasContact((this.state.players || []).find((p) => p.id === id)));
+      if (!candidates || !['permission-denied', 'not-found'].includes(code)) throw error;
+      contactsAfter = true;
+      await attempt(false);
+    }
+    if (applied?.moving?.length) {
+      const missing = applied.moving.filter((mv) => contactsAfter || (!applied.contactIds.includes(mv.id) && mv.player.hasPhone !== false));
+      for (const mv of missing) {
+        try {
+          await this.fs.updateDoc(doc(this.db, 'playerContacts', mv.id), { viewers: [...playerAccess(mv.to).viewers] });
+        } catch (e) {
+          if (!['not-found', 'permission-denied'].includes(String(e?.code || '').replace(/^firestore\//, ''))) console.error(e);
+        }
+      }
+    }
     if (applied?.moving?.length) this._applyMovedToOtherLocally(applied);
     const skipped = applied?.skipped || [];
     return {
@@ -9278,6 +9337,7 @@ export class FirebaseStore {
   _applyMovedToOtherLocally({ moving, now }) {
     const dest = new Map(moving.map((mv) => [mv.id, mv]));
     const ids = new Set(moving.flatMap((mv) => [mv.from.id, mv.to.id]));
+    const uid = this.actor?.uid || '';
     const patchPlayer = (row) => {
       const mv = row?.id ? dest.get(row.id) : null;
       if (!mv) return row;
@@ -9300,22 +9360,149 @@ export class FirebaseStore {
       }
       return next;
     };
+    const once = (rows, patch) => {
+      const seen = new Set();
+      const out = [];
+      for (const row of rows) {
+        if (row?.id && dest.has(row.id)) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+        }
+        out.push(patch(row));
+      }
+      return out;
+    };
+    const patchCard = (card) => {
+      if (!card) return card;
+      const mv = moving.find((item) => item.player.confirmToken && (item.player.confirmToken === card.id));
+      return mv ? { ...card, ...movedConfirmationPatch(mv) } : card;
+    };
+    // v332: en Jugadores/Historial cada jugador está en la parte pública (star) o en la restringida (mine)
+    // del grupo que escucha su partido. Se lo pasa a la parte y al grupo del destino, una sola vez.
+    const relocate = (kind, patch) => {
+      const parts = this._rosterParts?.[kind];
+      if (!parts) return;
+      for (const mv of moving) {
+        let found = null;
+        for (const item of Object.values(parts)) {
+          for (const part of ['star', 'mine']) {
+            if (!Array.isArray(item?.[part])) continue;
+            const hit = item[part].find((row) => (kind === 'players' ? row?.id === mv.id : row?.id === mv.player.confirmToken));
+            if (hit) found = hit;
+          }
+        }
+        if (!found) continue;
+        for (const item of Object.values(parts)) {
+          for (const part of ['star', 'mine']) {
+            if (Array.isArray(item?.[part])) {
+              item[part] = item[part].filter((row) => !(kind === 'players' ? row?.id === mv.id : row?.id === mv.player.confirmToken));
+            }
+          }
+        }
+        const patched = patch(found);
+        const target = Object.values(parts).find((item) => (item?.ids || []).includes(mv.to.id));
+        if (target) {
+          const part = patched.viewers?.includes(EVERYONE) ? 'star' : 'mine';
+          if (Array.isArray(target[part])) target[part] = [...target[part], patched];
+          else target[part] = [patched];
+        } else if (kind === 'players') {
+          // El destino no está en la escucha de Historial: queda solo lo que traiga la escucha general.
+        }
+      }
+    };
+
+    // Si el jugador solo estaba en un grupo de Historial y el destino no se escucha ahí, guardarlo en el general.
     const pb = this._buckets?.players;
-    if (pb) for (const key of Object.keys(pb)) if (Array.isArray(pb[key])) pb[key] = pb[key].map(patchPlayer);
     const mb = this._buckets?.matches;
+    const cb = this._buckets?.confirmations;
+    if (pb) {
+      for (const key of Object.keys(pb)) if (Array.isArray(pb[key])) pb[key] = once(pb[key], patchPlayer);
+    }
     if (mb) for (const key of Object.keys(mb)) if (Array.isArray(mb[key])) mb[key] = mb[key].map(patchMatch);
-    if (this._rosterParts?.players) {
-      for (const item of Object.values(this._rosterParts.players)) {
-        for (const part of ['star', 'mine']) if (Array.isArray(item?.[part])) item[part] = item[part].map(patchPlayer);
+    if (cb) for (const key of Object.keys(cb)) if (Array.isArray(cb[key])) cb[key] = cb[key].map(patchCard);
+
+    for (const [kind, patch, buckets] of [['players', patchPlayer, pb], ['confirmations', patchCard, cb]]) {
+      const parts = this._rosterParts?.[kind];
+      if (!parts) continue;
+      relocate(kind, patch);
+      if (buckets && Array.isArray(buckets.roster)) {
+        const byId = new Map();
+        const complete = Object.values(parts).every((item) => Array.isArray(item?.star) && Array.isArray(item?.mine));
+        if (complete) {
+          for (const item of Object.values(parts)) for (const row of [...item.star, ...item.mine]) if (row?.id) byId.set(row.id, row);
+          // Conserva filas del grupo que no estaban en las partes (cargas parciales).
+          for (const row of buckets.roster) {
+            const moved = kind === 'players' ? dest.has(row?.id) : moving.some((mv) => mv.player.confirmToken && mv.player.confirmToken === row?.id);
+            if (row?.id && !moved && !byId.has(row.id)) byId.set(row.id, row);
+          }
+          buckets.roster = [...byId.values()];
+        }
       }
     }
+    // Ningún jugador movido tiene que desaparecer de la memoria al instante.
+    if (pb) {
+      const present = new Set(Object.values(pb).flatMap((rows) => (Array.isArray(rows) ? rows.map((row) => row?.id) : [])));
+      for (const mv of moving) {
+        if (present.has(mv.id)) continue;
+        const key = Array.isArray(pb.narrow) ? 'narrow' : Object.keys(pb).find((k) => Array.isArray(pb[k]));
+        if (key) pb[key] = [...pb[key], patchPlayer({ ...mv.player })];
+      }
+    }
+    if (Array.isArray(this.state.statsPlayers)) this.state.statsPlayers = this.state.statsPlayers.map(patchPlayer);
+    if (!cb && Array.isArray(this.state.confirmations)) this.state.confirmations = this.state.confirmations.map(patchCard);
+
+    // Teléfonos: actualizar las copias de dueño y compartidas.
+    const contactPatch = (id, contact) => {
+      const mv = dest.get(id);
+      if (!mv || !contact) return contact;
+      return { ...contact, viewers: [...playerAccess(mv.to).viewers] };
+    };
+    const contactVisible = (contact) => {
+      if (!contact) return false;
+      if (uid && contact.ownerUid === uid) return true;
+      if (contact.visibleToAll !== true) return false;
+      const viewers = Array.isArray(contact.viewers) ? contact.viewers : ['*'];
+      return viewers.includes(EVERYONE) || (!!uid && viewers.includes(uid));
+    };
+    if (this.state.playerContacts) {
+      const next = { ...this.state.playerContacts };
+      for (const mv of moving) {
+        if (!next[mv.id]) continue;
+        const patched = contactPatch(mv.id, next[mv.id]);
+        if (contactVisible(patched)) next[mv.id] = patched;
+        else delete next[mv.id];
+      }
+      this.state.playerContacts = next;
+    }
+    const keepContact = (contact) => {
+      const patched = contactPatch(contact?.id, contact);
+      if (!contact || !dest.has(contact.id)) return contact;
+      return contactVisible(patched) ? patched : null;
+    };
+    const fixContacts = (rows) => rows.map(keepContact).filter((row, i) => row !== null);
+    if (this._contactBuckets) {
+      for (const key of ['playerOwner', 'playerShared']) {
+        if (Array.isArray(this._contactBuckets[key])) this._contactBuckets[key] = fixContacts(this._contactBuckets[key]);
+      }
+    }
+    if (Array.isArray(this._pcChunks)) {
+      this._pcChunks = this._pcChunks.map((rows) => (Array.isArray(rows) ? fixContacts(rows) : rows));
+    }
+    // Volver a escuchar los teléfonos cuyo acceso cambió, con la consulta del destino.
+    if (this._pcIds) {
+      for (const mv of moving) {
+        if (!sameAccessList(mv.player.viewers, playerAccess(mv.to).viewers)) this._pcIds.delete(String(mv.id));
+      }
+    }
+
     if (pb || mb) {
       if (pb) this._rebuild('players');
       if (mb) this._rebuild('matches');
+      if (cb) this.state.confirmations = mergeDocsById(cb, ['broad', 'narrow', 'roster']);
       if (pb && mb) return;
     }
-    if (Array.isArray(this.state.players)) this.state.players = this.state.players.map(patchPlayer);
-    if (Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
+    if (!pb && Array.isArray(this.state.players)) this.state.players = once(this.state.players, patchPlayer);
+    if (!mb && Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
     this._emit();
   }
 }

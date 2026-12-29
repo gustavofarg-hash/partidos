@@ -20,8 +20,8 @@ function memoryStorage() {
 }
 
 test('v331: versión', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v331'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v331'/);
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v332'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v332'/);
 });
 
 test('v331 ítem 1: la app instalada puede girar (orientation any) y nada fuerza vertical', () => {
@@ -108,7 +108,7 @@ test('v331 ítem 2: guardar el movimiento conserva todo y solo cambia el partido
   assert.equal(after[host].paid, true);
   assert.equal(after[host].transferTo, 'Org');
   for (const key of Object.keys(before)) {
-    if (['matchId', 'matchDate', 'updatedAt', 'updatedBy'].includes(key)) continue;
+    if (['matchId', 'matchDate', 'updatedAt', 'updatedBy', 'viewers', 'adders', 'shareToken'].includes(key)) continue; // v332: la visibilidad pasa a ser la del destino
     assert.deepEqual(after[host][key], before[key], `campo ${key} igual`);
   }
   assert.equal(after[guest].matchId, b);

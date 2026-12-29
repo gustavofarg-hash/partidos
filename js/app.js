@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v331';
+const APP_VERSION = 'f7c-v332';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4255,9 +4255,10 @@ function openMoveSheet(matchId, draft = null) {
     setErr('');
     paint();
   });
-  if (all) all.onchange = () => {
+  const selectAll = $('#move-all');
+  if (selectAll) selectAll.onchange = () => {
     const rows = allRows();
-    if (all.checked) for (const p of rows) selected.add(p.id);
+    if (selectAll.checked) for (const p of rows) selected.add(p.id);
     else selected.clear();
     setErr('');
     paint();
