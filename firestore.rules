@@ -61,6 +61,8 @@ service cloud.firestore {
           && (!('cancelledAt' in d) || d.cancelledAt == null || d.cancelledAt is number)
           && (!('cancelledBy' in d) || d.cancelledBy == null || (d.cancelledBy is string && d.cancelledBy.size() <= 128))
           && (!('playerCount' in d) || (d.playerCount is int && d.playerCount >= 0 && d.playerCount <= 500))
+          && (!('waitCount' in d) || (d.waitCount is int && d.waitCount >= 0 && d.waitCount <= 500))
+          && (!('waitTail' in d) || (d.waitTail is int && d.waitTail >= 0 && d.waitTail <= 1000000))
           && (!('venueId' in d) || (d.venueId is string && d.venueId.size() > 0 && d.venueId.size() <= 40 && d.venueId.matches('^[a-z0-9][a-z0-9-]{0,39}$')))
           && (!('venueName' in d) || (d.venueName is string && d.venueName.size() > 0 && d.venueName.size() <= 80))
           && (!('perTeam' in d) || (d.perTeam is int && d.perTeam >= 5 && d.perTeam <= 11))
@@ -751,6 +753,89 @@ service cloud.firestore {
           && (resource.data.get('viewers', ['*']).hasAny(['*']) || g.shareToken == resource.data.get('playerKey', ''));
     }
 
+    // v336: playerCount = los que ocupan lugar; waitCount = los que esperan; waitTail = último puesto.
+    // Las reglas de arriba siguen aceptando lo que escriben v333-v335.
+    function spotOf(p) {
+      return p.get('waiting', false) != true && p.get('noPlay', false) != true;
+    }
+    function waitOf(p) {
+      return p.get('waiting', false) == true;
+    }
+    function v6CountOk(matchId) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let tag = n.get('lastSelfAction', '');
+      let next = n.get('playerCount', 0);
+      let w1 = n.get('waitCount', 0);
+      let t1 = n.get('waitTail', 0);
+      let pPath = /databases/$(database)/documents/players/$(tag[3:]);
+      let isOpen = o.get('viewers', ['*']).hasAny(['*']);
+      return !signedIn()
+          && o.get('playerVisible', true) != false
+          && o.get('cancelled', false) != true
+          && n.diff(o).affectedKeys().hasOnly(['playerCount', 'waitCount', 'waitTail', 'updatedAt', 'lastSelfAction'])
+          && next is int && next >= 0 && next <= 500 && w1 is int && w1 >= 0 && w1 <= 500
+          && t1 is int && t1 >= 0 && t1 <= 1000000
+          && n.updatedAt is number
+          && (
+            (get(pPath) == null && getAfter(pPath) != null && v6Join(getAfter(pPath).data, matchId, isOpen))
+            || (get(pPath) != null && getAfter(pPath) == null && v6Drop(get(pPath).data, matchId, isOpen))
+          );
+    }
+    function v6Join(p, matchId, isOpen) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let prev = o.get('playerCount', 0);
+      let next = n.get('playerCount', 0);
+      let w0 = o.get('waitCount', 0);
+      let w1 = n.get('waitCount', 0);
+      let t0 = o.get('waitTail', 0);
+      let t1 = n.get('waitTail', 0);
+      return p.matchId == matchId && p.selfSignup == true
+          && (isOpen || p.get('shareToken', '') == o.get('playerKey', ''))
+          && (waitOf(p)
+            ? (next == prev && w1 == w0 + 1 && t1 == p.waitOrder && t1 > t0)
+            : (next == prev + 1 && w1 == w0 && t1 == t0 && w0 == 0 && prev < o.get('capacity', 14)));
+    }
+    function v6Drop(p, matchId, isOpen) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let w0 = o.get('waitCount', 0);
+      return p.matchId == matchId && p.get('rosterId', '') != ''
+          && (isOpen || p.get('shareToken', '') == o.get('playerKey', ''))
+          && n.get('waitTail', 0) == o.get('waitTail', 0)
+          && n.get('playerCount', 0) == o.get('playerCount', 0) - (spotOf(p) ? 1 : 0)
+          && n.get('waitCount', 0) == (waitOf(p) && w0 > 0 ? w0 - 1 : w0);
+    }
+    function v6GroupCountOk(matchId) {
+      let n = request.resource.data;
+      let o = resource.data;
+      let tag = n.get('lastSelfAction', '');
+      let prev = o.get('playerCount', 0);
+      let next = n.get('playerCount', 0);
+      let w0 = o.get('waitCount', 0);
+      let w1 = n.get('waitCount', 0);
+      let t0 = o.get('waitTail', 0);
+      let t1 = n.get('waitTail', 0);
+      let g = getAfter(sgPath(tag[3:])).data;
+      return !signedIn()
+          && o.get('playerVisible', true) != false
+          && o.get('cancelled', false) != true
+          && n.diff(o).affectedKeys().hasOnly(['playerCount', 'waitCount', 'waitTail', 'updatedAt', 'lastSelfAction'])
+          && next is int && next >= 0 && next <= 500 && w1 is int && w1 >= 0 && w1 <= 500
+          && t1 is int && t1 >= 0 && t1 <= 1000000
+          && n.updatedAt is number
+          && g.at == request.time && g.matchId == matchId && g.delta == next - prev
+          && (o.get('viewers', ['*']).hasAny(['*']) || g.shareToken == o.get('playerKey', ''))
+          && (g.op == 'add'
+            ? (g.wait == true
+                ? (next == prev && w1 == w0 + g.chg.size() + (get(sgP(g.hostId)) == null ? 1 : 0) && t1 > t0 && t1 <= t0 + 1000)
+                : (w0 == 0 && w1 == 0 && t1 == t0 && prev < o.get('capacity', 14)))
+            : (g.op == 'drop'
+                ? (t1 == t0 && w1 == (waitOf(get(sgP(g.chg[0])).data) && w0 > 0 ? w0 - 1 : w0))
+                : (g.op == 'leave' && t1 == t0 && w1 <= w0 && w1 >= w0 - g.chg.size() - 1)));
+    }
+
     match /matches/{matchId} {
       // get acepta partidos viejos sin viewers. list solo la consulta
       // array-contains-any [uid, '*']: si no, Firestore rechaza la lista.
@@ -772,6 +857,8 @@ service cloud.firestore {
       allow update: if isActiveStaff() && fillOwnMatch();
       allow update: if isActiveStaff() && validMatch(request.resource.data) && isViewer(resource.data)
           && (isCreator() || (accessSame() && isAdder(resource.data)) || legacyStamp());
+      allow update: if request.resource.data.get('lastSelfAction', '').matches('^n6:.+') && v6CountOk(matchId);
+      allow update: if request.resource.data.get('lastSelfAction', '').matches('^s6:.+') && v6GroupCountOk(matchId);
       allow update: if guestCountUpdateOk(matchId);
       allow update: if guestGroupCountUpdateOk(matchId);
       // playerCount lo mantiene quien anota o quita jugadores. Si el campo no
@@ -1179,7 +1266,7 @@ service cloud.firestore {
               ? (d.waiting == h.waiting && d.shareToken == h.shareToken && d.addedByUid == h.addedByUid && d.addedBy == h.addedBy)
               : ((h0.data.get('waiting', false) == true
                     ? d.waiting == true
-                    : (h0.data.get('tentative', false) != true && d.waiting == (m.get('playerCount', 0) >= m.get('capacity', 14))))
+                    : (h0.data.get('tentative', false) != true && (d.waiting == (m.get('playerCount', 0) >= m.get('capacity', 14)) || (d.waiting == true && m.get('waitCount', 0) > 0))))
                  && d.addedByUid != '' && guestAddedBy(d) && rosterHolders(d.hostRosterId).hasAny([d.addedByUid])));
     }
     function sgChain(nx, d) {
@@ -1525,6 +1612,30 @@ service cloud.firestore {
               && shareTokenData(request.resource.data.shareToken).uid == request.resource.data.organizerUid
           ));
       allow read, update, delete: if isAdmin();
+    }
+
+    // v336: aviso de baja del Autoservicio para el organizador del enlace.
+    match /dropNotices/{nid} {
+      allow get, list: if isActiveStaff() && resource.data.organizerUid == request.auth.uid;
+      allow delete: if isActiveStaff() && resource.data.organizerUid == request.auth.uid;
+      allow create: if dropNoticeOk(request.resource.data);
+    }
+    function dropNoticeOk(d) {
+      let m = matchData(d.matchId);
+      let r = get(ratePath(d.rosterId)).data;
+      return d.keys().hasOnly(['organizerUid', 'matchId', 'date', 'rosterId', 'name', 'kind', 'guests', 'pending', 'spots', 'createdAt'])
+          && (signedIn() ? isActiveStaff() : guestRoster(d.rosterId))
+          && d.organizerUid is string && d.organizerUid.size() > 0 && d.organizerUid.size() <= 128
+          && (rosterHolders(d.rosterId).hasAny([d.organizerUid]) || m.get('createdByUid', '') == d.organizerUid || m.get('adders', []).hasAny([d.organizerUid]))
+          && (m.get('viewers', ['*']).hasAny(['*', d.organizerUid]))
+          && d.date == m.date
+          && d.name == rosterDoc(d.rosterId).get('name', '')
+          && (d.kind == 'host' || d.kind == 'guest')
+          && d.guests is list && d.guests.size() <= 20
+          && (d.kind == 'guest' ? d.guests.size() == 1 : true)
+          && d.pending is bool && d.spots is int && d.spots >= 1 && d.spots <= 21
+          && d.createdAt is number
+          && r.windowStart is timestamp && request.time < r.windowStart + duration.value(signupWindowMinutes(), 'm');
     }
 
     // v237: «Resetear link». La clave vigente solo la leen los organizadores.
@@ -2401,7 +2512,8 @@ service cloud.firestore {
     // Registro. Se agrega, no se corrige. El admin puede borrar al resetear.
     // editors se copió del partido: * o los uids que podían ver y editar.
     function validLog(d) {
-      return d.keys().hasOnly(['at', 'actorUid', 'actorName', 'section', 'type', 'matchId', 'matchDate', 'matchTime', 'matchLabel', 'editors', 'playerName', 'hostName', 'detail', 'amount', 'method', 'paidTo'])
+      return d.keys().hasOnly(['at', 'actorUid', 'actorName', 'section', 'type', 'matchId', 'matchDate', 'matchTime', 'matchLabel', 'rosterId', 'editors', 'playerName', 'hostName', 'detail', 'amount', 'method', 'paidTo'])
+          && (!('rosterId' in d) || (d.rosterId is string && d.rosterId.size() <= 80 && (d.type == 'se anotó' || d.type == 'se bajó')))
           && d.at is number && d.at > 0
           && d.actorUid is string && d.actorUid == request.auth.uid && d.actorUid.size() > 0 && d.actorUid.size() <= 128
           && d.actorName is string && d.actorName.size() > 0 && d.actorName.size() <= 40
@@ -2600,13 +2712,17 @@ service cloud.firestore {
       let a = getAfter(/databases/$(database)/documents/matches/$(d.matchId)).data;
       let prev = m.get('playerCount', 0);
       return (a.lastSelfAction == 'sg:' + gid && a.playerCount == prev + d.delta)
+          || (a.lastSelfAction == 's6:' + gid && a.get('playerCount', 0) == prev + d.delta && a.updatedAt != m.get('updatedAt', 0))
           || (d.delta < 0 && prev < -d.delta && a.get('playerCount', 0) == prev);
+    }
+    function v6Group(d) {
+      return getAfter(/databases/$(database)/documents/matches/$(d.matchId)).data.get('lastSelfAction', '') == 's6:' + d.matchId + '__' + d.rosterId;
     }
     function sgAdd(d, old, m, c) {
       let f = getAfter(sgP(d.chg[0])).data;
       return d.brake == false && !old.toSet().hasAny(d.chg)
           && d.ids.toSet() == old.toSet().union(d.chg.toSet())
-          && d.delta == d.chg.size() + (get(sgP(d.hostId)) == null ? 1 : 0)
+          && (d.delta == d.chg.size() + (get(sgP(d.hostId)) == null ? 1 : 0) || (d.wait == true && d.delta == 0 && v6Group(d)))
           && sgLimit(m, d.ids.size(), c)
           && f.sgAt == request.time && f.sgI == 0 && f.selfGuest == true
           && getAfter(/databases/$(database)/documents/selfGuestLeads/$(d.matchId + '__' + d.rosterId)).data.at == request.time;
@@ -2618,8 +2734,8 @@ service cloud.firestore {
           && (d.op == 'drop' ? getAfter(sgP(d.chg[0])) == null
               : getAfter(/databases/$(database)/documents/selfGuestExits/$(d.matchId + '__' + d.rosterId)).data.at == request.time)
           && (d.op == 'drop'
-              ? (d.chg.size() == 1 && d.delta == -1 && getAfter(sgP(d.hostId)) != null)
-              : (d.op == 'leave' && d.ids.size() == 0 && d.delta == -1 - d.chg.size()
+              ? (d.chg.size() == 1 && (d.delta == -1 || (d.delta == 0 && v6Group(d) && !spotOf(get(sgP(d.chg[0])).data))) && getAfter(sgP(d.hostId)) != null)
+              : (d.op == 'leave' && d.ids.size() == 0 && (d.delta == -1 - d.chg.size() || (d.delta <= 0 && d.delta > -1 - d.chg.size() && v6Group(d)))
                  && get(sgP(d.hostId)) != null && getAfter(sgP(d.hostId)) == null));
     }
     function sgLinkWrite(gid, d, before) {
@@ -2738,7 +2854,30 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // v336: línea de un invitado, en el mismo lote que el alta o la baja de su grupo.
+    function selfGuestLog(d) {
+      let gid = d.matchId + '__' + d.rosterId;
+      let g = getAfter(sgPath(gid)).data;
+      let host = rosterDoc(d.rosterId).get('name', '');
+      let row = d.type == 'se anotó' ? getAfter(sgP(d.guestId)).data : get(sgP(d.guestId)).data;
+      return !signedIn()
+          && d.keys().hasOnly(['at', 'actorUid', 'actorName', 'section', 'type', 'matchId', 'matchDate', 'matchTime', 'matchLabel', 'editors', 'playerName', 'hostName', 'detail', 'amount', 'method', 'rosterId', 'shareToken', 'guestId'])
+          && d.section == 'partidos' && d.amount == 0 && d.method == ''
+          && guestRoster(d.rosterId)
+          && g.at == request.time && d.guestId in g.chg
+          && row.matchId == d.matchId && row.invitedBy == g.hostId && row.name == d.playerName
+          && d.hostName == host
+          && (d.type == 'se anotó'
+            ? (g.op == 'add' && d.shareToken == g.shareToken && d.actorUid == g.organizerUid && shareTokenData(d.shareToken).name == d.actorName)
+            : (d.type == 'se bajó' && (g.op == 'drop' || g.op == 'leave') && d.shareToken == '' && d.actorUid == '' && d.actorName == host))
+          && d.at is number && d.at > 0
+          && d.detail is string && d.detail.size() <= 200
+          && d.matchLabel is string && d.matchLabel.size() <= 160
+          && d.editors is list && d.editors.size() > 0 && d.editors.size() <= 31
+          && (d.editors.hasAny(['*']) || d.editors.hasAny(rosterHolders(d.rosterId)));
+    }
     match /log/{entryId} {
+      allow create: if request.resource.data.get('guestId', '') != '' && selfGuestLog(request.resource.data) && entryId.size() <= 80;
       allow get: if isActiveStaff() && canReadLog(resource.data);
       allow list: if isActiveStaff() && resource.data.editors.hasAny([request.auth.uid, '*']);
       allow create: if isActiveStaff() && validLog(request.resource.data) && entryId.size() > 0 && entryId.size() <= 80;

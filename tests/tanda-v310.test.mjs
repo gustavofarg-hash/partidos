@@ -159,8 +159,9 @@ test('v310 Punto 6: playerCount atómico (increment en altas, runTransaction en 
   const storeSrc = read('js/store.js');
   assert.ok(storeSrc.includes('return { playerCount: fs.increment(Math.trunc(Number(delta))) };'));
   assert.ok(storeSrc.includes('async _adjustMatchCount(matchId, delta,'));
-  assert.ok(storeSrc.includes('tx.update(matchRef, { playerCount: prev + 1, updatedAt: now, lastSelfAction: id });'));
-  assert.ok(storeSrc.includes("batch.update(doc(this.db, 'matches', player.matchId), { playerCount: increment(-1), updatedAt: Date.now(), lastSelfAction: playerId });"));
+  // v336: misma transacción/lote, con la marca n6:.
+  assert.ok(storeSrc.includes("{ playerCount: prev + 1, updatedAt: now, lastSelfAction: 'n6:' + id }"));
+  assert.ok(storeSrc.includes("batch.update(doc(this.db, 'matches', player.matchId), { [Object.keys(countFix)[0]]: increment(-1), updatedAt: Date.now(), lastSelfAction: 'n6:' + playerId });"));
 });
 
 test('v310 Punto 7: detección liviana de redibujos sin JSON.stringify masivo', () => {
@@ -179,9 +180,9 @@ test('v310 Punto 7: detección liviana de redibujos sin JSON.stringify masivo', 
   assert.ok(app.includes('hasViewChanged(app.viewSlots, nextSlots)'));
 });
 
-test('v310: versión f7c-v335 y js/view-diff.js en precache del Service Worker', () => {
+test('v310: versión f7c-v336 y js/view-diff.js en precache del Service Worker', () => {
   const sw = read('sw.js');
-  assert.match(sw, /const VERSION = 'f7c-v335';/);
+  assert.match(sw, /const VERSION = 'f7c-v336';/);
   assert.ok(sw.includes("'js/view-diff.js'"));
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v335';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v336';/);
 });

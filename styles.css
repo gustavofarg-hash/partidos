@@ -2461,3 +2461,12 @@ html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
 #self-list .sg-pay .payline.total { margin-top: 0; }
 
 #self-list .sg-nw { white-space: nowrap; }
+
+/* v336: avisos de baja del Autoservicio */
+.pending-row.drop-row { align-items: flex-start; }
+.drop-next { margin: 6px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.drop-row .drop-up { margin-top: 8px; min-height: 42px; }
+.drop-x {
+  flex: none; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
+  background: transparent; color: var(--warn-text); font: inherit; font-size: 1.375rem; font-weight: 700; line-height: 1; cursor: pointer;
+}

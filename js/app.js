@@ -3,8 +3,8 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, foldGuestName, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, guestPlacement } from './self-guests.js';
-import { confirmedLabel } from './self-signup.js';
+import { effectiveGuestLimit, foldGuestName, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText } from './self-guests.js';
+import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
 import { AUTO_DROP_TITLE, autoDropCandidates, toggleAutoDropId } from './auto-drop.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v335';
+const APP_VERSION = 'f7c-v336';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2171,6 +2171,10 @@ function renderHome(focusPending = false) {
   bindReminderBanners();
   const pending = $('#jugadores-a-confirmar') || $('#pending-signups');
   if (pending) pending.onclick = (event) => {
+    const dropX = event.target.closest('[data-drop-dismiss]');
+    if (dropX) return run(app.store.dismissDropNotice(dropX.dataset.dropDismiss));
+    const dropUp = event.target.closest('[data-drop-promote]');
+    if (dropUp) return promoteFromDropNotice(dropUp.dataset.dropPromote, dropUp.dataset.match);
     const sgBtn = event.target.closest('[data-sg-accept], [data-sg-reject], [data-sg-wait]');
     if (sgBtn) {
       const kind = sgBtn.hasAttribute('data-sg-accept') ? 'accept' : (sgBtn.hasAttribute('data-sg-wait') ? 'wait' : 'reject');
@@ -2921,6 +2925,44 @@ function openMatchSwitch(current) {
 const playerCountRepairTried = new Set();
 const playerCountRepairBusy = new Set();
 let playerCountRepairTimer = null;
+// v336: corrige en segundo plano los contadores de los próximos partidos (los que dejaron mal versiones viejas).
+var countHeal;
+function scheduleCountHeal() {
+  countHeal ||= { timer: 0, busy: false, tried: new Set(), seen: null };
+  if (countHeal.busy || countHeal.timer || countHeal.tried.size >= 20) return;
+  if (countHeal.seen && countHeal.seen[0] === app.matches && countHeal.seen[1] === app.players) return;
+  if (!app.session?.user || app.guestPlayer || app.store?.mode !== 'firebase') return;
+  countHeal.timer = setTimeout(async () => {
+    countHeal.timer = 0;
+    if (!app.session?.user || app.guestPlayer || app.playersReady !== true || app.fromCache === true || app.pendingWrites === true || app.store.serverOk !== true) return;
+    const who = actor();
+    if (!who.uid) return;
+    countHeal.seen = [app.matches, app.players];
+    const rows = app.store.state?.players || [];
+    // Con la escucha llena o vacía no se compara: podría faltar gente.
+    if (!rows.length || (app.store._buckets?.players?.narrow?.length || 0) >= 400) return;
+    const today = todayISO();
+    const byMatch = new Map();
+    for (const p of rows) {
+      if (!byMatch.has(p.matchId)) byMatch.set(p.matchId, []);
+      byMatch.get(p.matchId).push(p);
+    }
+    countHeal.busy = true;
+    try {
+      for (const m of app.matches || []) {
+        if (!m?.id || m.cancelled === true || String(m.date || '') < today) continue;
+        if (!(isAdminUser() || canAdd(m, who.uid))) continue;
+        const fix = countRepairPatch(m, byMatch.get(m.id) || []);
+        if (!fix) continue;
+        const key = m.id + '|' + m.playerCount + '|' + m.waitCount + '|' + JSON.stringify(fix);
+        if (countHeal.tried.has(key)) continue;
+        if (countHeal.tried.size >= 20) break;
+        countHeal.tried.add(key);
+        try { await app.store.repairPlayerCount(m.id); } catch (e) { console.warn('playerCount', e?.code || 'sin-codigo'); }
+      }
+    } finally { countHeal.busy = false; }
+  }, 2500);
+}
 function schedulePlayerCountRepair(m) {
   if (!m || !m.id) return;
   if (!app.session?.user || app.guestPlayer) return;
@@ -3706,7 +3748,7 @@ function promoteToMatch(m, player, disabled) {
     toast(taken > 0 ? `${player.name} pasó al partido. Se usó ${formatARS(taken)} del saldo.` : `${player.name} pasó al partido`);
     await offerPromotionWhatsApp(player, m);
   })();
-  run(job);
+  return run(job);
 }
 
 function openNotes(m) {
@@ -8248,13 +8290,68 @@ function sgGroupNoticeHtml(g) {
       </div>
     </li>`;
 }
+/* ---------- v336: avisos de baja del Autoservicio ---------- */
+const dropNoticeCleaned = new Set();
+function myDropNotices() {
+  const uid = actor().uid;
+  if (!uid || !app.session?.user) return [];
+  const byId = new Map(knownMatches().map((m) => [m.id, m]));
+  const out = [];
+  for (const n of app.dropNotices || []) {
+    if (n.organizerUid !== uid) continue;
+    const match = byId.get(n.matchId);
+    if (matchAlreadyPlayed(match || n) || match?.cancelled === true) {
+      if (!dropNoticeCleaned.has(n.id) && app.store?.dismissDropNotice) {
+        dropNoticeCleaned.add(n.id);
+        setTimeout(() => Promise.resolve(app.store.dismissDropNotice(n.id)).catch(() => {}), 0);
+      }
+      continue;
+    }
+    if (!match) continue;
+    if (n.pending === true && !waitingOf(match.id).length) continue;
+    out.push({ n, match });
+  }
+  return out.sort((a, b) => (b.n.createdAt || 0) - (a.n.createdAt || 0));
+}
+function dropNoticeNext(match) {
+  return firstEligibleWaiting({ match, waiting: waitingOf(match.id), players: app.players, matches: knownMatches(), roster: app.roster });
+}
+function dropNoticeHtml({ n, match }) {
+  const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
+  const next = dropNoticeNext(match);
+  const free = playersOf(match.id).length < capOf(match);
+  const nextName = next ? shownName(next) : '';
+  const wait = next ? `<p class="drop-next">Primero en espera: ${esc(nextName)}</p>${free && canAdd(match, actor().uid) ? `<button type="button" class="btn primary block drop-up" data-drop-promote="${esc(next.id)}" data-match="${esc(match.id)}">Subir a ${esc(nextName)}</button>` : ''}` : '';
+  return `<li class="pending-row drop-row" data-drop="${esc(n.id)}">
+      <div class="pending-main">
+        <p class="pending-name">${esc(dropNoticeText(n))}</p>
+        <p class="pending-when">${esc(when)}</p>
+        <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
+        ${wait}
+      </div>
+      <button type="button" class="drop-x" data-drop-dismiss="${esc(n.id)}" aria-label="Cerrar este aviso" title="Cerrar este aviso">×</button>
+    </li>`;
+}
+let dropPromoting = false;
+async function promoteFromDropNotice(playerId, matchId) {
+  if (dropPromoting) return;
+  const m = matchById(matchId);
+  const p = app.players.find((x) => x.id === playerId);
+  if (!m || !p || p.waiting !== true || p.matchId !== matchId) return;
+  const block = addBlockSelf(m);
+  if (block) { toast(block); return; }
+  dropPromoting = true;
+  try { await promoteToMatch(m, p, false); } finally { dropPromoting = false; }
+}
+
 function pendingSignupBlock() {
   const splitP = sgSplitPending(myPendingSignups(), false);
   const splitW = sgSplitPending(myWaitingNotices(), true);
   const rows = splitP.plain;
   const waits = splitW.plain;
   const groupHtml = [...splitP.groups, ...splitW.groups].map(sgGroupNoticeHtml).join('');
-  if (!rows.length && !waits.length && !groupHtml) return '';
+  const dropHtml = myDropNotices().map(dropNoticeHtml).join('');
+  if (!rows.length && !waits.length && !groupHtml && !dropHtml) return '';
   const waitItems = waits.map(pendingWaitRowHtml).join('');
   const items = rows.map(({ player, match }) => {
     const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
@@ -8278,7 +8375,7 @@ function pendingSignupBlock() {
   return `<section id="jugadores-a-confirmar" class="pending-card${waits.length || splitW.groups.length ? ' has-close' : ''}" tabindex="-1">
     ${waitClose}
     <h2 class="section">Autoservicio</h2>
-    <ul id="pending-signups">${groupHtml}${items}${waitItems}</ul>
+    <ul id="pending-signups">${groupHtml}${items}${waitItems}${dropHtml}</ul>
   </section>`;
 }
 
@@ -13269,6 +13366,7 @@ async function boot() {
     app.payBatches = view.payBatches || [];
     app.behavior = view.behavior || [];
     app.sanctionPings = view.sanctionPings || [];
+    app.dropNotices = view.dropNotices || [];
     app.rosterLocks = view.rosterLocks || {};
     app.rosterRedirects = view.rosterRedirects || {};
     app.organizers = organizers || [];
@@ -13307,11 +13405,12 @@ async function boot() {
     app.pricesError = pricesError || null;
     app.loaded = true;
     // v310: detección liviana de cambios por referencia (O(1) por colección) sin JSON.stringify masivo.
-    const nextSlots = Object.freeze([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.rosterPending, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.sanctionPings, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, view.compensations, app.heldCompensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    const nextSlots = Object.freeze([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.rosterPending, app.suspensions, app.suspensionHistory, app.payBatches, app.dropNotices, app.behavior, app.sanctionPings, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, view.compensations, app.heldCompensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = hasViewChanged(app.viewSlots, nextSlots);
     app.viewSlots = nextSlots;
     scheduleRetroactiveAutoCredit();
     sgSyncGroups();
+    scheduleCountHeal();
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
     if (sheet.open && app.refreshSwapSheet) app.refreshSwapSheet();
@@ -13462,7 +13561,9 @@ async function fixOverflow() {
   }
   for (const m of app.matches) {
     const all = byMatch.get(m.id) || [];
-    const expected = Number.isInteger(m.playerCount) ? m.playerCount : all.length;
+    // v336: playerCount cuenta solo a los que ocupan lugar.
+    const spots = all.filter(occupiesSpot).length;
+    const expected = Number.isInteger(m.playerCount) ? (m.playerCount === spots ? all.length : -1) : all.length;
     // v334: un grupo de invitados pendiente no se separa solo: lo decide el organizador.
     const pendingGroup = new Set();
     for (const p of all) {
@@ -13790,8 +13891,7 @@ function sgCard(person, row, organizer) {
     else if (limit > 0 && player.noPlay !== true) {
       if (guests.length >= limit) html += `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>`;
       else if (draft?.names.length) {
-        const waiting = guestPlacement({ host: player, hostIsNew: false, match, players: all }) === 'waiting';
-        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length, waiting) });
+        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length) });
       } else html += sgAddLink(match, '+ Agregar invitados');
     }
   }
@@ -13827,7 +13927,7 @@ async function sgSubmit(person, matchId) {
     sgDrafts.delete(matchId);
     sgLoadedFor = '';
   } catch (e) {
-    app.selfSignupError = { matchId, text: selfSignupFailureText('join', e) };
+    app.selfSignupError = { matchId, text: e?.code === 'match-full' ? 'No se pudo anotar' : selfSignupFailureText('join', e) };
   } finally {
     selfSignupBusy = false;
     renderPlayerSignup(person);

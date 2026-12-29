@@ -2,7 +2,7 @@
 // El anfitrión anota invitados con su link, sin sesión. Cada invitado es una fila de players
 // vinculada como en el formulario del organizador (invitedBy / invitedByName), marcada
 // selfGuest y con hostRosterId = ficha del anfitrión (para que su link la pueda leer).
-import { occupiesSpot } from './self-signup.js';
+import { occupiesSpot, hasWaiting } from './self-signup.js';
 import { paymentParts, roundARS } from './payments.js';
 
 export const GUEST_LIMIT_DEFAULT = 10;
@@ -89,7 +89,8 @@ export function matchCapacityOf(match) {
  * - Anfitrión confirmado: pendiente, salvo partido completo, que va a la espera.
  */
 export function guestPlacement({ host, hostIsNew, match, players }) {
-  const full = matchTaken(match, players) >= matchCapacityOf(match);
+  // v336: con alguien en espera, los nuevos van al final de la espera.
+  const full = matchTaken(match, players) >= matchCapacityOf(match) || hasWaiting(match, players || []);
   if (hostIsNew) return full ? 'waiting' : 'pending';
   const state = hostState(host);
   if (state === 'waiting') return 'waiting';
@@ -187,9 +188,10 @@ export function guestSignupLabel(count, waiting = false) {
 }
 
 /** v335: quien ya está anotado manda solo los invitados nuevos. */
-export function laterGuestLabel(count, waiting = false) {
+export function laterGuestLabel(count) {
   const n = Math.max(1, Number(count) || 1);
-  return `Anotar ${n} invitado${n === 1 ? '' : 's'}${waiting ? ' en lista de espera' : ''}`;
+  // v336: nunca dice si van a la espera.
+  return `Agregar ${n} invitado${n === 1 ? '' : 's'}`;
 }
 
 /** v335: organizador al que corresponde un invitado (el de «Se anotó con», o quien lo cargó). */
@@ -233,4 +235,40 @@ export function addBookNames(prev, names) {
   const fresh = mergeBookNames([], names || []).filter((n) => !seen.has(foldGuestName(n)));
   if (!fresh.length) return base;
   return [...fresh, ...base].slice(0, GUEST_BOOK_MAX);
+}
+
+/* ---------- v336: aviso de baja al organizador ---------- */
+/**
+ * Qué avisar de una baja del Autoservicio. rows: las filas que salen (el anfitrión primero si sale).
+ * La espera no avisa. Si solo salen pendientes, se avisa únicamente si hay gente esperando.
+ */
+export function dropNoticeFor({ rows, host, match, organizerUid, rosterId, now = Date.now() }) {
+  const list = (rows || []).filter((r) => r && occupiesSpot(r));
+  const uid = String(organizerUid || '').trim();
+  const matchId = String(match?.id || rows?.[0]?.matchId || '');
+  if (!list.length || !uid || !matchId || !rosterId) return null;
+  const hostRow = list.find((r) => !r.invitedBy);
+  const guests = list.filter((r) => r.invitedBy);
+  const pending = list.every((r) => r.tentative === true || r.selfPending === true);
+  const name = String(hostRow?.name || host?.name || guests[0]?.invitedByName || '');
+  if (!name) return null;
+  return {
+    organizerUid: uid,
+    matchId,
+    date: String(match?.date || list[0].matchDate || ''),
+    rosterId: String(rosterId),
+    name,
+    kind: hostRow ? 'host' : 'guest',
+    guests: guests.slice(0, 20).map((g) => clean(g.name).slice(0, 60)).filter(Boolean),
+    pending,
+    spots: list.length,
+    createdAt: now,
+  };
+}
+export function dropNoticeText(n) {
+  const name = clean(n?.name);
+  const guests = (n?.guests || []).map(clean).filter(Boolean);
+  if (n?.kind === 'guest') return `${guests[0] || 'Un jugador'} (invitado de ${name}) se bajó`;
+  if (!guests.length) return `${name} se bajó`;
+  return `${name} se bajó con ${guests.length === 1 ? 'su invitado' : 'sus invitados'} ${joinNames(guests)}`;
 }

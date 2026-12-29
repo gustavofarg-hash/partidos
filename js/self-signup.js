@@ -499,7 +499,9 @@ export function selfSignupRows({ person, matches, players, now = Date.now(), org
       const stored = Number(match.playerCount);
       const taken = Number.isFinite(stored) ? Math.max(listed, Math.trunc(stored)) : listed;
       const kickoff = toEpoch(match.date, match.time);
-      const action = selfRowAction({ player, full: taken >= cap, kickoff, now, organizerName: label });
+      // v336: si alguien espera, el alta nueva va al final de la lista de espera.
+      const queued = hasWaiting(match, players);
+      const action = selfRowAction({ player, full: taken >= cap || queued, kickoff, now, organizerName: label });
       // v300: no se anota a dos partidos a la misma fecha y hora: si en ese horario ya está
       // anotado (titular o pendiente) en otro, este no ofrece anotarse. La espera no cuenta.
       if (action.action === 'join' || action.action === 'wait') {
@@ -629,4 +631,70 @@ export function selfDropEntry({ playerId, player, match, decision, now = Date.no
       playerId: id,
     },
   };
+}
+/* ---------- v336: cupo y lista de espera ---------- */
+export const SPOT_MAX = 500;
+export const WAIT_ORDER_MAX = 1000000;
+const clampCount = (n) => Math.max(0, Math.min(SPOT_MAX, Math.trunc(Number(n) || 0)));
+export function isWaitingRow(player) {
+  return !!player && player.waiting === true;
+}
+export function realWaitCount(players, matchId) {
+  return (players || []).filter((p) => p && p.matchId === matchId && isWaitingRow(p)).length;
+}
+export function waitTailOf(players, matchId) {
+  let max = 0;
+  for (const p of players || []) {
+    if (!p || p.matchId !== matchId || !isWaitingRow(p)) continue;
+    const n = Math.trunc(Number(p.waitOrder));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return Math.min(WAIT_ORDER_MAX, max);
+}
+/** ¿Hay alguien esperando? El contador del partido o las filas que esta sesión ve. */
+export function hasWaiting(match, players = []) {
+  if (Number(match?.waitCount) > 0) return true;
+  return (players || []).some((p) => p && p.matchId === match?.id && isWaitingRow(p));
+}
+/** Siguiente puesto al final de la espera, sin ver las filas ajenas. */
+export function nextSelfWaitOrder(match, rows = []) {
+  const tail = Math.max(Math.trunc(Number(match?.waitTail) || 0), waitTailOf(rows, match?.id));
+  return Math.min(WAIT_ORDER_MAX - 40, tail + 1);
+}
+/**
+ * Cambio de playerCount y waitCount al pasar una fila de before a after (null = no existe).
+ * match: datos del partido leídos en la misma transacción.
+ */
+export function spotPatch(match, changes, localWait = null) {
+  let spots = 0;
+  let waits = 0;
+  let tail = Math.trunc(Number(match?.waitTail) || 0);
+  for (const [before, after] of changes) {
+    spots += (occupiesSpot(after) ? 1 : 0) - (occupiesSpot(before) ? 1 : 0);
+    waits += (isWaitingRow(after) ? 1 : 0) - (isWaitingRow(before) ? 1 : 0);
+    if (isWaitingRow(after)) {
+      const n = Math.trunc(Number(after.waitOrder));
+      if (Number.isFinite(n) && n > tail) tail = n;
+    }
+  }
+  const patch = {};
+  if (spots) patch.playerCount = clampCount((Number(match?.playerCount) || 0) + spots);
+  const base = Number.isInteger(match?.waitCount) ? match.waitCount : localWait;
+  if (waits || (base != null && !Number.isInteger(match?.waitCount) && base > 0)) {
+    patch.waitCount = clampCount((Number(base) || 0) + waits);
+  }
+  if (tail > (Math.trunc(Number(match?.waitTail) || 0))) patch.waitTail = Math.min(WAIT_ORDER_MAX, tail);
+  return patch;
+}
+/** Valores reales de los contadores, o null si ya coinciden. */
+export function countRepairPatch(match, players) {
+  if (!match?.id || !Array.isArray(players)) return null;
+  const spots = clampCount(realSpotCount(players, match.id));
+  const waits = clampCount(realWaitCount(players, match.id));
+  const tail = waitTailOf(players, match.id);
+  const patch = {};
+  if (match.playerCount !== spots) patch.playerCount = spots;
+  if ((Number.isInteger(match.waitCount) ? match.waitCount : 0) !== waits) patch.waitCount = waits;
+  if (tail > (Math.trunc(Number(match.waitTail) || 0))) patch.waitTail = tail;
+  return Object.keys(patch).length ? patch : null;
 }

@@ -11,8 +11,8 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 
 test('v335: versión', () => {
-  assert.match(sw, /f7c-v335/);
-  assert.match(app, /APP_VERSION = 'f7c-v335'/);
+  assert.match(sw, /f7c-v336/);
+  assert.match(app, /APP_VERSION = 'f7c-v336'/);
 });
 
 test('v335: textos del botón de anotarse', () => {
@@ -22,9 +22,10 @@ test('v335: textos del botón de anotarse', () => {
   assert.equal(guestSignupLabel(0, true), 'Anotarme en lista de espera');
   assert.equal(guestSignupLabel(1, true), 'Anotarnos en lista de espera');
   assert.equal(guestSignupLabel(3, true), 'Anotarnos en lista de espera');
-  assert.equal(laterGuestLabel(1), 'Anotar 1 invitado');
-  assert.equal(laterGuestLabel(2), 'Anotar 2 invitados');
-  assert.equal(laterGuestLabel(2, true), 'Anotar 2 invitados en lista de espera');
+  // v336: nunca menciona la espera.
+  assert.equal(laterGuestLabel(1), 'Agregar 1 invitado');
+  assert.equal(laterGuestLabel(2), 'Agregar 2 invitados');
+  assert.equal(laterGuestLabel(2, true), 'Agregar 2 invitados');
 });
 
 test('v335: tarjeta opción A', () => {

@@ -106,7 +106,8 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName } from './self-guests.js';
+import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor } from './self-guests.js';
+import { spotPatch, countRepairPatch, realWaitCount, waitTailOf, hasWaiting, nextSelfWaitOrder, isWaitingRow } from './self-signup.js';
 import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
 import { newShareToken } from './share.js';
@@ -134,7 +135,7 @@ import {
   DEFAULT_VENUE_ID, DEFAULT_VENUE_NAME, VENUES_DENIED_READ, cleanCourt, cleanVenueName, isVenueDenied, matchSize, sameVenueName, venueSlug,
 } from './venues.js';
 import { BACKUP_COLLECTIONS, BACKUP_WRITE_BATCH, COLLECTION_LABELS, RESET_STALLED, TRIAL_WRITE_PARALLEL, backupReadError, backupWriteError, buildBackup, firestoreRestFields, hostsBeforeGuests, parseBackup, plainValue, remapTrialBackup, requireAdmin, reviveValue, trialLinkStages, trialMockToken, trialOpKey, trialPlayerPlan, trialShouldReplace, withDeadline } from './backup.js';
-import { canSeeLog, inLogRange, matchEditDetail, moveLogEntries, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, LOG_PAGE, weekRange, rangeMillis } from './log.js';
+import { canSeeLog, inLogRange, matchEditDetail, moveLogEntries, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, selfGuestLogEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, LOG_PAGE, weekRange, rangeMillis } from './log.js';
 import { behaviorDeleteLog, behaviorLog, cleanBehaviorEntry } from './behavior.js';
 import { statsFetchRange } from './stats-range.js';
 import { expenseRecord } from './expenses.js';
@@ -665,7 +666,7 @@ function storedMatchPrice(data) {
 
 function cleanMatchPatch(data) {
   const access = data?.access ? accessPatch(data.access) : null;
-  const { access: _access, playerCount: _count, ...rest } = data || {};
+  const { access: _access, playerCount: _count, waitCount: _waits, waitTail: _tail, ...rest } = data || {};
   if ('notes' in rest) rest.notes = String(rest.notes ?? '').slice(0, 2000);
   if ('court' in rest) rest.court = cleanCourt(rest.court);
   if ('price' in rest) {
@@ -1156,11 +1157,16 @@ export class LocalStore {
   }
   _syncPlayerCounts(db) {
     const counts = {};
+    const waits = {};
     for (const player of Object.values(db.players)) {
       if (!player?.matchId || !db.matches[player.matchId]) continue;
-      counts[player.matchId] = (counts[player.matchId] || 0) + 1;
+      if (occupiesSpot(player)) counts[player.matchId] = (counts[player.matchId] || 0) + 1;
+      if (isWaitingRow(player)) waits[player.matchId] = (waits[player.matchId] || 0) + 1;
     }
-    for (const [id, match] of Object.entries(db.matches)) match.playerCount = counts[id] || 0;
+    for (const [id, match] of Object.entries(db.matches)) {
+      match.playerCount = counts[id] || 0;
+      if (waits[id] || match.waitCount) match.waitCount = waits[id] || 0;
+    }
   }
   _save(db) {
     ensureContacts(db);
@@ -1206,6 +1212,7 @@ export class LocalStore {
     const behavior = Object.entries(db.behavior || {}).map(([id, row]) => ({ id, rosterId: row.rosterId, ...row }));
     // v317: avisos de sanción para este organizador (titular de la ficha).
     const sanctionPings = Object.entries(db.sanctionPings || {}).map(([id, row]) => ({ ...row, id })).filter((row) => !!uid && row.targetUid === uid);
+    const dropNotices = Object.entries(db.dropNotices || {}).map(([id, row]) => ({ ...row, id })).filter((row) => !!uid && row.organizerUid === uid);
     const organizers = Object.entries(db.organizers).map(([id, o]) => ({ id, ...o }));
     const venues = Object.entries(db.venues || {}).map(([id, venue]) => ({ id, ...venue }));
     const prices = db.settings?.prices || null;
@@ -1223,7 +1230,7 @@ export class LocalStore {
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
-      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, sanctionPings, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
+      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, sanctionPings, dropNotices, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
       credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log: logShown, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
       rosterLocks: db.rosterLocks || {},
@@ -1440,6 +1447,7 @@ export class LocalStore {
     const org = linkStamp(organizer, person);
     const denied = selfJoinDenial({ match, person, organizerUid: org?.uid });
     if (denied) throw denied;
+    if (waiting !== true && Object.values(db.players || {}).some((row) => row?.matchId === match.id && isWaitingRow(row))) waiting = true;
     if (waiting !== true) {
       const liveMatch = { id: match.id, ...(db.matches[match.id] || {}), ...match };
       const cap = Number(liveMatch.capacity) > 0 ? Number(liveMatch.capacity) : 14;
@@ -1598,6 +1606,7 @@ export class LocalStore {
     }
     this._chargeSignupRate(db, player.rosterId || playerId, now);
     this._queueSignupPing(db, 'baja', { id: playerId, ...player }, match);
+    this._queueDropNotice(db, [{ id: playerId, ...player }], player, { id: player.matchId, ...match }, player.rosterId);
     this._pushLogs(db, [selfMoveEntry({ id: player.matchId, ...match }, this._venuesOf(db), { id: playerId, ...player }, {
       type: 'se bajó',
       detail: 'Anuló su lugar',
@@ -2717,6 +2726,18 @@ export class LocalStore {
     }
     this._save(db);
   }
+  _queueDropNotice(db, rows, host, match, rosterId) {
+    const first = rows[0] || {};
+    const body = dropNoticeFor({ rows, host, match, rosterId, organizerUid: first.addedByUid || host?.addedByUid || match?.createdByUid || '' });
+    if (!body) return;
+    db.dropNotices ||= {};
+    db.dropNotices[rid()] = body;
+  }
+  async dismissDropNotice(id) {
+    const db = this._load();
+    if (db.dropNotices?.[id]) delete db.dropNotices[id];
+    this._save(db);
+  }
   async deleteSanctionPing(id) {
     const db = this._load();
     const row = db.sanctionPings?.[id];
@@ -3073,8 +3094,10 @@ export class LocalStore {
       db.players[hostId] = hostRow;
     }
     const slots = freeGuestSlots(mates, guestGroupId(match.id, rosterId));
-    let order = nextWaitOrder(mates.filter((row) => row.waiting === true));
+    let order = nextWaitOrder(mates.filter((row) => row.waiting === true)) + (hostIsNew && onWait ? 1 : 0);
+    const guestLogs = [];
     clean.forEach((name, i) => {
+      guestLogs.push(selfGuestLogEntry(match, this._venuesOf(db), { guest: { id: `${guestGroupId(match.id, rosterId)}__g${slots[i]}`, name, matchId: match.id }, hostName: String(person?.name || ''), rosterId, type: 'se anotó', detail: onWait ? 'En la lista de espera' : 'Pendiente de confirmación', org: org.uid ? org : null, at: now + i + 1 }));
       const slot = slots[i];
       db.players[`${guestGroupId(match.id, rosterId)}__g${slot}`] = {
         matchId: match.id, matchDate: match.date, name, selfSignup: true, selfGuest: true, guestSlot: slot,
@@ -3096,10 +3119,10 @@ export class LocalStore {
       db.selfGuestBooks[bid] = { rosterId, organizerUid: org.uid, names: mergeBookNames(db.selfGuestBooks[bid]?.names || [], clean), updatedAt: now };
     }
     this._queueSignupPing?.(db, onWait ? 'espera' : 'alta', { id: hostId, ...hostRow }, match);
-    this._pushLogs?.(db, [selfMoveEntry(match, this._venuesOf(db), { id: hostId, ...hostRow }, {
+    this._pushLogs?.(db, [...(hostIsNew ? [selfMoveEntry(match, this._venuesOf(db), { id: hostId, ...hostRow }, {
       type: 'se anotó', detail: onWait ? 'En la lista de espera' : 'Pendiente de confirmación',
       actorName: org?.name || person?.name || '', actorUid: org?.uid || '', rosterId, guest: true, shareToken: org?.token || '',
-    })]);
+    })] : []), ...guestLogs]);
     this._save(db);
     this._emit?.();
     return { placement };
@@ -3122,6 +3145,12 @@ export class LocalStore {
       const drop = this.actor?.uid ? null : selfDropEntry({ playerId, player, match: { id: player.matchId, ...match }, decision: selfDropPenalty({ player, match, now }), now });
       if (drop) { db.behavior ||= {}; if (!db.behavior[drop.docId]) db.behavior[drop.docId] = drop.entry; }
     }
+    const hostRow = db.players[hostId] ? { id: hostId, ...db.players[hostId] } : { name: player.invitedByName || '' };
+    const logMatch = { id: player.matchId, ...match };
+    this._pushLogs?.(db, remove.map((row, i) => (row.invitedBy
+      ? selfGuestLogEntry(logMatch, this._venuesOf(db), { guest: row, hostName: hostRow.name, rosterId, type: 'se bajó', detail: '', at: now + i + 1 })
+      : selfMoveEntry(logMatch, this._venuesOf(db), row, { type: 'se bajó', detail: 'Anuló su lugar', actorName: row.name, rosterId, guest: true, shareToken: '' }))));
+    this._queueDropNotice(db, remove, hostRow, logMatch, rosterId);
     for (const row of remove) delete db.players[row.id];
     db.selfGuestGroups ||= {};
     const group = db.selfGuestGroups[guestGroupId(player.matchId, rosterId)] || null;
@@ -3398,10 +3427,19 @@ function sameAccessList(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+function movedAfter(mv) {
+  return mv.wasWaiting ? { ...mv.player, waiting: false, waitOrder: null } : mv.player;
+}
 function moveCountDeltas(moving, matchId) {
   const out = moving.filter((mv) => mv.from.id === matchId && occupiesSpot(mv.player)).length;
-  const inn = moving.filter((mv) => mv.to.id === matchId).length;
+  const inn = moving.filter((mv) => mv.to.id === matchId && occupiesSpot(movedAfter(mv))).length;
   return inn - out;
+}
+function moveChanges(moving, matchId) {
+  return [
+    ...moving.filter((mv) => mv.from.id === matchId).map((mv) => [mv.player, null]),
+    ...moving.filter((mv) => mv.to.id === matchId).map((mv) => [null, movedAfter(mv)]),
+  ];
 }
 
 /* ───────────── Firebase / Firestore ───────────── */
@@ -5532,6 +5570,7 @@ export class FirebaseStore {
     this._listenDated('players', 'matchDate');
     this._listenDated('confirmations', 'date');
     this._listenSanctionPings();
+    this._listenDropNotices();
     const deferListen = () => {
       if (this._lazyWanted.has('history')) this._listenHistory();
       // v304: Registro y compensaciones se escuchan al entrar a su pantalla (ensureData) o poco después del arranque.
@@ -6562,7 +6601,7 @@ export class FirebaseStore {
             }
             const prev = Number(mSnap.data()?.playerCount) || 0;
             const cap = Number(mSnap.data()?.capacity) > 0 ? Number(mSnap.data().capacity) : 14;
-            if (prev >= cap) throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
+            if (prev >= cap || Number(mSnap.data()?.waitCount) > 0) throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
             tx.set(playerRef, player);
             if (guardRef && guardBody) tx.set(guardRef, guardBody);
             tx.update(matchRef, { playerCount: prev + 1, updatedAt: now });
@@ -6590,7 +6629,12 @@ export class FirebaseStore {
         const batch = writeBatch(this.db);
         batch.set(playerRef, player);
         if (guardKey) batch.set(doc(this.db, GUARD_COLLECTION, phoneGuardId(match.id, guardKey)), phoneGuardDoc(newId, player, guardKey));
-        batch.update(doc(this.db, 'matches', match.id), { playerCount: increment(1), updatedAt: now });
+        // v336: solo suma al cupo quien ocupa lugar; la espera suma a waitCount.
+        if (occupiesSpot(player)) batch.update(doc(this.db, 'matches', match.id), { playerCount: increment(1), updatedAt: now });
+        else if (isWaitingRow(player)) {
+          const w = Number.isInteger(stored?.waitCount) ? increment(1) : realWaitCount(mates, match.id) + 1;
+          batch.update(doc(this.db, 'matches', match.id), { waitCount: w, waitTail: Math.min(1000000, Math.max(Number(stored?.waitTail) || 0, waitTailOf(mates, match.id), Math.trunc(Number(player.waitOrder) || 0))), updatedAt: now });
+        }
         try {
           await batch.commit();
         } catch (error) {
@@ -6615,7 +6659,7 @@ export class FirebaseStore {
           return made;
         });
       }
-      await saveStep('al actualizar el partido', `matches/${match.id}`, () => updateDoc(doc(this.db, 'matches', match.id), { ...countPatch(this.fs, stored, 1, mates.length), updatedAt: now }));
+      if (occupiesSpot(player)) await saveStep('al actualizar el partido', `matches/${match.id}`, () => updateDoc(doc(this.db, 'matches', match.id), { ...countPatch(this.fs, stored, 1, mates.length), updatedAt: now }));
     }
     if (canon) await saveStep('con el teléfono', `playerContacts/${ref.id}`, async () => {
       try {
@@ -6861,6 +6905,8 @@ export class FirebaseStore {
   }
   async selfJoin(match, person, { waiting = false, organizer = null } = {}) {
     if (!this.actor?.uid) return this._guestSelfJoin(match, person, { waiting, organizer });
+    // v336: con alguien en espera, al final de la espera.
+    if (waiting !== true && hasWaiting((this.state.matches || []).find((m) => m.id === match.id) || match, this.state.players)) waiting = true;
     const rosterId = String(person?.id || '').trim();
     if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
     refuseSelfDuplicate(this.state.players.filter((row) => row.matchId === match.id), { ...person, id: rosterId });
@@ -6883,16 +6929,15 @@ export class FirebaseStore {
       ...(org ? { addedByUid: org.uid, addedBy: org.name } : {}),
     });
     const player = this.state.players.find((row) => row.id === playerId) || { id: playerId, name: person?.name || '', rosterId };
-    const mine = !org || org.uid === this._actor().uid;
-    await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
-      type: 'se anotó',
-      detail: waiting ? 'En la lista de espera' : 'Pendiente de confirmación',
-      actorName: org?.name || person?.name || player.name,
-      actorUid: org?.uid || this._actor().uid,
-      rosterId,
-      guest: !mine,
-      shareToken: org?.token || '',
-    })]);
+    try {
+      await this._appendLogs([selfMoveEntry(match, this.state.venues, player, {
+        type: 'se anotó',
+        detail: waiting ? 'En la lista de espera' : 'Pendiente de confirmación',
+        actorName: org?.name || person?.name || player.name,
+        actorUid: this._actor().uid,
+        rosterId,
+      })]);
+    } catch (error) { console.warn('registro autoservicio', error?.code || 'sin-codigo'); }
     try { await this._writeSignupPing(waiting ? 'espera' : 'alta', player, match, org); }
     catch (error) { warnPingFailed(waiting ? 'espera' : 'alta', error); }
     return playerId;
@@ -6917,6 +6962,43 @@ export class FirebaseStore {
       organizerUid: kind === 'confirmado' ? '' : String(organizer?.uid || player?.addedByUid || ''),
       shareToken: kind === 'confirmado' ? '' : String(organizer?.token || player?.shareToken || ''),
     });
+  }
+  /** v336: aviso de baja en Próximos para el organizador del enlace. Nunca frena la baja. */
+  async _writeDropNotice({ rows, host, match, rosterId, organizerUid = '' }) {
+    try {
+      const first = rows?.[0] || {};
+      const only = String(organizerUid || first.addedByUid || '').trim();
+      const person = (this.state.roster || []).find((r) => r.id === rosterId);
+      // Mismos destinatarios que el push de baja.
+      let uids = only ? [only] : [match?.createdByUid, ...(match?.adders || [])].filter((u) => u && u !== '*');
+      if (!uids.length) uids = person?.holders || [person?.createdByUid].filter(Boolean);
+      const viewers = Array.isArray(match?.viewers) ? match.viewers : ['*'];
+      const { collection, doc } = this.fs;
+      for (const uid of new Set(uids)) {
+        if (!viewers.includes('*') && !viewers.includes(uid)) continue;
+        const body = dropNoticeFor({ rows, host, match, organizerUid: uid, rosterId });
+        if (!body) return;
+        if (person?.name) body.name = String(person.name);
+        await this._guestSet(doc(collection(this.db, 'dropNotices')), body, rosterId);
+      }
+    } catch (error) { console.warn('dropNotices', error?.code || 'sin-codigo'); }
+  }
+  _listenDropNotices() {
+    const uid = this.actor?.uid || '';
+    if (!this.fs || !uid) return;
+    const { collection, query, where, onSnapshot } = this.fs;
+    const un = onSnapshot(query(collection(this.db, 'dropNotices'), where('organizerUid', '==', uid)), (snap) => {
+      this.state.dropNotices = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      this._emit();
+    }, () => { this.state.dropNotices = []; this._emit(); });
+    this._swap('drop-notices', un);
+  }
+  async dismissDropNotice(id) {
+    if (!this.fs || !id) return;
+    const { doc, deleteDoc } = this.fs;
+    this.state.dropNotices = (this.state.dropNotices || []).filter((n) => n.id !== id);
+    this._emit();
+    await deleteDoc(doc(this.db, 'dropNotices', id));
   }
   async savePushToken(token) {
     const uid = this.actor?.uid || '';
@@ -7007,7 +7089,8 @@ export class FirebaseStore {
     await this._chargeSignupRate(rosterId, id);
     const now = Date.now();
     const access = playerAccess(match);
-    const onWait = waiting === true;
+    const liveMatch = (this.state.matches || []).find((row) => row.id === match.id) || match;
+    let onWait = waiting === true || hasWaiting(liveMatch, this.state.players);
     const player = {
       matchId: match.id,
       matchDate: match.date,
@@ -7015,7 +7098,7 @@ export class FirebaseStore {
       rosterId,
       selfSignup: true,
       waiting: onWait,
-      waitOrder: onWait ? nextWaitOrder(mates.filter((row) => row.waiting === true)) : null,
+      waitOrder: onWait ? nextSelfWaitOrder(liveMatch, mates) : null,
       tentative: !onWait,
       tentativeAt: onWait ? null : now,
       rosterAt: onWait ? null : now,
@@ -7059,21 +7142,42 @@ export class FirebaseStore {
           if (!mSnap.exists() || mSnap.data()?.cancelled === true || mSnap.data()?.playerVisible === false) {
             throw Object.assign(new Error('Este partido ya no está disponible.'), { code: 'match-not-open' });
           }
-          const prev = Number(mSnap.data()?.playerCount) || 0;
-          const cap = Number(mSnap.data()?.capacity) > 0 ? Number(mSnap.data().capacity) : 14;
+          const md = mSnap.data() || {};
+          const prev = Number(md.playerCount) || 0;
+          const cap = Number(md.capacity) > 0 ? Number(md.capacity) : 14;
+          const waits = Number(md.waitCount) || 0;
+          // v336: si alguien entró a la espera mientras tanto, va al final de la espera.
+          onWait = waiting === true || waits > 0;
           if (!onWait && prev >= cap) {
             throw Object.assign(new Error(SELF_MATCH_FULL_TEXT), { code: 'match-full' });
           }
+          Object.assign(player, { waiting: onWait, waitOrder: onWait ? nextSelfWaitOrder({ ...md, id: match.id }, mates) : null, tentative: !onWait, tentativeAt: onWait ? null : now, rosterAt: onWait ? null : now });
           tx.set(playerRef, player);
           if (guardRef && guardBody) tx.set(guardRef, guardBody);
-          tx.update(matchRef, { playerCount: prev + 1, updatedAt: now, lastSelfAction: id });
+          tx.update(matchRef, onWait
+            ? { waitCount: waits + 1, waitTail: player.waitOrder, updatedAt: now, lastSelfAction: 'n6:' + id }
+            : { playerCount: prev + 1, updatedAt: now, lastSelfAction: 'n6:' + id });
         });
       } else if (typeof writeBatch === 'function' && typeof increment === 'function') {
-        const batch = writeBatch(this.db);
-        batch.set(playerRef, player);
-        if (guardRef && guardBody) batch.set(guardRef, guardBody);
-        batch.update(matchRef, { playerCount: increment(1), updatedAt: now, lastSelfAction: id });
-        await batch.commit();
+        const send = async (m) => {
+          const batch = writeBatch(this.db);
+          if (onWait) player.waitOrder = nextSelfWaitOrder(m, mates);
+          batch.set(playerRef, player);
+          if (guardRef && guardBody) batch.set(guardRef, guardBody);
+          batch.update(matchRef, onWait
+            ? { waitCount: increment(1), waitTail: player.waitOrder, updatedAt: now, lastSelfAction: 'n6:' + id }
+            : { playerCount: increment(1), updatedAt: now, lastSelfAction: 'n6:' + id });
+          await batch.commit();
+        };
+        try { await send(liveMatch); } catch (error) {
+          if (!permissionDenied(error)) throw error;
+          await this.refreshGuestMatches?.();
+          const again = (this.state.matches || []).find((row) => row.id === match.id);
+          if (!again || (!onWait && !(Number(again.waitCount) > 0)) || (onWait && (Number(again.waitTail) || 0) < player.waitOrder)) throw error;
+          onWait = true;
+          Object.assign(player, { waiting: true, tentative: false, tentativeAt: null, rosterAt: null });
+          await send(again);
+        }
       } else if (guardKey) {
         await this._createPlayerWithGuard(playerRef, id, player, guardKey, { self: true, rosterId });
       } else {
@@ -7102,7 +7206,7 @@ export class FirebaseStore {
       throw error;
     }
     this.state.players = [...this.state.players.filter((row) => row.id !== id), { id, ...player }];
-    this.state.matches = (this.state.matches || []).map((row) => (row.id === match.id ? { ...row, playerCount: (Number(row.playerCount) || 0) + 1 } : row));
+    this.state.matches = (this.state.matches || []).map((row) => (row.id === match.id ? { ...row, ...spotPatch(row, [[null, player]]) } : row));
     this._emit();
     try {
       await this._appendLogs([selfMoveEntry(match, this.state.venues, { id, ...player }, {
@@ -7138,7 +7242,11 @@ export class FirebaseStore {
     await this._chargeSignupRate(player.rosterId || playerId, playerId);
     const { doc, deleteDoc, writeBatch, increment } = this.fs;
     const proved = !!this._guestLinkKey();
-    const canDec = typeof increment === 'function' && !!player.matchId && (Number(match?.playerCount) || 0) > 0;
+    // v336: solo resta del cupo quien lo ocupaba; la espera resta de waitCount.
+    const countFix = occupiesSpot(player)
+      ? ((Number(match?.playerCount) || 0) > 0 ? { playerCount: -1 } : null)
+      : (isWaitingRow(player) && (Number(match?.waitCount) || 0) > 0 ? { waitCount: -1 } : null);
+    const canDec = typeof increment === 'function' && !!player.matchId && !!countFix;
     // v248: confirmado que anula el día del partido: −0,5 en el mismo lote que la baja.
     // v310: además resta 1 en matches.playerCount en el mismo lote atómico (con fallback si el partido viejo tenía 0).
     const drop = selfDropEntry({ playerId, player, match, decision: selfDropPenalty({ player, match, now }), now });
@@ -7148,7 +7256,7 @@ export class FirebaseStore {
       batch.delete(doc(this.db, 'players', playerId));
       if (gid) batch.delete(doc(this.db, GUARD_COLLECTION, gid));
       if (withDrop) batch.set(doc(this.db, 'behavior', drop.docId), drop.entry);
-      if (withCount) batch.update(doc(this.db, 'matches', player.matchId), { playerCount: increment(-1), updatedAt: Date.now(), lastSelfAction: playerId });
+      if (withCount) batch.update(doc(this.db, 'matches', player.matchId), { [Object.keys(countFix)[0]]: increment(-1), updatedAt: Date.now(), lastSelfAction: 'n6:' + playerId });
       this._addLinkProof(batch, player.rosterId);
       return batch.commit();
     }, player);
@@ -7173,7 +7281,7 @@ export class FirebaseStore {
     }
     this.state.players = this.state.players.filter((row) => row.id !== playerId);
     if (decremented && player.matchId) {
-      this.state.matches = (this.state.matches || []).map((row) => (row.id === player.matchId ? { ...row, playerCount: Math.max(0, (Number(row.playerCount) || 0) - 1) } : row));
+      this.state.matches = (this.state.matches || []).map((row) => (row.id === player.matchId ? { ...row, ...spotPatch(row, [[player, null]]) } : row));
     }
     this._emit();
     try {
@@ -7186,6 +7294,7 @@ export class FirebaseStore {
         shareToken: '',
       })]);
     } catch { /* la baja ya quedó */ }
+    await this._writeDropNotice({ rows: [player], host: player, match, rosterId: player.rosterId });
     try { await this._writeSignupPing('baja', player, match, null); }
     catch { /* el aviso no es parte de la baja */ }
   }
@@ -7235,9 +7344,11 @@ export class FirebaseStore {
         type: 'se bajó',
         detail: 'Anuló su lugar',
         actorName: player.name,
+        actorUid: this._actor().uid,
         rosterId: player.rosterId || '',
       })]);
     } catch { /* la baja ya quedó */ }
+    await this._writeDropNotice({ rows: [player], host: player, match, rosterId: player.rosterId });
     await this.deletePlayer(playerId, { skipLog: true });
   }
   async confirmSelf(playerId) {
@@ -7440,7 +7551,45 @@ export class FirebaseStore {
     const moves = cur.id && typeof patch.phoneKey === 'string' && patch.phoneKey !== String(cur.phoneKey || '')
       ? guardMoves(id, cur, { ...cur, ...rest, phoneKey: patch.phoneKey }, rosterKey)
       : { set: null, drop: '' };
-    if (nextTeams.changed || moves.set || moves.drop) {
+    // v336: cambiar espera / no jugó mueve los contadores del partido en la misma transacción.
+    const spotChange = !!cur.matchId && ('waiting' in patch || 'noPlay' in patch) && typeof this.fs?.runTransaction === 'function';
+    if (spotChange) {
+      const writeSpot = async (dropOld) => this.fs.runTransaction(this.db, async (tx) => {
+        const pRef = doc(this.db, 'players', id);
+        const mRef = doc(this.db, 'matches', cur.matchId);
+        const pSnap = await tx.get(pRef);
+        const mSnap = await tx.get(mRef);
+        const before = pSnap.exists() ? pSnap.data() : cur;
+        const after = { ...before, ...rest };
+        tx.update(pRef, patch);
+        if (mSnap.exists()) {
+          const md = mSnap.data() || {};
+          const mp = spotPatch(md, [[before, after]], realWaitCount(this.state.players, cur.matchId));
+          if (isWaitingRow(after)) {
+            const tail = Math.max(Number(mp.waitTail) || 0, waitTailOf(this.state.players, cur.matchId));
+            if (tail > (Number(md.waitTail) || 0)) mp.waitTail = tail;
+          }
+          if (nextTeams.changed) mp.teams = nextTeams.teams;
+          if (Object.keys(mp).length) tx.update(mRef, { ...mp, updatedAt: patch.updatedAt });
+        }
+        if (moves.set) tx.set(doc(this.db, GUARD_COLLECTION, moves.set.id), moves.set.data);
+        if (dropOld && moves.drop) tx.delete(doc(this.db, GUARD_COLLECTION, moves.drop));
+      });
+      try {
+        await writeSpot(true);
+      } catch (error) {
+        if (!permissionDenied(error)) throw error;
+        if (moves.drop) {
+          try { await writeSpot(false); return await this._afterPlayerUpdate(id, data, cur, rest, sync, oldKey, patch, match); }
+          catch (again) { if (!permissionDenied(again) || !moves.set) throw again; }
+        }
+        if (moves.set) {
+          const explained = await this._explainGuardDenied(cur.matchId, moves.set.data.phoneKey, id);
+          if (explained) throw explained;
+        }
+        throw error;
+      }
+    } else if (nextTeams.changed || moves.set || moves.drop) {
       const write = async (dropOld) => {
         const batch = writeBatch(this.db);
         batch.update(doc(this.db, 'players', id), patch);
@@ -7982,14 +8131,15 @@ export class FirebaseStore {
         await this.fs.runTransaction(this.db, async (tx) => {
           counted = false;
           const mSnap = await tx.get(matchRef);
+          const pSnap = await tx.get(doc(this.db, 'players', id));
+          const live = pSnap.exists() ? pSnap.data() : null;
           tx.delete(doc(this.db, 'players', id));
           if (player?.confirmToken && !noCard) tx.delete(doc(this.db, 'confirmations', player.confirmToken));
           if (withLink) tx.delete(doc(this.db, 'links', player.shortCode));
           if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
           if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
           if (mSnap.exists()) {
-            const prev = Number(mSnap.data()?.playerCount) || 0;
-            const patch = { playerCount: Math.max(0, prev - 1), updatedAt: Date.now() };
+            const patch = { ...(live ? spotPatch(mSnap.data(), [[live, null]], realWaitCount(this.state.players, player.matchId)) : {}), updatedAt: Date.now() };
             const dropped = dropPlayer(mSnap.data()?.teams, id);
             if (dropped.changed) patch.teams = dropped.teams;
             tx.update(matchRef, patch);
@@ -8039,7 +8189,7 @@ export class FirebaseStore {
     }
     if (player) await this._syncConfirmGroup(id, { ...player, confirmToken: '' }, match, { skipId: id });
     if (!match) return;
-    await this._adjustMatchCount(match.id, -1, { dropPlayerId: id, localCount, fallbackTeams: nextTeams });
+    await this._adjustMatchCount(match.id, occupiesSpot(player) ? -1 : 0, { dropPlayerId: id, localCount, fallbackTeams: nextTeams });
     if (player && player.waiting !== true) await this.refreshDueAfterExit(player);
   }
   /**
@@ -8067,24 +8217,24 @@ export class FirebaseStore {
     for (const d of [...star.docs, ...mine.docs]) byId.set(d.id, { id: d.id, ...d.data() });
     const players = [...byId.values()];
     const match = { id: matchId, ...matchSnap.data() };
-    if (playerCountRepairTarget(match, players) == null) return { repaired: false, count: match.playerCount };
+    if (!countRepairPatch(match, players)) return { repaired: false, count: match.playerCount };
     if (typeof runTransaction === 'function') {
       let result = { repaired: false, count: null };
       await runTransaction(this.db, async (tx) => {
         const fresh = await tx.get(matchRef);
         if (!fresh.exists()) return;
         // Si playerCount cambió desde que se contaron los jugadores, hubo un alta o baja: no se pisa.
-        if (fresh.data()?.playerCount !== matchSnap.data()?.playerCount) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
-        const target = playerCountRepairTarget({ id: matchId, ...fresh.data() }, players);
-        if (target == null) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
-        tx.update(matchRef, { playerCount: target, updatedAt: Date.now() });
-        result = { repaired: true, count: target };
+        if (fresh.data()?.playerCount !== matchSnap.data()?.playerCount || fresh.data()?.waitCount !== matchSnap.data()?.waitCount || fresh.data()?.updatedAt !== matchSnap.data()?.updatedAt) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
+        const fix = countRepairPatch({ id: matchId, ...fresh.data() }, players);
+        if (!fix) { result = { repaired: false, count: fresh.data()?.playerCount ?? null }; return; }
+        tx.update(matchRef, { ...fix, updatedAt: Date.now() });
+        result = { repaired: true, count: fix.playerCount ?? fresh.data()?.playerCount ?? null };
       });
       return result;
     }
-    const target = playerCountRepairTarget(match, players);
-    await updateDoc(matchRef, { playerCount: target, updatedAt: Date.now() });
-    return { repaired: true, count: target };
+    const fix = countRepairPatch(match, players);
+    await updateDoc(matchRef, { ...fix, updatedAt: Date.now() });
+    return { repaired: true, count: fix.playerCount ?? match.playerCount };
   }
 
   /** v310: actualiza playerCount (y opcionalmente teams) de forma atómica con runTransaction. */
@@ -8186,8 +8336,7 @@ export class FirebaseStore {
       if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
 
       if (mSnap?.exists()) {
-        const prevCount = Number(mSnap.data()?.playerCount) || 0;
-        const patch = { playerCount: Math.max(0, prevCount - 1), updatedAt: now };
+        const patch = { ...spotPatch(mSnap.data(), [[livePlayer, null]], realWaitCount(this.state.players, matchId)), updatedAt: now };
         const dropped = dropPlayer(mSnap.data()?.teams, id);
         if (dropped.changed) patch.teams = dropped.teams;
         tx.update(matchRef, patch);
@@ -9095,14 +9244,27 @@ export class FirebaseStore {
     // Solo si el contador guardado alcanza (si no, queda como antes y se ajusta después sin bajar de 0).
     const countedInMerge = new Set();
     const mergeIncrement = this.fs?.increment;
+    const mergeRow = (pid) => allPlayers.find((item) => item.id === pid) || null;
+    const mergeChanges = (mid) => plan.teamReplaces.filter((t) => t.matchId === mid).flatMap((t) => {
+      const gone = mergeRow(t.fromPlayerId);
+      const kept = mergeRow(t.toPlayerId);
+      const kp = plan.playerPatches.find((x) => x.id === t.toPlayerId)?.patch || {};
+      return [...(gone ? [[gone, null]] : []), ...(kept ? [[kept, { ...kept, ...kp }]] : [])];
+    });
     if (typeof mergeIncrement === 'function') {
       const perMatch = new Map();
       for (const { matchId } of plan.teamReplaces) perMatch.set(matchId, (perMatch.get(matchId) || 0) + 1);
-      for (const [matchId, n] of perMatch) {
+      for (const [matchId] of perMatch) {
         const stored = (this.state.matches || []).find((item) => item.id === matchId);
         const count = stored?.playerCount;
-        if (!stored || !Number.isInteger(count) || count < n) continue;
-        const patch = { playerCount: mergeIncrement(-n), updatedAt: now };
+        if (!stored || !Number.isInteger(count)) continue;
+        const ch = mergeChanges(matchId);
+        const n = -ch.reduce((s, [a, b]) => s + (occupiesSpot(b) ? 1 : 0) - (occupiesSpot(a) ? 1 : 0), 0);
+        const w = ch.reduce((s, [a, b]) => s + (isWaitingRow(b) ? 1 : 0) - (isWaitingRow(a) ? 1 : 0), 0);
+        if (count < n) continue;
+        const patch = { updatedAt: now };
+        if (n) patch.playerCount = mergeIncrement(-n);
+        if (w && Number.isInteger(stored.waitCount) && stored.waitCount + w >= 0) patch.waitCount = mergeIncrement(w);
         for (const { matchId: mid, fromPlayerId } of plan.teamReplaces) {
           if (mid !== matchId) continue;
           const dropped = dropPlayer(patch.teams || stored.teams, fromPlayerId);
@@ -9117,7 +9279,8 @@ export class FirebaseStore {
     for (const { matchId, fromPlayerId } of plan.teamReplaces) {
       if (countedInMerge.has(matchId)) continue;
       const localCount = (this.state.players || []).filter((item) => item.matchId === matchId).length;
-      await this._adjustMatchCount(matchId, -1, { dropPlayerId: fromPlayerId, localCount });
+      const gone = mergeRow(fromPlayerId);
+      await this._adjustMatchCount(matchId, !gone || occupiesSpot(gone) ? -1 : 0, { dropPlayerId: fromPlayerId, localCount });
     }
     // El teléfono se escribe después: el lote de la ficha ya va al tope de
     // expresiones de las reglas. Si el otro organizador ya veía un número
@@ -9377,6 +9540,8 @@ export class FirebaseStore {
         const inn = plan.moved.filter((mv) => mv.to.id === matchId && occupiesSpot(mv.player)).length;
         const patch = {};
         if (Number.isInteger(data.playerCount)) patch.playerCount = Math.max(0, Math.min(500, data.playerCount - out + inn));
+        const { playerCount: _pc, ...waitFix } = spotPatch(data, moveChanges(plan.moved, matchId), realWaitCount(this.state.players, matchId));
+        Object.assign(patch, waitFix);
         let teams = data.teams;
         let changed = false;
         for (const mv of plan.moved) {
@@ -9549,6 +9714,8 @@ export class FirebaseStore {
         const patch = {};
         const delta = moveCountDeltas(moving, matchId);
         if (Number.isInteger(data.playerCount) && delta) patch.playerCount = Math.max(0, Math.min(500, data.playerCount + delta));
+        const { playerCount: _pc, ...waitFix } = spotPatch(data, moveChanges(moving, matchId), realWaitCount(this.state.players, matchId));
+        Object.assign(patch, waitFix);
         if (matchId === fromId && data.teams) {
           let teams = data.teams;
           let changed = false;
@@ -9978,6 +10145,7 @@ export class FirebaseStore {
       const m = await this._sgRead('matches', match.id);
       if (m) fresh = { ...match, ...m, id: match.id };
     }
+    // Las reglas miran waitCount del partido: sin ese dato no se fuerza la espera.
     const placeFor = (m) => guestPlacement({ host, hostIsNew, match: m });
     let placement = placeFor(fresh);
     if (placement === 'blocked') throw Object.assign(new Error('Esperá la respuesta del organizador antes de sumar invitados.'), { code: 'host-pending' });
@@ -9998,12 +10166,14 @@ export class FirebaseStore {
     const { doc, writeBatch, increment, serverTimestamp } = this.fs;
     const linkKey = this._guestLinkKey();
     let hostRow = host;
-    const send = async (where) => {
+    let sentAt = Date.now();
+    const send = async (where, withLogs = true) => {
       const now = Date.now();
+      sentAt = now;
       const at = serverTimestamp();
       const batch = writeBatch(this.db);
       const onWait = where === 'waiting';
-      let order = nextWaitOrder([...mates, ...(this.state.selfGuests || []).filter((g) => g.matchId === match.id)].filter((row) => row.waiting === true));
+      let order = nextSelfWaitOrder(fresh, [...mates, ...(this.state.selfGuests || []).filter((g) => g.matchId === match.id)]);
       if (hostIsNew) {
         const access = playerAccess(match);
         hostRow = {
@@ -10023,24 +10193,45 @@ export class FirebaseStore {
       const chg = clean.map((name, i) => {
         const slot = slots[i];
         const id = gid + '__g' + slot;
-        batch.set(doc(this.db, 'players', id), this._sgGuestRow({ match, hostId, rosterId, slot, index: i, name, hostRow, org, placement: where, waitOrder: order + i, linkKey, now, at }));
+        const row = this._sgGuestRow({ match, hostId, rosterId, slot, index: i, name, hostRow, org, placement: where, waitOrder: order + i, linkKey, now, at });
+        batch.set(doc(this.db, 'players', id), row);
+        if (withLogs) batch.set(doc(this.db, 'log', rid()), selfGuestLogEntry(match, this.state.venues, {
+          guest: { id, ...row }, hostName: String(person?.name || hostRow?.name || ''), rosterId, type: 'se anotó',
+          detail: onWait ? 'En la lista de espera' : 'Pendiente de confirmación', org, at: now + i + 1,
+        }));
         return id;
       });
-      const delta = chg.length + (hostIsNew ? 1 : 0);
+      const people = chg.length + (hostIsNew ? 1 : 0);
+      const delta = onWait ? 0 : people;
       batch.set(doc(this.db, 'selfGuestGroups', gid), {
         matchId: match.id, rosterId, hostId, ids: [...before, ...chg], op: 'add', chg, delta, wait: onWait,
         brake: false, answered: group?.answered === true, at, rateAt: rate.windowStart, rateN: rate.count,
         shareToken: org.token, organizerUid: org.uid, ...(linkKey ? { linkKey } : {}),
       });
       batch.set(doc(this.db, 'selfGuestLeads', gid), { at, pid: chg[0] });
-      batch.update(doc(this.db, 'matches', match.id), { playerCount: increment(delta), updatedAt: now, lastSelfAction: 'sg:' + gid });
+      batch.update(doc(this.db, 'matches', match.id), onWait
+        ? { waitCount: increment(people), waitTail: order + chg.length - 1, updatedAt: now, lastSelfAction: 's6:' + gid }
+        : { playerCount: increment(delta), updatedAt: now, lastSelfAction: 's6:' + gid });
       this._addLinkProof(batch, rosterId);
       await batch.commit();
     };
+    const sendSafe = async (where) => {
+      try { await send(where, true); } catch (error) {
+        if (!permissionDenied(error)) throw error;
+        await send(where, false);
+      }
+    };
     try {
-      await send(placement);
+      await sendSafe(placement);
     } catch (error) {
-      if (!permissionDenied(error) || placement !== 'pending') throw error;
+      if (!permissionDenied(error)) throw error;
+      if (placement === 'waiting') {
+        await this.refreshGuestMatches?.();
+        const again = (this.state.matches || []).find((row) => row.id === match.id);
+        if (!again || (Number(again.waitTail) || 0) <= (Number(fresh.waitTail) || 0)) throw error;
+        fresh = again;
+        await sendSafe(placement);
+      } else {
       if (hostIsNew) {
         const guardKey = guardKeyFor({ matchId: match.id, rosterId, phoneKey: '' }, String(person?.phoneKey || '') || this._rosterPhoneKey(rosterId));
         if (guardKey) {
@@ -10053,7 +10244,9 @@ export class FirebaseStore {
       const again = (this.state.matches || []).find((row) => row.id === match.id);
       if (!again || placeFor(again) !== 'waiting') throw error;
       placement = 'waiting';
-      await send(placement);
+      fresh = again;
+      await sendSafe(placement);
+      }
     }
     if (hostIsNew) this.state.players = [...this.state.players.filter((r) => r.id !== hostId), { id: hostId, ...hostRow }];
     try {
@@ -10065,12 +10258,12 @@ export class FirebaseStore {
       this._addLinkProof(b2, rosterId);
       await b2.commit();
     } catch { /* las sugerencias no frenan la anotación */ }
-    try {
-      await this._appendLogs([selfMoveEntry(match, this.state.venues, { id: hostId, ...(hostRow || {}) }, {
+    if (hostIsNew) try {
+      await this._appendLogs([{ ...selfMoveEntry(match, this.state.venues, { id: hostId, ...(hostRow || {}) }, {
         type: 'se anotó',
         detail: placement === 'waiting' ? 'En la lista de espera' : 'Pendiente de confirmación',
         actorName: org?.name || person?.name || '', actorUid: org?.uid || '', rosterId, guest: true, shareToken: org?.token || '',
-      })]);
+      }), at: sentAt }]);
     } catch { /* la anotación ya quedó */ }
     try { await this._writeSignupPing(placement === 'waiting' ? 'espera' : 'alta', { id: hostId, ...(hostRow || {}) }, match, org); }
     catch (error) { console.warn('No se pudo guardar el aviso (signupPings)', error?.code || 'sin-codigo', error); }
@@ -10099,14 +10292,28 @@ export class FirebaseStore {
     const { doc, writeBatch, increment, serverTimestamp } = this.fs;
     const chg = isGuest ? [playerId] : [...ids];
     const left = isGuest ? ids.filter((id) => id !== playerId) : [];
-    const delta = -chg.length - (isGuest ? 0 : 1);
+    const gone = [];
+    for (const id of chg) {
+      const row = known.find((r) => r.id === id) || (await this._sgRead('players', id, player.matchId));
+      gone.push({ id, ...(row || { matchId: player.matchId, invitedBy: hostId, name: '' }) });
+    }
+    const leaving = isGuest ? gone : [player, ...gone];
+    const spots = leaving.filter(occupiesSpot).length;
+    const waits = leaving.filter(isWaitingRow).length;
+    const delta = spots ? -spots : 0;
     const fresh = (Array.isArray(match?.viewers) ? match.viewers.includes('*') : true) ? await this._sgRead('matches', player.matchId) : null;
     const count = Number((fresh || match)?.playerCount) || 0;
+    const waitNow = Number((fresh || match)?.waitCount) || 0;
     const linkKey = this._guestLinkKey();
     const drop = isGuest ? null : selfDropEntry({ playerId, player, match, decision: selfDropPenalty({ player, match, now }), now });
-    const commit = async (withDrop, guardId) => {
+    const hostName = String((this.state.roster || []).find((r) => r.id === rosterId)?.name || host?.name || player.invitedByName || '');
+    const logMatch = { ...match, id: player.matchId };
+    const commit = async (withDrop, guardId, withLogs = true) => {
       const at = serverTimestamp();
       const batch = writeBatch(this.db);
+      if (withLogs) gone.forEach((g, i) => {
+        if (g.name) batch.set(doc(this.db, 'log', rid()), selfGuestLogEntry(logMatch, this.state.venues, { guest: g, hostName, rosterId, type: 'se bajó', detail: '', at: now + i + 1 }));
+      });
       for (const id of chg) batch.delete(doc(this.db, 'players', id));
       if (!isGuest) {
         batch.delete(doc(this.db, 'players', hostId));
@@ -10120,26 +10327,39 @@ export class FirebaseStore {
         brake: group?.brake === true || (answered && left.length === 0), answered, at, rateAt: rate.windowStart, rateN: rate.count,
         shareToken: String(group?.shareToken || ''), organizerUid: String(group?.organizerUid || ''), ...(linkKey ? { linkKey } : {}),
       });
-      if (count >= -delta) batch.update(doc(this.db, 'matches', player.matchId), { playerCount: increment(delta), updatedAt: Date.now(), lastSelfAction: 'sg:' + gid });
+      if (count >= -delta) {
+        const mp = { updatedAt: Date.now(), lastSelfAction: 's6:' + gid };
+        if (delta) mp.playerCount = increment(delta);
+        const w = Math.min(waits, waitNow);
+        if (w > 0) mp.waitCount = increment(-w);
+        batch.update(doc(this.db, 'matches', player.matchId), mp);
+      }
       this._addLinkProof(batch, rosterId);
       await batch.commit();
     };
-    if (isGuest) await commit(false, '');
+    const commitSafe = async (withDrop, guardId) => {
+      try { await commit(withDrop, guardId, true); } catch (error) {
+        if (!permissionDenied(error)) throw error;
+        await commit(withDrop, guardId, false);
+      }
+    };
+    if (isGuest) await commitSafe(false, '');
     else {
-      try { await this._deleteWithGuard((guardId) => commit(true, guardId), player); }
+      try { await this._deleteWithGuard((guardId) => commitSafe(true, guardId), player); }
       catch (error) {
         if (!drop || !permissionDenied(error)) throw error;
-        await this._deleteWithGuard((guardId) => commit(false, guardId), player);
+        await this._deleteWithGuard((guardId) => commitSafe(false, guardId), player);
       }
       this.state.players = this.state.players.filter((r) => r.id !== hostId);
     }
     this.state.selfGuests = (this.state.selfGuests || []).filter((g) => !chg.includes(g.id));
     const logRow = isGuest ? { ...player, rosterId } : player;
-    try {
-      await this._appendLogs([selfMoveEntry(match, this.state.venues, logRow, {
-        type: 'se bajó', detail: 'Anuló su lugar', actorName: host?.name || player.name, rosterId, guest: true, shareToken: '',
-      })]);
+    if (!isGuest) try {
+      await this._appendLogs([{ ...selfMoveEntry(match, this.state.venues, player, {
+        type: 'se bajó', detail: 'Anuló su lugar', actorName: player.name, rosterId, guest: true, shareToken: '',
+      }), at: now }]);
     } catch { /* la baja ya quedó */ }
+    await this._writeDropNotice({ rows: leaving, host: isGuest ? (host || { name: hostName }) : player, match: logMatch, rosterId, organizerUid: logRow.addedByUid || '' });
     try { await this._writeSignupPing('baja', logRow, match, null); } catch { /* el aviso no es parte de la baja */ }
   }
   /** En un partido «Solo yo» el grupo tiene que llevar el enlace de ese partido. */
@@ -10431,7 +10651,8 @@ export class FirebaseStore {
         if (free < rows.length || matchNow.cancelled === true) throw Object.assign(new Error('No entran todos.'), { code: 'group-full', free });
         for (const p of rows) tx.update(doc(this.db, 'players', p.id), { tentative: null, tentativeAt: null, ...acceptedByPatch(p, actor, { accepted: true }), updatedAt: now });
       } else if (kind === 'wait') {
-        let order = nextWaitOrder(all.filter((p) => p.waiting === true));
+        let order = Math.max(nextWaitOrder(all.filter((p) => p.waiting === true)), (Number(matchNow.waitTail) || 0) + 1);
+        Object.assign(mPatch, spotPatch(matchNow, rows.map((p, k) => [p, { ...p, waiting: true, waitOrder: order + k }]), realWaitCount(all, matchId)));
         let teams = matchNow.teams;
         for (const p of rows) {
           tx.update(doc(this.db, 'players', p.id), { waiting: true, tentative: null, tentativeAt: null, waitOrder: order++, rosterAt: null, updatedAt: now });
@@ -10451,7 +10672,7 @@ export class FirebaseStore {
           const d = dropPlayer(teams, p.id);
           if (d.changed) { teams = d.teams; mPatch.teams = teams; }
         }
-        mPatch.playerCount = Math.max(0, (Number(matchNow.playerCount) || 0) - rows.length);
+        Object.assign(mPatch, spotPatch(matchNow, rows.map((p) => [p, null]), realWaitCount(all, matchId)));
       }
       // Se escribe el partido siempre: cualquier alta o baja simultánea hace reintentar la transacción.
       tx.update(mRef, mPatch);
@@ -10482,7 +10703,6 @@ export class FirebaseStore {
     } else if (kind === 'wait') {
       this.state.players = (this.state.players || []).map((p) => (gone.has(p.id) ? { ...p, waiting: true, tentative: null, tentativeAt: null, rosterAt: null } : p));
       for (const p of rows) { try { await this.refreshDue(p.id, { ...p, waiting: true, tentative: null, tentativeAt: null }); } catch { /* se recalcula después */ } }
-      try { await this.repairPlayerCount(matchId); } catch { /* se corrige al abrir el partido */ }
     }
     try {
       const mates = local.filter((p) => p.matchId === matchId);
