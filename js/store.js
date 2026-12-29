@@ -133,7 +133,7 @@ import {
   DEFAULT_VENUE_ID, DEFAULT_VENUE_NAME, VENUES_DENIED_READ, cleanCourt, cleanVenueName, isVenueDenied, matchSize, sameVenueName, venueSlug,
 } from './venues.js';
 import { BACKUP_COLLECTIONS, BACKUP_WRITE_BATCH, COLLECTION_LABELS, RESET_STALLED, TRIAL_WRITE_PARALLEL, backupReadError, backupWriteError, buildBackup, firestoreRestFields, hostsBeforeGuests, parseBackup, plainValue, remapTrialBackup, requireAdmin, reviveValue, trialLinkStages, trialMockToken, trialOpKey, trialPlayerPlan, trialShouldReplace, withDeadline } from './backup.js';
-import { canSeeLog, inLogRange, matchEditDetail, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, LOG_PAGE, weekRange, rangeMillis } from './log.js';
+import { canSeeLog, inLogRange, matchEditDetail, moveLogEntries, pagoEntry, partidoEntry, paymentLines, playerLogFields, selfMoveEntry, setDefaultLogStaff, LOG_LIMIT, LOG_DAYS, LOG_PAGE, weekRange, rangeMillis } from './log.js';
 import { behaviorDeleteLog, behaviorLog, cleanBehaviorEntry } from './behavior.js';
 import { statsFetchRange } from './stats-range.js';
 import { expenseRecord } from './expenses.js';
@@ -2958,6 +2958,7 @@ export class LocalStore {
       }
       if (changed) match.teams = teams;
     }
+    this._pushLogs(db, plan.moving.flatMap((mv) => moveLogEntries(this._moveLogActor(who), mv, { roster: this._logRoster(db), now, staff: this._logStaff || undefined })));
     this._save(db);
     return { moved: plan.moving.map((mv) => ({ id: mv.id, name: mv.player.name || '', wasWaiting: mv.wasWaiting })), skipped: plan.skipped.map((s) => ({ id: s.id, name: s.name })) };
   }
@@ -2984,11 +2985,9 @@ export class LocalStore {
     const plan = planPlayerMoves({ moves, players, matches, rosterKey });
     const now = Date.now();
     for (const mv of plan.moved) {
-      const row = db.players[mv.id];
-      row.matchId = mv.to.id;
-      row.matchDate = mv.to.date || row.matchDate || '';
-      row.updatedAt = now;
-      if (who) row.updatedBy = who;
+      Object.assign(db.players[mv.id], movedPlayerPatch(mv, who, now));
+      const contact = db.contacts?.players?.[mv.id];
+      if (contact) contact.viewers = [...playerAccess(mv.to).viewers];
     }
     for (const matchId of plan.matchIds) {
       const match = db.matches[matchId];
@@ -3002,8 +3001,14 @@ export class LocalStore {
       }
       if (changed) match.teams = teams;
     }
+    this._pushLogs(db, plan.moved.flatMap((mv) => moveLogEntries(this._moveLogActor(who), mv, { roster: this._logRoster(db), now, staff: this._logStaff || undefined })));
     this._save(db);
     return plan.moved.length;
+  }
+  _moveLogActor(who) {
+    const actor = this._actor();
+    if (!actor.uid && !actor.name && who) return { uid: '', name: String(who) };
+    return actor;
   }
 }
 
@@ -9055,6 +9060,18 @@ export class FirebaseStore {
     const ids = [...new Set((moves || []).map((mv) => mv?.id).filter(Boolean))];
     if (!ids.length) throw Object.assign(new Error('No hay jugadores para mover.'), { code: 'swap-invalid' });
     let applied = null;
+    let writtenContacts = [];
+    // v333: igual que Mover, cada jugador toma la visibilidad y el enlace del partido al que entra.
+    const fallbackTokens = new Map();
+    const knownMatches = new Map((this.state.matches || []).map((m) => [m?.id, m]));
+    for (const to of new Set((moves || []).map((mv) => mv?.to).filter(Boolean))) {
+      const knownDest = knownMatches.get(to);
+      if (!knownDest || (knownDest.playerVisible !== false && !playerLinkKey(knownDest, knownDest.playerKey))) {
+        try { fallbackTokens.set(to, await this._playerLinkToken(knownDest || {})); } catch { fallbackTokens.set(to, ''); }
+      }
+    }
+    const hasContact = (p) => !!p && (p.hasPhone === true || !!this.state.playerContacts?.[p.id]);
+    const attempt = async (withContacts) => {
     await runTransaction(this.db, async (tx) => {
       applied = null;
       const playerSnaps = new Map();
@@ -9114,13 +9131,17 @@ export class FirebaseStore {
       for (const g of guardSets) {
         tx.set(doc(this.db, GUARD_COLLECTION, g.newId), phoneGuardDoc(g.mv.id, { ...g.mv.player, matchId: g.mv.to.id }, g.key, now));
       }
+      const contactIds = [];
       for (const mv of plan.moved) {
-        const patch = { matchId: mv.to.id, matchDate: mv.to.date || mv.player.matchDate || '', updatedAt: now };
-        if (who) patch.updatedBy = who;
-        tx.update(doc(this.db, 'players', mv.id), patch);
+        mv.fallbackToken = fallbackTokens.get(mv.to.id) || '';
+        tx.update(doc(this.db, 'players', mv.id), movedPlayerPatch(mv, who, now));
+        if (withContacts && hasContact(mv.player)) {
+          tx.update(doc(this.db, 'playerContacts', mv.id), { viewers: [...playerAccess(mv.to).viewers] });
+          contactIds.push(mv.id);
+        }
       }
       for (const c of confirmReads) {
-        if (c.snap.exists()) tx.update(doc(this.db, 'confirmations', c.token), { matchId: c.mv.to.id });
+        if (c.snap.exists()) tx.update(doc(this.db, 'confirmations', c.token), { matchId: c.mv.to.id, viewers: [...playerAccess(c.mv.to).viewers] });
       }
       for (const matchId of plan.matchIds) {
         const snap = matchSnaps.get(matchId);
@@ -9141,54 +9162,64 @@ export class FirebaseStore {
         if (Object.keys(patch).length) tx.update(doc(this.db, 'matches', matchId), { ...patch, updatedAt: now });
       }
       applied = { moved: plan.moved, matchIds: plan.matchIds, now };
+      writtenContacts = contactIds;
     });
+    };
+    let contactsAfter = false;
+    try {
+      await attempt(true);
+    } catch (error) {
+      const code = String(error?.code || '').replace(/^firestore\//, '');
+      const candidates = ids.some((id) => hasContact((this.state.players || []).find((p) => p.id === id)));
+      if (!candidates || !['permission-denied', 'not-found'].includes(code)) throw error;
+      contactsAfter = true;
+      await attempt(false);
+    }
+    if (applied) await this._fixMoveContacts(applied.moved, writtenContacts, contactsAfter);
     // v321: la transacción ya quedó guardada; se refleja al instante en lo cargado en la app, sin esperar
     // al listener (y aunque otra copia en memoria, como la de Jugadores/Historial, pise la lista general).
     if (applied) this._applyMovedPlayersLocally(applied);
+    if (applied) await this._writeMoveLogs(applied.moved, applied.now);
     return ids.length;
   }
 
+  /** v333: cada jugador movido o intercambiado deja su línea en Registro › Partidos, solo después de que el pase se guardó.
+   * Va aparte para no sumar escrituras a la transacción del pase, que ya está cerca del límite de las reglas. */
+  async _writeMoveLogs(moving, now) {
+    const actor = this.actor;
+    if (!actor?.uid || !moving?.length) return;
+    try {
+      const roster = this._logRoster();
+      const entries = moving.flatMap((mv) => moveLogEntries({ uid: actor.uid, name: actor.name || '' }, mv, { roster, now, staff: this._logStaff || undefined }));
+      const { doc, setDoc, writeBatch } = this.fs;
+      if (typeof writeBatch === 'function') {
+        for (let i = 0; i < entries.length; i += 300) {
+          const batch = writeBatch(this.db);
+          for (const entry of entries.slice(i, i + 300)) batch.set(doc(this.db, 'log', rid()), entry);
+          await batch.commit();
+        }
+      } else {
+        await Promise.all(entries.map((entry) => setDoc(doc(this.db, 'log', rid()), entry)));
+      }
+    } catch (error) {
+      // El pase ya se guardó: no se informa como si hubiera fallado.
+      console.error('No se pudo guardar el pase en el Registro:', error?.code || error?.message || error);
+    }
+  }
+  async _fixMoveContacts(moving, contactIds, contactsAfter) {
+    const missing = moving.filter((mv) => contactsAfter || (!contactIds.includes(mv.id) && mv.player.hasPhone !== false));
+    for (const mv of missing) {
+      try {
+        await this.fs.updateDoc(this.fs.doc(this.db, 'playerContacts', mv.id), { viewers: [...playerAccess(mv.to).viewers] });
+      } catch (e) {
+        if (!['not-found', 'permission-denied'].includes(String(e?.code || '').replace(/^firestore\//, ''))) console.error(e);
+      }
+    }
+  }
+
   /** v321: pasa en memoria los jugadores movidos al otro partido (todas las copias) y ajusta equipos y playerCount. */
-  _applyMovedPlayersLocally({ moved, matchIds, now }) {
-    const dest = new Map(moved.map((mv) => [mv.id, mv]));
-    const patchPlayer = (row) => {
-      const mv = row?.id ? dest.get(row.id) : null;
-      if (!mv) return row;
-      return { ...row, matchId: mv.to.id, matchDate: mv.to.date || row.matchDate || '', updatedAt: now };
-    };
-    const patchMatch = (row) => {
-      if (!row?.id || !matchIds.includes(row.id)) return row;
-      const next = { ...row };
-      const out = moved.filter((mv) => mv.from.id === row.id && occupiesSpot(mv.player)).length;
-      const inn = moved.filter((mv) => mv.to.id === row.id && occupiesSpot(mv.player)).length;
-      if (Number.isInteger(row.playerCount)) next.playerCount = Math.max(0, Math.min(500, row.playerCount - out + inn));
-      let teams = row.teams;
-      let changed = false;
-      for (const mv of moved) {
-        if (mv.from.id !== row.id || !teams) continue;
-        const dropped = dropPlayer(teams, mv.id);
-        if (dropped.changed) { teams = dropped.teams; changed = true; }
-      }
-      if (changed) next.teams = teams;
-      return next;
-    };
-    const pb = this._buckets?.players;
-    if (pb) for (const key of Object.keys(pb)) if (Array.isArray(pb[key])) pb[key] = pb[key].map(patchPlayer);
-    const mb = this._buckets?.matches;
-    if (mb) for (const key of Object.keys(mb)) if (Array.isArray(mb[key])) mb[key] = mb[key].map(patchMatch);
-    if (this._rosterParts?.players) {
-      for (const item of Object.values(this._rosterParts.players)) {
-        for (const part of ['star', 'mine']) if (Array.isArray(item?.[part])) item[part] = item[part].map(patchPlayer);
-      }
-    }
-    if (pb || mb) {
-      if (pb) this._rebuild('players');
-      if (mb) this._rebuild('matches');
-      if (pb && mb) return;
-    }
-    if (Array.isArray(this.state.players)) this.state.players = this.state.players.map(patchPlayer);
-    if (Array.isArray(this.state.matches)) this.state.matches = this.state.matches.map(patchMatch);
-    this._emit();
+  _applyMovedPlayersLocally({ moved, now }) {
+    this._applyMovedToOtherLocally({ moving: moved, now });
   }
 
   /**
@@ -9326,6 +9357,7 @@ export class FirebaseStore {
       }
     }
     if (applied?.moving?.length) this._applyMovedToOtherLocally(applied);
+    if (applied?.moving?.length) await this._writeMoveLogs(applied.moving, applied.now);
     const skipped = applied?.skipped || [];
     return {
       moved: (applied?.moving || []).map((mv) => ({ id: mv.id, name: mv.player.name || '', wasWaiting: mv.wasWaiting })),

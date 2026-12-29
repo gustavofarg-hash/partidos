@@ -188,8 +188,8 @@ test('código: confirmSelf copia la ficha solo si quien confirma anotó la fila;
   assert.match(rules, /\(playerPhoneMetaSame\(\) \|\| isPlayerCreator\(\) \|\| legacyPhoneMoveOk\(\)\)/);
 });
 
-test('versión f7c-v332 sin CACHE_REV', () => {
-  assert.match(sw, /const VERSION = 'f7c-v332';/);
+test('versión f7c-v333 sin CACHE_REV', () => {
+  assert.match(sw, /const VERSION = 'f7c-v333';/);
   assert.doesNotMatch(sw, /CACHE_REV/);
-  assert.match(app, /const APP_VERSION = 'f7c-v332';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v333';/);
 });

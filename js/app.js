@@ -34,7 +34,7 @@ import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWri
 import { anotoOrganizer, debtOwedTo, debtOwnerRows, pendingTransferPeople, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
-import { canSeeLog, logText, logWhen, weekRange } from './log.js';
+import { MOVE_LOG_TYPES, canSeeLog, logText, logWhen, weekRange } from './log.js';
 import { cleanExpenseDescription, defaultExpenseDate, expenseDateBounds, expenseLeftover, expenseRange, expenseTotal, expensesInRange, leftoverLabel, parseExpenseAmount, spentLabel } from './expenses.js';
 import { CREDIT_HISTORY_PAGE, autoCreditPassKey, canOfferCredit, creditAgainstDebts, creditAvailableLine, creditBalance, creditBalances, creditLoadSummary, creditPanelRows, creditReturnPlan, formatCreditHistoryAmount, formatCreditHistoryDate, paidAmountToCredit, retroactiveCreditIds } from './credit.js';
 import { openSession, staffUsers } from './auth.js';
@@ -66,7 +66,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v332';
+const APP_VERSION = 'f7c-v333';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -4155,7 +4155,11 @@ function openSwapSheet(leftId, rightId) {
 }
 
 /* ───────── v331: mover jugadores a otro partido (otra fecha/hora) ───────── */
-const moveWhen = (m) => `${capitalize(labelDate(m.date))} ${m.time || '--:--'}`;
+// v333: la cancha corta va justo después de la fecha y la hora: «Domingo 03/01 21:00 C1».
+const moveWhen = (m) => {
+  const court = courtMark(m);
+  return [capitalize(labelDate(m.date)), m.time || '--:--', court].filter(Boolean).join(' ');
+};
 /** Destinos: los mismos partidos de Próximos (hoy hasta hoy + 7), sin el de origen, donde organizo. */
 function moveDestinationsFor(m) {
   if (!m || m.cancelled === true || !canAdd(m, actor().uid)) return [];
@@ -4166,7 +4170,8 @@ function moveFreeSpots(match) {
 }
 function moveDestinationLabel(match) {
   const free = moveFreeSpots(match);
-  const court = courtLabel(match);
+  // Una cancha con número ya aparece junto a la fecha. Se conserva una cancha escrita con texto.
+  const court = courtMark(match) ? '' : courtLabel(match);
   const spots = free === 0 ? 'sin lugares libres' : `${free} ${free === 1 ? 'lugar libre' : 'lugares libres'}`;
   return `${moveWhen(match)} · ${placeOf(match)}${court ? ` · ${court}` : ''} · ${spots}`;
 }
@@ -7208,7 +7213,7 @@ function renderRegistro(r) {
     ? `<ul class="slots" id="log-list">${rows.map((entry) => `
       <li class="slot log-row">
         <div class="who">
-          <div class="name">${esc(entry.type)}</div>
+          <div class="name">${esc(MOVE_LOG_TYPES.includes(entry.type) ? MOVE_LOG_TYPES[0] : entry.type)}</div>
           <div class="sub"><span>${esc(logWhen(entry))}</span>${section === 'pagos' && entry.actorName ? `<span>Registró: ${orgNameHtml(entry.actorName, entry.actorUid)}</span>` : `<span>${orgNameHtml(entry.actorName || '', entry.actorUid)}</span>`}${section === 'pagos' && entry.paidTo ? `<span>Cobró: ${orgNameHtml(entry.paidTo)}</span>` : ''}</div>
           <div class="sub">${esc(logText(entry))}</div>
         </div>

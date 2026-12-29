@@ -99,9 +99,9 @@ test('el título del cartel es visible en claro y en html.dark, sin prefers-colo
   assert.doesNotMatch(block, /prefers-color-scheme/);
 });
 
-test('versión f7c-v332 y reglas/funciones intactas', () => {
-  assert.match(sw, /const VERSION = 'f7c-v332'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v332'/);
+test('versión f7c-v333 y reglas/funciones intactas', () => {
+  assert.match(sw, /const VERSION = 'f7c-v333'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v333'/);
   const rules = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
   assert.doesNotMatch(rules, /playAlertCue|ATENCIÓN|similarPlayerNames/);
 });

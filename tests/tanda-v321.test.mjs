@@ -7,9 +7,9 @@ import { FirebaseStore } from '../js/store.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('versión f7c-v332', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v332'/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v332'/);
+test('versión f7c-v333', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v333'/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v333'/);
 });
 
 test('la hoja de intercambio se redibuja cuando cambian los jugadores con la hoja abierta', () => {
@@ -46,7 +46,9 @@ test('Firebase: tras la transacción se actualizan en memoria los jugadores de l
   assert.equal(byId.get('p1').transfer, 5000);
   assert.equal(byId.get('p2').matchId, 'A');
   assert.equal(store._buckets.players.roster.find((p) => p.id === 'p1').matchId, 'B');
-  assert.equal(store._rosterParts.players['page:0'].mine[0].matchId, 'A');
+  // v333: los dos partidos son compartidos, así que el jugador queda en la parte pública.
+  assert.deepEqual(store._rosterParts.players['page:0'].mine, []);
+  assert.equal(store._rosterParts.players['page:0'].star.find((p) => p.id === 'p3').matchId, 'A');
   const mA = store.state.matches.find((m) => m.id === 'A');
   assert.deepEqual(mA.teams.bib, []);
   assert.ok(emitted > 0);
