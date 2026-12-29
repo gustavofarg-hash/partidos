@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY, createGuestPickTap } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v337';
+const APP_VERSION = 'f7c-v338';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -13954,16 +13954,63 @@ async function sgDrop(person, playerId, isHost) {
   }
 }
 
+let sgPickTap = null;
+let sgPicked = null;
+let sgDirty = false;
 function bindSelfGuests(person) {
   const list = $('#self-list');
   if (!list || !person) return;
   const rerender = (focus) => {
+    // v338: lo escrito cambió la pantalla sin pasar por replaceView; hay que repintar igual.
+    if (sgDirty) { sgDirty = false; viewHtml = ''; }
     renderPlayerSignup(person);
     if (focus) {
       const el = document.querySelector(focus);
       if (el) { el.focus(); const n = el.value?.length || 0; try { el.setSelectionRange(n, n); } catch { /* no texto */ } }
     }
   };
+  // v338: suelta el foco antes de escribir el nombre, para que lo que mande el teclado al cerrarse llegue antes.
+  const pickName = ({ matchId, index, name }) => {
+    const d = sgDrafts.get(matchId);
+    if (!d || !name || !(index >= 0 && index < d.names.length)) return;
+    const active = document.activeElement;
+    if (active?.matches?.('input[data-sg-name]')) active.blur();
+    d.names[index] = name;
+    d.suggest = null;
+    sgPicked = { matchId, index, name };
+    viewHtml = '';
+    rerender();
+  };
+  let pendingList = null;
+  const paintList = (input) => {
+    const d = sgDraft(input.dataset.match);
+    const i = Number(input.dataset.sgName);
+    const row = input.closest('.sg-row');
+    const wrap = input.closest('.name-wrap');
+    if (!row || !wrap) return;
+    const html = d.suggest && d.suggest.index === i ? sgSuggestHtml(matchById(input.dataset.match), d, i, person) : '';
+    const box = row.querySelector('.hitbox');
+    if (box && html && box.sgHtml === html) return;
+    box?.remove();
+    if (html) {
+      wrap.insertAdjacentHTML('afterend', html);
+      wrap.nextElementSibling.sgHtml = html;
+    }
+    wrap.classList.toggle('open', !!html);
+  };
+  sgPickTap ||= createGuestPickTap({ win: window, doc: document });
+  sgPickTap.bind(list, pickName, () => {
+    const input = pendingList;
+    pendingList = null;
+    if (input?.isConnected) paintList(input);
+  });
+  // El usuario vuelve al campo: lo que escriba de nuevo vale.
+  const release = (event) => {
+    if (sgPicked && event.target?.closest?.('input[data-sg-name]')) sgPicked = null;
+  };
+  list.addEventListener('focusin', release);
+  list.addEventListener('pointerdown', release);
+  list.addEventListener('keydown', release);
   list.addEventListener('click', (event) => {
     const t = event.target.closest('button');
     if (!t) return;
@@ -13986,10 +14033,7 @@ function bindSelfGuests(person) {
       d.suggest = d.suggest && d.suggest.index === i && d.suggest.mode === 'all' ? null : { index: i, mode: 'all' };
       rerender();
     } else if (t.matches('[data-sg-pick]')) {
-      const d = sgDraft(matchId);
-      d.names[Number(t.dataset.sgIndex)] = t.dataset.sgPick;
-      d.suggest = null;
-      rerender();
+      pickName({ matchId, index: Number(t.dataset.sgIndex), name: t.dataset.sgPick });
     } else if (t.matches('[data-sg-submit]')) {
       void sgSubmit(person, matchId);
     } else if (t.matches('[data-sg-drop]')) {
@@ -13998,19 +14042,27 @@ function bindSelfGuests(person) {
   });
   list.addEventListener('input', (event) => {
     const input = event.target.closest('input[data-sg-name]');
-    if (!input) return;
+    if (!input || input.isConnected === false) return;
     const d = sgDraft(input.dataset.match);
     const i = Number(input.dataset.sgName);
+    // v338: un input tardío del teclado no pisa el nombre recién elegido.
+    if (sgPicked && sgPicked.matchId === input.dataset.match && sgPicked.index === i) {
+      input.value = sgPicked.name;
+      return;
+    }
     d.names[i] = input.value;
     if (d.errors[i] && input.value.trim()) d.errors[i] = false;
     d.suggest = input.value.trim() ? { index: i, mode: 'type' } : null;
+    sgDirty = true;
     // Repinta solo la lista de sugerencias para no perder el foco.
-    const row = input.closest('.sg-row');
-    row.querySelector('.hitbox')?.remove();
-    const html = d.suggest ? sgSuggestHtml(matchById(input.dataset.match), d, i, person) : '';
-    if (html) input.closest('.name-wrap').insertAdjacentHTML('afterend', html);
-    input.closest('.name-wrap').classList.toggle('open', !!html);
+    if (sgPickTap.active()) pendingList = input;
+    else paintList(input);
     if (input.value.trim()) input.closest('.name-wrap').classList.remove('bad');
+  });
+  list.addEventListener('compositionend', (event) => {
+    const input = event.target.closest?.('input[data-sg-name]');
+    if (!input || !sgPicked || sgPicked.matchId !== input.dataset.match || sgPicked.index !== Number(input.dataset.sgName)) return;
+    input.value = sgPicked.name;
   });
 }
 

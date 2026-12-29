@@ -296,3 +296,89 @@ export function guestPickList({ book, names = [], index = 0, own = [], mode = 'a
   }
   return out;
 }
+
+/* ---------- v338: elegir un nombre de la lista con el dedo ---------- */
+export const GUEST_PICK_SLOP = 12;
+/** Un toque es apoyar y soltar casi en el mismo lugar; si el dedo se movió, es un desliz. */
+export function guestPickTap({ dx = 0, dy = 0, moved = false, limit = GUEST_PICK_SLOP } = {}) {
+  if (moved) return false;
+  return Math.hypot(Number(dx) || 0, Number(dy) || 0) <= limit;
+}
+/**
+ * Elige al soltar el dedo o el botón del mouse, con el nombre que estaba debajo al apoyar.
+ * No depende del click: un input del teclado o un repintado entre apoyar y soltar
+ * reemplaza el botón y el click se pierde o cae en otra fila.
+ */
+export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowMs = 800 }) {
+  let gesture = null;
+  let swallowUntil = 0;
+  let swallowAll = false;
+  const stop = () => {
+    win.removeEventListener('pointermove', onMove, true);
+    win.removeEventListener('pointerup', onUp, true);
+    win.removeEventListener('pointercancel', onCancel, true);
+  };
+  function onMove(event) {
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    if (!guestPickTap({ dx: event.clientX - gesture.x, dy: event.clientY - gesture.y, limit })) gesture.moved = true;
+  }
+  function finish(act) {
+    const g = gesture;
+    gesture = null;
+    stop();
+    swallowUntil = Date.now() + swallowMs;
+    swallowAll = act;
+    if (act) g.onPick(g.pick);
+    else g.onDrop?.();
+  }
+  function onCancel(event) {
+    if (gesture && event.pointerId === gesture.pointerId) finish(false);
+  }
+  function onUp(event) {
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    finish(guestPickTap({ dx: event.clientX - gesture.x, dy: event.clientY - gesture.y, moved: gesture.moved, limit }));
+  }
+  const swallowing = () => Date.now() < swallowUntil;
+  doc.addEventListener('pointerdown', (event) => {
+    swallowUntil = 0;
+    if (gesture && event.pointerId !== gesture.pointerId) finish(false);
+  }, true);
+  doc.addEventListener('keydown', () => { swallowUntil = 0; }, true);
+  doc.addEventListener('touchend', (event) => {
+    if (swallowing() && swallowAll && event.cancelable) event.preventDefault();
+  }, { capture: true, passive: false });
+  for (const type of ['mousedown', 'mouseup']) {
+    doc.addEventListener(type, (event) => {
+      if (swallowing() && swallowAll) { event.preventDefault(); event.stopPropagation(); }
+    }, true);
+  }
+  doc.addEventListener('click', (event) => {
+    if (!swallowing() || event.detail === 0) return;
+    if (!swallowAll && !event.target?.closest?.('[data-sg-pick]')) return;
+    swallowUntil = 0;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  return {
+    active: () => !!gesture,
+    bind(root, onPick, onDrop) {
+      root.addEventListener('pointerdown', (event) => {
+        const btn = event.target?.closest?.('[data-sg-pick]');
+        if (!btn || btn.disabled || event.isPrimary === false) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        stop();
+        gesture = {
+          x: event.clientX, y: event.clientY, pointerId: event.pointerId, moved: false, onPick, onDrop,
+          pick: { matchId: btn.dataset.match, index: Number(btn.dataset.sgIndex), name: btn.dataset.sgPick },
+        };
+        win.addEventListener('pointermove', onMove, true);
+        win.addEventListener('pointerup', onUp, true);
+        win.addEventListener('pointercancel', onCancel, true);
+      });
+      // Que el campo no pierda el foco antes de elegir: el teclado puede mandar un input al soltarlo.
+      root.addEventListener('mousedown', (event) => {
+        if (event.target?.closest?.('[data-sg-pick]')) event.preventDefault();
+      });
+    },
+  };
+}

@@ -25,8 +25,8 @@ const KA = 'TokenOrigenInventado1234567890';
 const KB = 'TokenDestinoInventado123456789';
 
 test('v332: versión', () => {
-  assert.ok(/const VERSION = 'f7c-v337'/.test(read('sw.js')));
-  assert.ok(/const APP_VERSION = 'f7c-v337'/.test(read('js/app.js')));
+  assert.ok(/const VERSION = 'f7c-v338'/.test(read('sw.js')));
+  assert.ok(/const APP_VERSION = 'f7c-v338'/.test(read('js/app.js')));
 });
 
 async function localFixture() {
