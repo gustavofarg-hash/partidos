@@ -1,6 +1,7 @@
 // Texto del aviso cuando el organizador confirma un alta del jugador.
 // Lo usan la página del jugador, el WhatsApp y las pruebas. No abre nada.
 import { capitalize, labelDate } from './dates.js';
+import { joinNames } from './self-guests.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -20,6 +21,19 @@ export function confirmBannerText(slot) {
 export function confirmWhatsAppText(firstName, slot) {
   const who = String(firstName || '').trim() || 'jugador';
   return `Hola ${who}, quedaste confirmado para el ${confirmSlot(slot)}.`;
+}
+
+/** v335: un solo WhatsApp al anfitrión cuando se acepta un grupo. */
+export function groupConfirmWhatsAppText(firstName, slot, guests, withHost = true) {
+  const who = String(firstName || '').trim() || 'jugador';
+  const names = (guests || []).map((g) => String(g?.name ?? g ?? '').trim().replace(/\s+/g, ' ')).filter(Boolean);
+  if (!names.length) return confirmWhatsAppText(firstName, slot);
+  const list = joinNames(names);
+  const one = names.length === 1;
+  const what = withHost
+    ? `quedaste confirmado con ${one ? 'tu invitado' : 'tus invitados'} ${list}`
+    : `${one ? 'quedó confirmado tu invitado' : 'quedaron confirmados tus invitados'} ${list}`;
+  return `Hola ${who}, ${what} para el ${confirmSlot(slot)}.`;
 }
 
 /** Altas ya confirmadas de esta ficha que el jugador todavía no cerró. */

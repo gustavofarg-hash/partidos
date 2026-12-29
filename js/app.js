@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, foldGuestName, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText } from './self-guests.js';
+import { effectiveGuestLimit, foldGuestName, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, guestPlacement } from './self-guests.js';
 import { confirmedLabel } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -53,7 +53,7 @@ import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLe
 import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, pendingConfirmLabel, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
 import { canConfirmSpot, canMarkHold, occupiesSpot, guestLinkSignupState, isForeignPendingSignup, isHoldPending, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
-import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
+import { confirmBannerText, confirmWhatsAppText, groupConfirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v334';
+const APP_VERSION = 'f7c-v335';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -8059,7 +8059,7 @@ function selfSignupSection(person) {
     const lockHtml = lock ? `<p class="self-note">${esc(lock)}</p>` : '';
     let control = '';
     if (action === 'join') control = `<button type="button" class="btn primary self-btn" data-self="join" data-match="${esc(match.id)}">Anotarme</button>`;
-    else if (action === 'wait') control = `<button type="button" class="btn self-btn" data-self="wait" data-match="${esc(match.id)}">Anotarme en lista de espera</button>`;
+    else if (action === 'wait') control = `<button type="button" class="btn primary self-btn" data-self="wait" data-match="${esc(match.id)}">Anotarme en lista de espera</button>`;
     else if (action === 'cancel') control = `<button type="button" class="btn self-btn" data-self="cancel" data-match="${esc(match.id)}" data-player="${esc(player?.id || '')}">${status === 'confirmed' ? 'Bajarme' : 'Cancelar'}</button>`;
     else if (action === 'blocked') control = '';
     else if (action === 'locked') {
@@ -8068,31 +8068,29 @@ function selfSignupSection(person) {
         ? `<a class="btn self-wa" href="${esc(waHref(phone))}" target="_blank" rel="noopener">WhatsApp</a>`
         : '';
     }
-    // v334: invitados desde el Autoservicio.
+    // v335: tarjeta del Autoservicio (opción A). Invitados desde v334.
     const sg = sgCard(person, { match, player, action, status, note }, organizer);
-    if (sg) {
-      return `<li class="self-card self-row sg-card${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
-      <div class="self-main">
-        <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
-        <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
-        ${sg.keepStatus ? statusHtml + payHtml : ''}
-        ${failHtml}
-        ${lockHtml}
-        ${sg.html}
+    const keepStatus = sg ? sg.keepStatus : true;
+    const keepControl = sg ? sg.keepControl : true;
+    const joining = action === 'join' || action === 'wait';
+    const topControl = joining ? (sg?.control || control) : '';
+    const sideControl = !joining && keepControl ? control : '';
+    const statusRow = keepStatus && (statusHtml || sideControl)
+      ? `<div class="self-st-row">${statusHtml}${sideControl ? `<div class="self-actions">${sideControl}</div>` : ''}</div>`
+      : '';
+    return `<li class="self-card self-row sg-card${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
+      <div class="self-top">
+        <div class="self-main">
+          <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
+          <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
+        </div>
+        ${topControl ? `<div class="self-actions self-join">${topControl}</div>` : ''}
       </div>
-      ${sg.keepControl && control ? `<div class="self-actions">${control}</div>` : ''}
-    </li>`;
-    }
-    return `<li class="self-card self-row${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
-      <div class="self-main">
-        <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
-        <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
-        ${statusHtml}
-        ${payHtml}
-        ${failHtml}
-        ${lockHtml}
-      </div>
-      ${control ? `<div class="self-actions">${control}</div>` : ''}
+      ${statusRow}
+      ${keepStatus ? payHtml : ''}
+      ${failHtml}
+      ${lockHtml}
+      ${sg ? sg.html : ''}
     </li>`;
   }).join('');
   return `<ul class="slots" id="self-list">${items}</ul>`;
@@ -13701,31 +13699,32 @@ function sgSuggestHtml(match, draft, i) {
   }).join('');
   return `<div class="hitbox">${mode === 'all' ? '<p class="hit-title">Tus invitados anteriores</p>' : ''}<ul class="roster-hits friend-hits">${items}</ul></div>`;
 }
-function sgFormHtml(match, draft, { limit, existing, submitLabel }) {
+function sgLabelHtml(label) {
+  return '<span>' + esc(label).replace(/ con (\d+) /, ' <span class="sg-nw">con $1</span> ') + '</span>';
+}
+function sgAddLink(match, label) {
+  return `<button type="button" class="sg-link" data-sg-plus data-match="${esc(match.id)}">${esc(label)}</button>`;
+}
+function sgFormHtml(match, draft, { limit, existing, laterLabel = '' }) {
   const rows = draft.names.map((name, i) => {
     const bad = draft.errors[i] ? ' bad' : '';
     const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i) : '';
+    const label = `Nombre del invitado ${i + 1}`;
     return `<div class="friend-row sg-row" data-sg-row="${i}">
-      <label class="fname">Nombre del invitado ${i + 1} <span class="req">*</span></label>
-      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="Nombre del invitado" aria-label="Nombre del invitado ${i + 1}"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button><button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado">×</button></div>
-      ${draft.errors[i] ? `<p class="self-error">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
+      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button><button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button></div>
+      ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
       ${sug}
     </div>`;
   }).join('');
   const atLimit = existing + draft.names.length >= limit;
+  const more = draft.limitHit || atLimit ? `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>` : sgAddLink(match, '+ Agregar otro invitado');
+  const later = laterLabel ? `<button type="button" class="btn primary self-btn sg-fix" data-sg-submit data-match="${esc(match.id)}">${esc(laterLabel)}</button>` : '';
   return `<div class="sg-form" data-match="${esc(match.id)}">
-    <div class="friend-qty"><span>Anotar invitados</span><div class="qty">
-      <button type="button" class="btn" data-sg-minus data-match="${esc(match.id)}" aria-label="Menos invitados"${draft.names.length ? '' : ' disabled'}>−</button>
-      <input value="${draft.names.length}" readonly aria-label="Cantidad de invitados">
-      <button type="button" class="btn" data-sg-plus data-match="${esc(match.id)}" aria-label="Más invitados"${atLimit ? ' disabled' : ''}>+</button>
-    </div></div>
-    ${draft.limitHit || atLimit ? `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>` : ''}
-    ${draft.names.length ? '<p class="mnote">Todos los nombres son obligatorios.</p>' : ''}
     ${rows}
-    ${draft.adding && !draft.names.length ? '' : `<button type="button" class="btn primary block sg-submit" data-sg-submit data-match="${esc(match.id)}">${esc(submitLabel)}</button>`}
+    <div class="sg-more">${more}${later}</div>
   </div>`;
 }
-function sgPayHtml(host, guests, match) {
+function sgPayHtml(host, guests, match, hostLabel = '') {
   const show = selfPayShow();
   if (show?.pending !== true) return '';
   const owes = (p) => confirmedTitular(p) && selfPayLines(p, match, { paid: false, process: false, partial: true, pending: true, promo: false }).some((l) => l.cls === 'due');
@@ -13736,13 +13735,14 @@ function sgPayHtml(host, guests, match) {
     const received = paymentParts(p).received || 0;
     return Math.max(0, due - received);
   };
-  const lines = people.map((p) => ({ name: p.name, due: dueOf(p) })).filter((l) => l.due > 0);
+  const lines = people.map((p) => ({ name: p.id === host.id && hostLabel ? hostLabel : p.name, due: dueOf(p) })).filter((l) => l.due > 0);
   if (!lines.length) return '';
   const total = lines.reduce((s, l) => s + l.due, 0);
   return `<div class="sg-pay"><div class="payline total self-pay due"><span>Total pendiente de pago</span><span>${esc(formatARS(total))}</span></div>${lines.map((l) => `<div class="payline"><span>${esc(l.name)}</span><span>${esc(formatARS(l.due))}</span></div>`).join('')}</div>`;
 }
 /**
- * Devuelve null para dejar la tarjeta de siempre, o { html, keepStatus, keepControl }.
+ * Devuelve null para la tarjeta sin invitados, o { html, keepStatus, keepControl, control }.
+ * v335: «+ Agregar invitados» debajo de la fecha; el botón de anotarse queda a la derecha.
  */
 function sgCard(person, row, organizer) {
   if (!person?.id || app.store?.selfGuestJoin == null || (app.session?.user && app.store.actor?.uid)) return null;
@@ -13756,23 +13756,23 @@ function sgCard(person, row, organizer) {
   const group = sgGroupFor(match.id, person.id);
   const brake = group?.brake === true;
   const organizerName = organizer?.name || '';
+  const limit = sgLimitFor(match);
+  const brakeHtml = `<p class="sg-limit brake">${esc(GUEST_BRAKE_TEXT)}</p>`;
   if (!player) {
     if (action !== 'join' && action !== 'wait') return null;
-    if (brake) {
-      return { html: `<div class="sg-body"><button type="button" class="btn ${action === 'join' ? 'primary ' : ''}self-btn" data-self="${action}" data-match="${esc(match.id)}">${action === 'wait' ? 'Anotarme en lista de espera' : 'Anotarme'}</button><p class="sg-limit brake">${esc(GUEST_BRAKE_TEXT)}</p></div>`, keepStatus: true, keepControl: false };
-    }
-    if (sgLimitFor(match) <= 0) return null;
+    if (brake) return { html: `<div class="sg-body">${brakeHtml}</div>`, keepStatus: true, keepControl: true };
+    if (limit <= 0) return null;
     const d = sgDraft(match.id);
-    return { html: `<div class="sg-body">${sgFormHtml(match, d, { limit: sgLimitFor(match), existing: 0, submitLabel: action === 'wait' ? 'Anotarme en lista de espera' : 'Anotarme' })}</div>`, keepStatus: true, keepControl: false };
+    if (!d.names.length) return { html: `<div class="sg-body">${sgAddLink(match, '+ Agregar invitados')}</div>`, keepStatus: true, keepControl: true };
+    const control = `<button type="button" class="btn primary self-btn" data-sg-submit data-match="${esc(match.id)}">${sgLabelHtml(guestSignupLabel(d.names.length, action === 'wait'))}</button>`;
+    return { html: `<div class="sg-body">${sgFormHtml(match, d, { limit, existing: 0 })}</div>`, keepStatus: true, keepControl: true, control };
   }
   const guests = guestsOfHost(all, player).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
   const hostPending = player.tentative === true && player.waiting !== true;
   const draft = sgDrafts.get(match.id);
   const guestPending = guests.some((g) => g.tentative === true && g.waiting !== true);
-  if (!guests.length && !brake && !(draft && draft.open)) {
-    if (hostPending || player.noPlay === true || (action !== 'cancel' && action !== 'locked') || sgLimitFor(match) <= 0) return null;
-    return { html: `<div class="sg-body sg-alone"><button type="button" class="btn block sg-add" data-sg-open data-match="${esc(match.id)}">Sumar invitados</button></div>`, keepStatus: true, keepControl: true };
-  }
+  if (!guests.length && !brake && (hostPending || player.noPlay === true || (action !== 'cancel' && action !== 'locked') || limit <= 0)) return null;
+  const hostLabel = `${signupGreetingName(person)} (yo)`;
   let html = '';
   if (guests.length) {
     const people = [player, ...guests].map((p) => {
@@ -13780,18 +13780,22 @@ function sgCard(person, row, organizer) {
       const locked = sgLocked(p, match);
       const isHost = p.id === player.id;
       const btn = locked ? '' : `<button type="button" class="btn self-btn" data-sg-drop="${esc(p.id)}" data-match="${esc(match.id)}" data-host="${isHost ? '1' : '0'}">${st.btn}</button>`;
-      return `<div class="person"><div class="person-main"><div class="person-name">${esc(p.name)}</div><p class="self-status ${st.cls}">${esc(st.text)}</p></div>${btn}</div>`;
+      return `<div class="person"><div class="person-main"><div class="person-name">${esc(isHost ? hostLabel : p.name)}</div><p class="self-status ${st.cls}">${esc(st.text)}</p></div>${btn}</div>`;
     }).join('');
     if (hostPending) html += `<p class="self-status pending group-status">${esc(pendingConfirmLabel(organizerName))}</p>`;
     html += `<div class="people">${people}</div>`;
   }
-  if (!hostPending) {
-    if (brake && !guestPending) html += `<p class="sg-limit brake">${esc(GUEST_BRAKE_TEXT)}</p>`;
-    else if (draft && draft.open) html += sgFormHtml(match, draft, { limit: sgLimitFor(match), existing: guests.length, submitLabel: 'Sumar invitados' });
-    else if (!guestPending && !guests.length) html += `<button type="button" class="btn block sg-add" data-sg-open data-match="${esc(match.id)}">Sumar invitados</button>`;
-    else if (!guestPending) html += `<button type="button" class="btn block sg-add" data-sg-open data-match="${esc(match.id)}">Sumar invitados</button>`;
+  if (!hostPending && !guestPending) {
+    if (brake) html += brakeHtml;
+    else if (limit > 0 && player.noPlay !== true) {
+      if (guests.length >= limit) html += `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>`;
+      else if (draft?.names.length) {
+        const waiting = guestPlacement({ host: player, hostIsNew: false, match, players: all }) === 'waiting';
+        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length, waiting) });
+      } else html += sgAddLink(match, '+ Agregar invitados');
+    }
   }
-  if (guests.length && player.tentative !== true && player.waiting !== true) html += sgPayHtml(player, guests, match);
+  if (guests.length && player.tentative !== true && player.waiting !== true) html += sgPayHtml(player, guests, match, hostLabel);
   return { html: `<div class="sg-body">${html}</div>`, keepStatus: !guests.length, keepControl: !guests.length };
 }
 
@@ -13880,10 +13884,6 @@ function bindSelfGuests(person) {
       if (existing + d.names.length >= sgLimitFor(match)) { d.limitHit = true; rerender(); return; }
       d.names.push(''); d.limitHit = false; d.errors = [];
       rerender(`input[data-sg-name="${d.names.length - 1}"][data-match="${CSS.escape(matchId)}"]`);
-    } else if (t.matches('[data-sg-minus]')) {
-      const d = sgDraft(matchId);
-      d.names.pop(); d.limitHit = false; d.errors = []; d.suggest = null;
-      rerender();
     } else if (t.matches('[data-sg-remove]')) {
       const d = sgDraft(matchId);
       d.names.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
@@ -13897,10 +13897,6 @@ function bindSelfGuests(person) {
       const d = sgDraft(matchId);
       d.names[Number(t.dataset.sgIndex)] = t.dataset.sgPick;
       d.suggest = null;
-      rerender();
-    } else if (t.matches('[data-sg-open]')) {
-      const d = sgDraft(matchId);
-      d.open = true; d.adding = true; d.names = [''];
       rerender();
     } else if (t.matches('[data-sg-submit]')) {
       void sgSubmit(person, matchId);
@@ -13926,8 +13922,24 @@ function bindSelfGuests(person) {
   });
 }
 
+var sgBooks;
+function sgSyncBooks() {
+  sgBooks ||= { key: null, timer: 0 };
+  const st = app.store?.state;
+  if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestBooks || !st?.playersReady || !st.rosterReady || !st.rosterLocks) return;
+  const key = actor().uid + '|' + (st.players || []).filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.name + '@' + (p.signedUpWith || '')).sort().join(',');
+  if (key === sgBooks.key) return;
+  sgBooks.key = key;
+  const tick = () => {
+    if (app.store._gbBusy) { sgBooks.timer = setTimeout(tick, 2000); return; }
+    void app.store.syncGuestBooks();
+  };
+  clearTimeout(sgBooks.timer);
+  sgBooks.timer = setTimeout(tick, 3000);
+}
 var sgSync;
 function sgSyncGroups() {
+  sgSyncBooks();
   sgSync ||= { key: null, timer: 0 };
   if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestGroups) return;
   const players = app.store.state?.players;
@@ -13948,6 +13960,7 @@ function sgSyncGroups() {
 
 /** v334: aceptar / rechazar / pasar a la espera un grupo de invitados, todo junto. */
 let sgAnswering = false;
+let sgPopup = null;
 async function sgOrganizerAction(kind, ids, hostId) {
   if (sgAnswering || !ids.length) return;
   const gone = () => { toast('Este pedido ya cambió.'); render(); };
@@ -13961,6 +13974,10 @@ async function sgOrganizerAction(kind, ids, hostId) {
     const match = knownMatches().find((item) => item.id === rows[0].matchId) || null;
     const me = actor();
     const credits = {};
+    // v335: un solo WhatsApp al anfitrión con todos los aceptados.
+    const popup = kind === 'accept' && host && match ? window.open('', '_blank') : null;
+    if (popup) popup.opener = null;
+    sgPopup = popup;
     const owners = {};
     const before = app.players;
     if (kind === 'reject') {
@@ -14020,9 +14037,20 @@ async function sgOrganizerAction(kind, ids, hostId) {
         } catch (e) { console.warn('promo espera', e?.code || 'sin-codigo'); }
       }
     }
+    if (kind === 'accept' && host && match) {
+      sgPopup = null;
+      const withHost = rows.some((p) => p.id === host.id);
+      const guests = rows.filter((p) => p.id !== host.id).sort((a, b) => (Number(a.guestSlot) || 0) - (Number(b.guestSlot) || 0));
+      const text = groupConfirmWhatsAppText(givenName(host, app.roster), { date: match.date, time: match.time, place: placeOf(match) }, guests, withHost);
+      const url = waSendUrl({ phone: withAgendaPhone(host).phone || '', text });
+      if (popup) popup.location = url;
+      else window.open(url, '_blank', 'noopener');
+    }
     toast(msg);
     if (kind === 'wait') render();
   } finally {
+    sgPopup?.close();
+    sgPopup = null;
     sgAnswering = false;
   }
 }

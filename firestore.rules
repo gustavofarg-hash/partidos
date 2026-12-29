@@ -2725,6 +2725,16 @@ service cloud.firestore {
           && shareTokenData(request.resource.data.shareToken).uid == request.resource.data.organizerUid
           && request.resource.data.names is list && request.resource.data.names.size() <= 40;
       allow update: if sgRekey(resource.data.rosterId) && linkResetter(resource.data.rosterId);
+      // v335: el organizador suma a su propio libro los nombres de los invitados que cargó él.
+      allow get: if isActiveStaff() && bid.size() > request.auth.uid.size() + 2
+          && bid[bid.size() - request.auth.uid.size() - 2:bid.size()] == '__' + request.auth.uid;
+      allow create, update: if linkResetter(request.resource.data.rosterId)
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey'])
+          && guestRosterBase(request.resource.data.rosterId)
+          && request.resource.data.organizerUid == request.auth.uid
+          && bid == request.resource.data.rosterId + '__' + request.auth.uid
+          && (!linkLocked(request.resource.data.rosterId) || request.resource.data.get('linkKey', '') == linkKeyOf(request.resource.data.rosterId))
+          && request.resource.data.names is list && request.resource.data.names.size() <= 40;
       allow delete: if isAdmin();
     }
 

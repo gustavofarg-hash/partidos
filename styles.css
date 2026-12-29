@@ -2407,3 +2407,57 @@ html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
 .pending-group .stack { display: grid; gap: 8px; margin-top: 10px; }
 .pending-group .capacity { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; color: var(--danger); font-weight: 800; }
 .pending-dup { margin: 6px 0 0; color: var(--warn-text, #8a5a00); font-weight: 700; }
+
+/* v335: tarjeta del Autoservicio (opción A). Todo el texto del tamaño de la fecha. */
+#self-list .self-card {
+  flex-direction: column; align-items: stretch; gap: 0; overflow: visible;
+  padding: 10px 8px; font-size: 0.8125rem; line-height: 1.3;
+}
+#self-list .self-card * { font-size: inherit; }
+#self-list .self-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#self-list .self-top .self-main { flex: 1 1 0; width: auto; min-width: 0; overflow: visible; gap: 3px; }
+#self-list .self-card .self-when { font-size: inherit; line-height: 1.3; overflow: visible; white-space: normal; text-overflow: unset; }
+#self-list .self-card .self-place { font-size: inherit; line-height: 1.3; }
+#self-list .self-card .self-place .self-bit { align-items: center; }
+#self-list .self-card .self-status,
+#self-list .self-card .self-pay,
+#self-list .self-card .self-error,
+#self-list .self-card .self-note,
+#self-list .self-card .badge.to-confirm.self-to-confirm { font-size: inherit; line-height: 1.3; }
+#self-list .self-card > .self-pay, #self-list .self-card > .self-error, #self-list .self-card > .self-note { margin-top: 4px; }
+#self-list .self-actions.self-join { flex: 0 0 96px; width: 96px; max-width: 96px; margin-left: 0; }
+#self-list .self-join .self-btn,
+#self-list .self-btn.sg-fix {
+  flex: 0 0 96px; width: 96px; min-width: 96px; max-width: 96px; min-height: 48px;
+  padding: 6px 2px; font-size: inherit; line-height: 1.18; white-space: normal; overflow-wrap: normal;
+  text-wrap: balance;
+}
+#self-list .self-st-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; min-width: 0; }
+#self-list .self-st-row .self-status { flex: 1 1 auto; min-width: 0; }
+#self-list .self-st-row .self-actions { flex: none; max-width: none; margin-left: auto; }
+#self-list .self-st-row .self-btn, #self-list .self-st-row .self-wa, #self-list .person .self-btn {
+  min-height: 40px; padding: 6px 8px; font-size: inherit; line-height: 1.2; white-space: nowrap; flex: none;
+}
+#self-list .sg-body { margin-top: 6px; padding-top: 0; border-top: 0; min-width: 0; }
+#self-list .sg-body:empty { display: none; }
+#self-list .sg-link {
+  align-self: flex-start; display: inline-block; border: 0; background: none; margin: 0; padding: 4px 2px;
+  color: var(--muted); font: inherit; font-weight: 600; line-height: 1.3; text-align: left;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+#self-list .sg-form { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; min-width: 0; }
+#self-list .sg-form .friend-row { margin: 0; }
+#self-list .sg-form .name-wrap input.friend-name { font-size: inherit; }
+#self-list .sg-form .name-wrap input.friend-name::placeholder { color: var(--muted); opacity: 1; font-size: inherit; }
+#self-list .sg-form .search { flex-basis: 46px; font-size: 1.125em; }
+#self-list .sg-form .gx { font-size: 1.625em; }
+#self-list .sg-form .hit-title, #self-list .sg-form .roster-hit b, #self-list .sg-form .roster-hit small { font-size: inherit; }
+#self-list .sg-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+#self-list .sg-more > .sg-link { align-self: center; }
+#self-list .sg-more > .sg-limit { flex: 1 1 auto; margin: 0; }
+#self-list .sg-limit { font-size: inherit; line-height: 1.3; margin: 8px 0 0; padding: 10px 12px; }
+#self-list .sg-body .person-main { min-width: 0; overflow-wrap: anywhere; }
+#self-list .sg-body .group-status { margin: 0 0 2px; }
+#self-list .sg-pay .payline.total { margin-top: 0; }
+
+#self-list .sg-nw { white-space: nowrap; }

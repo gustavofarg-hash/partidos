@@ -177,3 +177,60 @@ export function staleGuestIds(ids, rows, matchId, hostId) {
     return !row || row.matchId !== matchId || row.invitedBy !== hostId;
   });
 }
+
+/** v335: texto del botón de anotarse según cuántos invitados suma. */
+export function guestSignupLabel(count, waiting = false) {
+  const n = Math.max(0, Number(count) || 0);
+  if (waiting) return n ? 'Anotarnos en lista de espera' : 'Anotarme en lista de espera';
+  if (!n) return 'Anotarme';
+  return `Anotarme con ${n} invitado${n === 1 ? '' : 's'}`;
+}
+
+/** v335: quien ya está anotado manda solo los invitados nuevos. */
+export function laterGuestLabel(count, waiting = false) {
+  const n = Math.max(1, Number(count) || 1);
+  return `Anotar ${n} invitado${n === 1 ? '' : 's'}${waiting ? ' en lista de espera' : ''}`;
+}
+
+/** v335: organizador al que corresponde un invitado (el de «Se anotó con», o quien lo cargó). */
+export function guestOrganizerOf(guest) {
+  return String(guest?.signedUpWith || guest?.addedByUid || '').trim();
+}
+
+/**
+ * v335: nombres de los invitados de cada ficha, por organizador. Solo nombres.
+ * Devuelve Map(rosterId -> [nombres]), los más nuevos primero.
+ */
+export function organizerGuestNames(players, organizerUid, isAuto = () => false) {
+  const uid = String(organizerUid || '').trim();
+  const out = new Map();
+  if (!uid) return out;
+  const list = (players || []).filter(Boolean);
+  const byId = new Map(list.map((p) => [p.id, p]));
+  const guests = list.filter((p) => String(p.invitedBy || '').trim() && guestOrganizerOf(p) === uid)
+    .sort((a, b) => String(b.matchDate || '').localeCompare(String(a.matchDate || '')) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  for (const g of guests) {
+    const host = byId.get(g.invitedBy);
+    let rid = '';
+    if (host) {
+      if (host.invitedBy || host.matchId !== g.matchId) continue;
+      rid = String(host.rosterId || '').trim();
+    } else rid = String(g.hostRosterId || '').trim();
+    if (!rid) continue;
+    const name = cleanGuestName(g.name);
+    if (!name || g.guestAuto === true || isAuto(name)) continue;
+    if (!out.has(rid)) out.set(rid, []);
+    out.get(rid).push(name);
+  }
+  for (const [rid, names] of out) out.set(rid, mergeBookNames([], names));
+  return out;
+}
+
+/** v335: suma al libro los nombres que faltan, sin mover los que ya estaban. */
+export function addBookNames(prev, names) {
+  const base = mergeBookNames(prev || [], []);
+  const seen = new Set(base.map(foldGuestName));
+  const fresh = mergeBookNames([], names || []).filter((n) => !seen.has(foldGuestName(n)));
+  if (!fresh.length) return base;
+  return [...fresh, ...base].slice(0, GUEST_BOOK_MAX);
+}
