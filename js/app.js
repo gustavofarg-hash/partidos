@@ -3,7 +3,9 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames } from './self-guests.js';
+import { confirmedLabel, countRepairPatch } from './self-signup.js';
+import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
 import { AUTO_DROP_TITLE, autoDropCandidates, toggleAutoDropId } from './auto-drop.js';
 import { nextNotifyState, notifyChecked, readNotifyState, writeNotifyState } from './player-notify.js';
@@ -48,10 +50,10 @@ import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
 import { balanceTeams, bumpGoals, bumpScore, dropPlayerOn, emptyTeams, goaliesLeft, movePlayer, normalizeScore, normalizeTeams, orderTeamsByGoal, teamDragDrop, teamsBalance, teamsMessage } from './teams.js';
-import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, playerLink } from './share.js';
+import { appInstallUrl, appShareMessage, isPlayerDeepLink, organizerFirstName, organizerMatchesTitle, pendingConfirmLabel, playerLink } from './share.js';
 import { isTrialPage } from './trial.js';
 import { canConfirmSpot, canMarkHold, occupiesSpot, guestLinkSignupState, isForeignPendingSignup, isHoldPending, isPendingHold, isSelfPending, isSelfWaiting, PENDING_HOLD_LABEL, pendingSelfSignups, selfSignupRows, SHARE_TOKEN_LOAD_ERROR, signupLimitFrom, signupLimitRecord, signedUpWithFieldLabel, signedUpWithLine, SIGNUP_DENIED_TEXT } from './self-signup.js';
-import { confirmBannerText, confirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
+import { confirmBannerText, confirmWhatsAppText, groupConfirmWhatsAppText, unseenConfirmations } from './confirm-notice.js';
 import { foregroundPushPayload, foregroundPushText, iosPushHint, playerPushAvailable, playerPushDeniedNotice, registerOrganizerPush, registerPlayerPush, showForegroundPush } from './push.js';
 import { bindTap, tapChose } from './tap.js';
 import { SHORTCUT_DOUBLE_MS, shortcutHash, shortcutMatch } from './shortcut.js';
@@ -66,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v333';
+const APP_VERSION = 'f7c-v341';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -773,6 +775,7 @@ async function runRetroactiveAutoCredit() {
   if (!uid || autoCreditPassRunning || autoCreditPassDone(uid)) return;
   if (app.fromCache || app.creditsError || app.creditsReady !== true || app.playersReady !== true) {
     scheduleRetroactiveAutoCredit();
+    sgSyncGroups();
     return;
   }
   autoCreditPassRunning = true;
@@ -2168,6 +2171,15 @@ function renderHome(focusPending = false) {
   bindReminderBanners();
   const pending = $('#jugadores-a-confirmar') || $('#pending-signups');
   if (pending) pending.onclick = (event) => {
+    const dropX = event.target.closest('[data-drop-dismiss]');
+    if (dropX) return run(app.store.dismissDropNotice(dropX.dataset.dropDismiss));
+    const dropUp = event.target.closest('[data-drop-promote]');
+    if (dropUp) return promoteFromDropNotice(dropUp.dataset.dropPromote, dropUp.dataset.match);
+    const sgBtn = event.target.closest('[data-sg-accept], [data-sg-reject], [data-sg-wait]');
+    if (sgBtn) {
+      const kind = sgBtn.hasAttribute('data-sg-accept') ? 'accept' : (sgBtn.hasAttribute('data-sg-wait') ? 'wait' : 'reject');
+      return sgOrganizerAction(kind, String(sgBtn.dataset.sgIds || '').split(',').filter(Boolean), sgBtn.dataset.sgHost || '');
+    }
     const accept = event.target.closest('[data-accept]');
     if (accept) {
       const player = app.players.find((item) => item.id === accept.dataset.accept);
@@ -2913,6 +2925,44 @@ function openMatchSwitch(current) {
 const playerCountRepairTried = new Set();
 const playerCountRepairBusy = new Set();
 let playerCountRepairTimer = null;
+// v336: corrige en segundo plano los contadores de los próximos partidos (los que dejaron mal versiones viejas).
+var countHeal;
+function scheduleCountHeal() {
+  countHeal ||= { timer: 0, busy: false, tried: new Set(), seen: null };
+  if (countHeal.busy || countHeal.timer || countHeal.tried.size >= 20) return;
+  if (countHeal.seen && countHeal.seen[0] === app.matches && countHeal.seen[1] === app.players) return;
+  if (!app.session?.user || app.guestPlayer || app.store?.mode !== 'firebase') return;
+  countHeal.timer = setTimeout(async () => {
+    countHeal.timer = 0;
+    if (!app.session?.user || app.guestPlayer || app.playersReady !== true || app.fromCache === true || app.pendingWrites === true || app.store.serverOk !== true) return;
+    const who = actor();
+    if (!who.uid) return;
+    countHeal.seen = [app.matches, app.players];
+    const rows = app.store.state?.players || [];
+    // Con la escucha llena o vacía no se compara: podría faltar gente.
+    if (!rows.length || (app.store._buckets?.players?.narrow?.length || 0) >= 400) return;
+    const today = todayISO();
+    const byMatch = new Map();
+    for (const p of rows) {
+      if (!byMatch.has(p.matchId)) byMatch.set(p.matchId, []);
+      byMatch.get(p.matchId).push(p);
+    }
+    countHeal.busy = true;
+    try {
+      for (const m of app.matches || []) {
+        if (!m?.id || m.cancelled === true || String(m.date || '') < today) continue;
+        if (!(isAdminUser() || canAdd(m, who.uid))) continue;
+        const fix = countRepairPatch(m, byMatch.get(m.id) || []);
+        if (!fix) continue;
+        const key = m.id + '|' + m.playerCount + '|' + m.waitCount + '|' + JSON.stringify(fix);
+        if (countHeal.tried.has(key)) continue;
+        if (countHeal.tried.size >= 20) break;
+        countHeal.tried.add(key);
+        try { await app.store.repairPlayerCount(m.id); } catch (e) { console.warn('playerCount', e?.code || 'sin-codigo'); }
+      }
+    } finally { countHeal.busy = false; }
+  }, 2500);
+}
 function schedulePlayerCountRepair(m) {
   if (!m || !m.id) return;
   if (!app.session?.user || app.guestPlayer) return;
@@ -3368,13 +3418,13 @@ function rejectHostGuests(player) {
 }
 
 function rejectHostAskText(host, guests) {
-  const lines = [`¿Seguro que lo rechazás?`, `También se sacan del partido todos sus invitados (${guests.map((g) => shownName(g)).join(', ')}).`];
+  const lines = [`¿Seguro que lo rechazás?`, `También se sacan del partido todos sus invitados (${joinNames(guests.map((g) => shownName(g)))}).`];
   const paid = [host, ...guests].filter((person) => paidAmountToCredit(person) > 0);
   if (paid.length) {
     const toHost = paid.filter((person) => rejectCreditBeneficiary(person, host).id === host.id);
     const own = paid.filter((person) => rejectCreditBeneficiary(person, host).id !== host.id);
     if (toHost.length) {
-      lines.push(`Lo pagado por ${toHost.map((person) => shownName(person)).join(', ')} queda como saldo a favor de ${shownName(host)}.`);
+      lines.push(`Lo pagado por ${joinNames(toHost.map((person) => shownName(person)))} queda como saldo a favor de ${shownName(host)}.`);
     }
     for (const person of own) lines.push(`Lo pagado por ${shownName(person)} (agendado con WhatsApp) queda como saldo a favor propio de ${shownName(person)}.`);
   }
@@ -3698,7 +3748,7 @@ function promoteToMatch(m, player, disabled) {
     toast(taken > 0 ? `${player.name} pasó al partido. Se usó ${formatARS(taken)} del saldo.` : `${player.name} pasó al partido`);
     await offerPromotionWhatsApp(player, m);
   })();
-  run(job);
+  return run(job);
 }
 
 function openNotes(m) {
@@ -4289,7 +4339,7 @@ function openMoveSheet(matchId, draft = null) {
       return;
     }
     if (!preview.moving.length) {
-      setErr(`No se movió a nadie: ${preview.skipped.map((s) => s.name).join(', ')} ya ${preview.skipped.length === 1 ? 'está anotado' : 'están anotados'} en el partido destino.`);
+      setErr(`No se movió a nadie: ${joinNames(preview.skipped.map((s) => s.name))} ya ${preview.skipped.length === 1 ? 'está anotado' : 'están anotados'} en el partido destino.`);
       return;
     }
     const n = preview.moving.length;
@@ -4304,7 +4354,7 @@ function openMoveSheet(matchId, draft = null) {
       const skipped = result?.skipped || [];
       const parts = [];
       if (moved.length) parts.push(`${moved.length} ${moved.length === 1 ? 'jugador movido' : 'jugadores movidos'} al ${moveWhen(target)}`);
-      if (skipped.length) parts.push(`No se ${skipped.length === 1 ? 'movió' : 'movieron'} porque ya ${skipped.length === 1 ? 'estaba anotado' : 'estaban anotados'} en el destino: ${skipped.map((s) => s.name).join(', ')}`);
+      if (skipped.length) parts.push(`No se ${skipped.length === 1 ? 'movió' : 'movieron'} porque ya ${skipped.length === 1 ? 'estaba anotado' : 'estaban anotados'} en el destino: ${joinNames(skipped.map((s) => s.name))}`);
       if (parts.length) toast(parts.join('. '), skipped.length ? 6000 : 3000);
       if (moved.length) await offerPromotionAfterMove(m.id, moved);
     } catch (error) {
@@ -4557,6 +4607,11 @@ function openSettings() {
         <div class="err" id="signup-limit-err"></div>
         <button class="btn" type="submit">Guardar límite</button>
       </form>
+      <form id="guest-limit-form" novalidate>
+        <label class="field"><span>Límite de invitados</span><input name="guestLimit" id="guest-limit" inputmode="numeric" autocomplete="off" value="${guestLimitFrom(app.signupLimit)}"></label>
+        <div class="err" id="guest-limit-err"></div>
+        <button class="btn" type="submit">Guardar límite de invitados</button>
+      </form>
       <form id="self-pay-form" novalidate>
         <p class="hint">Estado del pago que ve el jugador debajo de «Confirmado». Apagado, no se muestra.</p>
         ${SELF_PAY_KEYS.map((key) => `<label class="checkline" id="self-pay-${key}"><input type="checkbox" name="${key}" data-self-pay="${key}"${selfPayShowFrom(app.selfPayShow)[key] ? ' checked' : ''}><span>${esc(SELF_PAY_LABELS[key])}</span></label>`).join('')}
@@ -4632,6 +4687,23 @@ function openSettings() {
       }).catch((error) => {
         if (isPermissionDenied(error)) $('#signup-limit-err').textContent = 'Solo el administrador puede guardar este límite.';
         else $('#signup-limit-err').textContent = error?.message || 'No se pudo guardar el límite.';
+      });
+    };
+  }
+  const guestLimitForm = $('#guest-limit-form');
+  if (guestLimitForm) {
+    Promise.resolve(app.store.loadSignupLimit?.()).then((limit) => {
+      if (!limit || !$('#guest-limit')) return;
+      app.signupLimit = limit;
+      $('#guest-limit').value = String(guestLimitFrom(limit));
+    }).catch(() => {});
+    guestLimitForm.onsubmit = (e) => {
+      e.preventDefault();
+      Promise.resolve(app.store.setGuestLimit(e.target.guestLimit.value)).then((saved) => {
+        app.signupLimit = { ...(app.signupLimit || {}), guestLimit: saved };
+        toast('Límite de invitados guardado');
+      }).catch((error) => {
+        $('#guest-limit-err').textContent = isPermissionDenied(error) ? 'Solo el administrador puede guardar este límite.' : (error?.message || 'No se pudo guardar el límite.');
       });
     };
   }
@@ -7867,6 +7939,7 @@ function renderPlayerSignup(person) {
   app.store?.watchConfirmSeen?.(person.id);
   const list = selfSignupSection(person);
   const title = organizerMatchesTitle(linkOrganizer()?.name);
+  const sgFocus = sgFocusedField();
   const painted = replaceView(`
     <article id="player-signup">
       <header class="player-top">
@@ -7882,8 +7955,10 @@ function renderPlayerSignup(person) {
     </article>`);
   if (painted !== false) {
     bindSelfSignup(person);
+    bindSelfGuests(person);
     bindConfirmNotices(person);
     bindPlayerPush(person);
+    sgRestoreFocus(sgFocus);
   }
 }
 
@@ -8028,7 +8103,7 @@ function selfSignupSection(person) {
     const lockHtml = lock ? `<p class="self-note">${esc(lock)}</p>` : '';
     let control = '';
     if (action === 'join') control = `<button type="button" class="btn primary self-btn" data-self="join" data-match="${esc(match.id)}">Anotarme</button>`;
-    else if (action === 'wait') control = `<button type="button" class="btn self-btn" data-self="wait" data-match="${esc(match.id)}">Anotarme en lista de espera</button>`;
+    else if (action === 'wait') control = `<button type="button" class="btn primary self-btn" data-self="wait" data-match="${esc(match.id)}">Anotarme en lista de espera</button>`;
     else if (action === 'cancel') control = `<button type="button" class="btn self-btn" data-self="cancel" data-match="${esc(match.id)}" data-player="${esc(player?.id || '')}">${status === 'confirmed' ? 'Bajarme' : 'Cancelar'}</button>`;
     else if (action === 'blocked') control = '';
     else if (action === 'locked') {
@@ -8037,16 +8112,29 @@ function selfSignupSection(person) {
         ? `<a class="btn self-wa" href="${esc(waHref(phone))}" target="_blank" rel="noopener">WhatsApp</a>`
         : '';
     }
-    return `<li class="self-card self-row${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
-      <div class="self-main">
-        <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
-        <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
-        ${statusHtml}
-        ${payHtml}
-        ${failHtml}
-        ${lockHtml}
+    // v335: tarjeta del Autoservicio (opción A). Invitados desde v334.
+    const sg = sgCard(person, { match, player, action, status, note }, organizer);
+    const keepStatus = sg ? sg.keepStatus : true;
+    const keepControl = sg ? sg.keepControl : true;
+    const joining = action === 'join' || action === 'wait';
+    const topControl = joining ? (sg?.control || control) : '';
+    const sideControl = !joining && keepControl ? control : '';
+    const statusRow = keepStatus && (statusHtml || sideControl)
+      ? `<div class="self-st-row">${statusHtml}${sideControl ? `<div class="self-actions">${sideControl}</div>` : ''}</div>`
+      : '';
+    return `<li class="self-card self-row sg-card${status === 'confirmed' ? ' is-in' : ''}" data-match="${esc(match.id)}">
+      <div class="self-top">
+        <div class="self-main">
+          <p class="self-when">${status === 'confirmed' ? SELF_CHECK : ''}<span class="self-bit">${SELF_CAL}<span>${esc(capitalize(labelDate(match.date)))}</span></span><span class="self-bit">${SELF_CLOCK}<span>${esc(match.time || '--:--')}</span></span>${match.toConfirm === true && !match.cancelled ? '<span class="badge to-confirm self-to-confirm">Partido a confirmar</span>' : ''}</p>
+          <p class="self-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
+        </div>
+        ${topControl ? `<div class="self-actions self-join">${topControl}</div>` : ''}
       </div>
-      ${control ? `<div class="self-actions">${control}</div>` : ''}
+      ${statusRow}
+      ${keepStatus ? payHtml : ''}
+      ${failHtml}
+      ${lockHtml}
+      ${sg ? sg.html : ''}
     </li>`;
   }).join('');
   return `<ul class="slots" id="self-list">${items}</ul>`;
@@ -8069,7 +8157,7 @@ function organizerDropPhone(match) {
 
 function selfSignupFailureText(kind, error) {
   const code = String(error?.code || '');
-  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer' || code === 'overlap') {
+  if (code === 'rate-limit' || code === 'too-late' || code === 'no-roster' || code === 'already-in-match' || code === 'suspended' || code === 'match-full' || code === 'guest-cannot-invite' || code === 'no-organizer' || code === 'match-not-open' || code === 'roster-not-of-organizer' || code === 'overlap' || code === 'guest-limit' || code === 'guest-brake' || code === 'host-pending' || code === 'guest-name' || code === 'no-guests' || code === 'guest-gone' || code === 'no-link') {
     return String(error?.message || 'No se pudo guardar');
   }
   // v293: las reglas negaron el alta (no se sabía de antemano). Texto claro, no el genérico.
@@ -8103,6 +8191,7 @@ function bindSelfSignup(person) {
       if (!['rate-limit', 'too-late', 'no-roster', 'already-in-match', 'suspended', 'match-full', 'guest-cannot-invite', 'no-organizer', 'match-not-open', 'roster-not-of-organizer'].includes(code)) {
         console.error(code || 'sin-codigo', e);
       }
+      if (code === 'guest-gone' || code === 'permission-denied') sgLoadedFor = '';
       app.selfSignupError = { matchId: match.id, text: selfSignupFailureText(kind, e) };
       renderPlayerSignup(person);
     } finally {
@@ -8144,10 +8233,127 @@ function pendingWaitRowHtml({ player, match }) {
     </li>`;
 }
 
+/** v334: separa los pedidos con invitados del Autoservicio. */
+function sgSplitPending(rows, waiting) {
+  const all = app.players || [];
+  const groups = [];
+  const plain = [];
+  const used = new Set();
+  for (const row of rows) {
+    const p = row.player;
+    if (used.has(p.id)) continue;
+    if (p.selfGuest === true && p.invitedBy) {
+      const host = all.find((h) => h.id === p.invitedBy && h.matchId === p.matchId) || null;
+      const guests = rows.filter((r) => r.player.selfGuest === true && r.player.invitedBy === p.invitedBy && r.player.matchId === p.matchId).map((r) => r.player).sort((a, b) => (Number(a.guestSlot) || 0) - (Number(b.guestSlot) || 0));
+      guests.forEach((g) => used.add(g.id));
+      const hostPending = host && rows.some((r) => r.player.id === host.id);
+      if (hostPending) used.add(host.id);
+      groups.push({ host, hostRow: hostPending ? host : null, guests, match: row.match, later: !hostPending, waiting });
+      continue;
+    }
+    const guests = rows.filter((r) => r.player.selfGuest === true && r.player.invitedBy === p.id && r.player.matchId === p.matchId).map((r) => r.player).sort((a, b) => (Number(a.guestSlot) || 0) - (Number(b.guestSlot) || 0));
+    if (guests.length) {
+      used.add(p.id);
+      guests.forEach((g) => used.add(g.id));
+      groups.push({ host: p, hostRow: p, guests, match: row.match, later: false, waiting });
+      continue;
+    }
+    plain.push(row);
+  }
+  return { groups, plain };
+}
+function sgGroupNoticeHtml(g) {
+  const hostName = shownName(g.host || { name: g.guests[0]?.invitedByName || '' });
+  const kind = g.waiting ? 'waiting' : (g.later ? 'later' : 'group');
+  const text = groupNoticeText({ hostName, guests: g.guests, kind });
+  const when = `${capitalize(labelDate(g.match.date))} ${g.match.time || '--:--'}`;
+  const dups = alreadyInMatchNames(g.guests, app.players, g.match.id);
+  const dupHtml = dups.map((n) => `<p class="pending-dup">${esc(n)} ya está anotado</p>`).join('');
+  let actions = '';
+  if (!g.waiting) {
+    const ids = [...(g.hostRow ? [g.hostRow.id] : []), ...g.guests.map((x) => x.id)];
+    const free = freeSpotsForGroup(g.match, app.players, [...(g.hostRow ? [g.hostRow] : []), ...g.guests]);
+    const need = ids.length;
+    const attr = `data-sg-ids="${esc(ids.join(','))}" data-sg-host="${esc(g.host?.id || '')}"`;
+    if (free < need) {
+      actions = `<p class="capacity">Son ${need} y ${free === 1 ? 'queda 1 lugar' : `quedan ${free} lugares`}</p><div class="stack"><button type="button" class="btn primary block" data-sg-wait ${attr}>Pasar a todos a la lista de espera</button><button type="button" class="btn danger block" data-sg-reject ${attr}>Rechazar a todos</button></div>`;
+    } else {
+      const one = g.later && g.guests.length === 1;
+      actions = `<div class="stack"><button type="button" class="btn primary block" data-sg-accept ${attr}>${one ? 'Aceptar' : 'Aceptar a todos'}</button><button type="button" class="btn danger block" data-sg-reject ${attr}>${one ? 'Rechazar' : 'Rechazar a todos'}</button></div>`;
+    }
+  }
+  return `<li class="pending-row pending-group${g.waiting ? ' pending-wait-row' : ''}" data-player="${esc(g.host?.id || g.guests[0]?.id || '')}">
+      <div class="pending-main">
+        <p class="pending-name">${esc(text)}</p>
+        <p class="pending-when">${esc(when)}${g.match.toConfirm === true && !g.match.cancelled ? '<span class="badge to-confirm">A confirmar</span>' : ''}</p>
+        <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(g.match))}</span></span></p>
+        ${dupHtml}
+        ${actions}
+      </div>
+    </li>`;
+}
+/* ---------- v336: avisos de baja del Autoservicio ---------- */
+const dropNoticeCleaned = new Set();
+function myDropNotices() {
+  const uid = actor().uid;
+  if (!uid || !app.session?.user) return [];
+  const byId = new Map(knownMatches().map((m) => [m.id, m]));
+  const out = [];
+  for (const n of app.dropNotices || []) {
+    if (n.organizerUid !== uid) continue;
+    const match = byId.get(n.matchId);
+    if (matchAlreadyPlayed(match || n) || match?.cancelled === true) {
+      if (!dropNoticeCleaned.has(n.id) && app.store?.dismissDropNotice) {
+        dropNoticeCleaned.add(n.id);
+        setTimeout(() => Promise.resolve(app.store.dismissDropNotice(n.id)).catch(() => {}), 0);
+      }
+      continue;
+    }
+    if (!match) continue;
+    if (n.pending === true && !waitingOf(match.id).length) continue;
+    out.push({ n, match });
+  }
+  return out.sort((a, b) => (b.n.createdAt || 0) - (a.n.createdAt || 0));
+}
+function dropNoticeNext(match) {
+  return firstEligibleWaiting({ match, waiting: waitingOf(match.id), players: app.players, matches: knownMatches(), roster: app.roster });
+}
+function dropNoticeHtml({ n, match }) {
+  const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
+  const next = dropNoticeNext(match);
+  const free = playersOf(match.id).length < capOf(match);
+  const nextName = next ? shownName(next) : '';
+  const wait = next ? `<p class="drop-next">Primero en espera: ${esc(nextName)}</p>${free && canAdd(match, actor().uid) ? `<button type="button" class="btn primary block drop-up" data-drop-promote="${esc(next.id)}" data-match="${esc(match.id)}">Subir a ${esc(nextName)}</button>` : ''}` : '';
+  return `<li class="pending-row drop-row" data-drop="${esc(n.id)}">
+      <div class="pending-main">
+        <p class="pending-name">${esc(dropNoticeText(n))}</p>
+        <p class="pending-when">${esc(when)}</p>
+        <p class="pending-place"><span class="self-bit">${SELF_PIN}<span>${esc(placeOf(match))}</span></span></p>
+        ${wait}
+      </div>
+      <button type="button" class="drop-x" data-drop-dismiss="${esc(n.id)}" aria-label="Cerrar este aviso" title="Cerrar este aviso">×</button>
+    </li>`;
+}
+let dropPromoting = false;
+async function promoteFromDropNotice(playerId, matchId) {
+  if (dropPromoting) return;
+  const m = matchById(matchId);
+  const p = app.players.find((x) => x.id === playerId);
+  if (!m || !p || p.waiting !== true || p.matchId !== matchId) return;
+  const block = addBlockSelf(m);
+  if (block) { toast(block); return; }
+  dropPromoting = true;
+  try { await promoteToMatch(m, p, false); } finally { dropPromoting = false; }
+}
+
 function pendingSignupBlock() {
-  const rows = myPendingSignups();
-  const waits = myWaitingNotices();
-  if (!rows.length && !waits.length) return '';
+  const splitP = sgSplitPending(myPendingSignups(), false);
+  const splitW = sgSplitPending(myWaitingNotices(), true);
+  const rows = splitP.plain;
+  const waits = splitW.plain;
+  const groupHtml = [...splitP.groups, ...splitW.groups].map(sgGroupNoticeHtml).join('');
+  const dropHtml = myDropNotices().map(dropNoticeHtml).join('');
+  if (!rows.length && !waits.length && !groupHtml && !dropHtml) return '';
   const waitItems = waits.map(pendingWaitRowHtml).join('');
   const items = rows.map(({ player, match }) => {
     const when = `${capitalize(labelDate(match.date))} ${match.time || '--:--'}`;
@@ -8165,13 +8371,13 @@ function pendingSignupBlock() {
   }).join('');
   // v331: el aviso marrón se llama «Autoservicio» y, si hay avisos de lista de espera, lleva la × común
   // arriba a la derecha (igual que el aviso de recordatorios). La × descarta esos avisos de espera.
-  const waitClose = waits.length
+  const waitClose = waits.length || splitW.groups.length
     ? `<button type="button" class="remind-x pending-x" data-dismiss-waits aria-label="Cerrar este aviso" title="Cerrar este aviso">×</button>`
     : '';
-  return `<section id="jugadores-a-confirmar" class="pending-card${waits.length ? ' has-close' : ''}" tabindex="-1">
+  return `<section id="jugadores-a-confirmar" class="pending-card${waits.length || splitW.groups.length ? ' has-close' : ''}" tabindex="-1">
     ${waitClose}
     <h2 class="section">Autoservicio</h2>
-    <ul id="pending-signups">${items}${waitItems}</ul>
+    <ul id="pending-signups">${groupHtml}${items}${waitItems}${dropHtml}</ul>
   </section>`;
 }
 
@@ -8558,7 +8764,7 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
     const hint = $('#friend-hint');
     if (hint) {
       hint.textContent = names.length
-        ? `Si dejás el nombre vacío: ${names.map((item) => item.name).join(', ')}. Si ya está en Jugadores, elegilo de la lista.`
+        ? `Si dejás el nombre vacío: ${joinNames(names.map((item) => item.name))}. Si ya está en Jugadores, elegilo de la lista.`
         : 'Sin invitados entra solo él.';
     }
     refreshDupHints();
@@ -8767,7 +8973,7 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     const fresh = friends.filter((friend) => !there.some((name) => normName(name) === normName(friend.name) || (friend.guestAuto === true && sameGuestName(name, friend.name))));
     const todo = fresh.filter((friend) => !guestMatchConflict(matesOf(match.id), { name: friend.name, phone: friend.phone || '', rosterId: friend.rosterId || '', phoneKey: friend.phoneKey || '', hasPhone: friend.hasPhone === true, guestAuto: friend.guestAuto === true }));
     const clash = fresh.filter((friend) => !todo.includes(friend)).map((friend) => friend.name);
-    if (clash.length) notes.push(`${label}: ${clash.join(', ')} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
+    if (clash.length) notes.push(`${label}: ${joinNames(clash)} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
     if (!todo.length) { if (!clash.length) notes.push(`${label}: ya estaban`); continue; }
     const overLimit = limitBlock(match, matesOf(match.id), signupOwner(match.id === source?.id ? signup : signupForMatch(match, signup, actor())), todo.length, actor());
     if (overLimit) { notes.push(`${label}: ${overLimit}`); continue; }
@@ -12280,9 +12486,9 @@ async function settlePromoForMatch(matchId, { leaving = false, joining = false }
 }
 
 /** Al quedar un solo partido de la promo, cobra el precio de Ajustes y el sobrante es saldo de quien pagó. */
-async function unwindPromoPayment(player) {
+async function unwindPromoPayment(player, rows = app.players) {
   if (!player || player.waiting === true || isFreePlay(player)) return false;
-  const refund = promoRefundAfterFree({ player, players: app.players, matches: knownMatches(), prices: livePrices() });
+  const refund = promoRefundAfterFree({ player, players: rows, matches: knownMatches(), prices: livePrices() });
   if (!refund || (!(refund.payments || []).length && !(refund.credits || []).length)) return false;
   const beneficiary = promoPayer(player);
   const key = personKey(beneficiary, app.players);
@@ -12742,7 +12948,7 @@ async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
     pingHolder = choice.ping === true;
     if (!pingHolder && !(await commitBajaPenalty(m, p, choice))) return false;
   }
-  const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${friends.map((item) => item.name).join(', ')})?`);
+  const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${joinNames(friends.map((item) => item.name))})?`);
   const dropping = new Set([p.id, ...(dropFriends ? friends.map((item) => item.id) : [])]);
   const top = firstEligibleWaiting({
     match: m,
@@ -12801,7 +13007,7 @@ async function demoteToWait(m, p) {
   const choice = await askBajaOrPing(m, p);
   if (!choice || (!choice.ping && !(await commitBajaPenalty(m, p, choice)))) return;
   const guests = guestsOf(m.id, p.id).filter((item) => !isWaiting(item));
-  const also = guests.length > 0 && await askYesNo(`¿Bajar también a sus invitados (${guests.map((item) => item.name).join(', ')})?`);
+  const also = guests.length > 0 && await askYesNo(`¿Bajar también a sus invitados (${joinNames(guests.map((item) => item.name))})?`);
   const moving = [p, ...(also ? guests : [])];
   closeSheet();
   let order = nextWaitOrder(waitingOf(m.id));
@@ -13162,6 +13368,7 @@ async function boot() {
     app.payBatches = view.payBatches || [];
     app.behavior = view.behavior || [];
     app.sanctionPings = view.sanctionPings || [];
+    app.dropNotices = view.dropNotices || [];
     app.rosterLocks = view.rosterLocks || {};
     app.rosterRedirects = view.rosterRedirects || {};
     app.organizers = organizers || [];
@@ -13200,10 +13407,12 @@ async function boot() {
     app.pricesError = pricesError || null;
     app.loaded = true;
     // v310: detección liviana de cambios por referencia (O(1) por colección) sin JSON.stringify masivo.
-    const nextSlots = Object.freeze([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.rosterPending, app.suspensions, app.suspensionHistory, app.payBatches, app.behavior, app.sanctionPings, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, view.compensations, app.heldCompensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
+    const nextSlots = Object.freeze([app.matches, app.players, app.history, app.historyMeta, app.historyError, app.historyHasMore, app.historyLoading, app.rosterWatch, app.rosterCovered, app.rosterDates, app.roster, app.rosterPending, app.suspensions, app.suspensionHistory, app.payBatches, app.dropNotices, app.behavior, app.sanctionPings, app.organizers, app.venues, app.prices, app.credits, app.expenses, app.expensesError, view.compensations, app.heldCompensations, app.log, app.logError, app.rosterError, app.organizersError, app.venuesError, app.pricesError, app.creditsError, app.confirmSeen, app.guestMatchError, app.statsMatches, app.statsPlayers, app.statsLoading, app.statsError, app.guestBlocked, app.guestReady, app.guestAccessError, app.guestHiddenError, app.guestShareError, app.shareOrganizer, app.rosterReady, app.matchesReady, app.historyReady, app.logReady]);
     const changed = hasViewChanged(app.viewSlots, nextSlots);
     app.viewSlots = nextSlots;
     scheduleRetroactiveAutoCredit();
+    sgSyncGroups();
+    scheduleCountHeal();
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
     if (sheet.open && app.refreshSwapSheet) app.refreshSwapSheet();
@@ -13354,8 +13563,19 @@ async function fixOverflow() {
   }
   for (const m of app.matches) {
     const all = byMatch.get(m.id) || [];
-    const expected = Number.isInteger(m.playerCount) ? m.playerCount : all.length;
-    patches.push(...overflowPatches(all, capOf(m), { expectedCount: expected }));
+    // v336: playerCount cuenta solo a los que ocupan lugar.
+    const spots = all.filter(occupiesSpot).length;
+    const expected = Number.isInteger(m.playerCount) ? (m.playerCount === spots ? all.length : -1) : all.length;
+    // v334: un grupo de invitados pendiente no se separa solo: lo decide el organizador.
+    const pendingGroup = new Set();
+    for (const p of all) {
+      if (p.selfGuest === true && p.tentative === true && p.waiting !== true && p.invitedBy) {
+        pendingGroup.add(p.id);
+        if (all.some((h) => h.id === p.invitedBy && isSelfPending(h))) pendingGroup.add(p.invitedBy);
+      }
+    }
+    if (pendingGroup.size && expected === all.length) patches.push(...overflowPatches(all.filter((p) => !pendingGroup.has(p.id)), capOf(m)));
+    else patches.push(...overflowPatches(all, capOf(m), { expectedCount: expected }));
   }
   const fresh = patches.filter((patch) => !overflowTried.has(patch.id));
   if (!fresh.length) return;
@@ -13501,3 +13721,569 @@ function bindTabSwipe() {
 bindTabSwipe();
 
 boot().catch((e) => { console.error(e); showError('Error al iniciar la app: ' + e.message); });
+
+/* ================= v334: invitados en el Autoservicio ================= */
+const sgDrafts = new Map();
+function sgDraft(matchId) {
+  if (!sgDrafts.has(matchId)) sgDrafts.set(matchId, { names: [], open: false, errors: [], suggest: null, limitHit: false });
+  return sgDrafts.get(matchId);
+}
+function sgAllPlayers() {
+  const extra = app.selfGuests || [];
+  const ids = new Set(extra.map((g) => g.id));
+  return [...(app.players || []).filter((p) => !ids.has(p.id)), ...extra];
+}
+function sgGroupFor(matchId, rosterId) {
+  const groups = app.selfGuestGroups || {};
+  return groups[matchId] || groups[`${matchId}|${rosterId}`] || null;
+}
+let sgLoading = false;
+let sgLoadedFor = '';
+let sgWatchTimer = 0;
+let sgLoadFailed = false;
+let sgWatchKey = '';
+function sgEnsureLoaded(person) {
+  if (!app.store?.loadSelfGuests || sgLoading || !person?.id) return;
+  const org = route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null;
+  const key = `${person.id}|${org?.uid || ''}|${(app.players || []).map((p) => p.id + '@' + p.matchId + (p.tentative ? 1 : 0) + (p.waiting ? 1 : 0)).join(',')}|${(app.matches || []).map((m) => m.id + ':' + m.playerCount + ':' + m.updatedAt).join(',')}`;
+  if (sgLoadedFor === key) return;
+  sgLoading = true;
+  sgLoadFailed = false;
+  sgLoadedFor = key;
+  Promise.resolve(app.store.loadSelfGuests(person.id, org?.uid || '')).then((res) => {
+    const before = JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]);
+    const rowsBefore = JSON.stringify([app.selfGuestGroups || {}, app.selfGuests || []]);
+    app.selfGuestGroups = res?.groups || {};
+    app.selfGuests = res?.guests || [];
+    app.selfGuestBook = res?.book || [];
+    const wk = app.selfGuests.map((g) => g.id).sort().join(',');
+    if (wk !== sgWatchKey) {
+      sgWatchKey = wk;
+      app.store.watchSelfGuests?.(app.selfGuests, () => {
+        clearTimeout(sgWatchTimer);
+        sgWatchTimer = setTimeout(() => { sgLoadedFor = ''; sgEnsureLoaded(person); }, 400);
+      });
+    }
+    if (JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]) !== before) {
+      // v341: si solo llegaron nombres, se actualizan las flechas sin tocar lo que se escribe.
+      if (JSON.stringify([app.selfGuestGroups, app.selfGuests]) === rowsBefore && sgRefreshForms(person)) return;
+      render();
+    }
+  }).catch(() => { sgLoadedFor = ''; sgLoadFailed = true; }).finally(() => {
+    sgLoading = false;
+    if (!sgLoadFailed) sgEnsureLoaded(person);
+  });
+}
+function sgLimitFor(match) {
+  return effectiveGuestLimit(match, guestLimitFrom(app.signupLimit || null));
+}
+function sgStatusOf(p) {
+  if (p.waiting === true) return { cls: 'wait', text: 'En lista de espera', btn: 'Cancelar' };
+  if (p.tentative === true) return { cls: 'pending', text: 'A confirmar', btn: 'Cancelar' };
+  return { cls: 'confirmed', text: confirmedLabel(p), btn: p.invitedBy ? 'Bajar' : 'Bajarme' };
+}
+function sgLocked(p, match) {
+  if (p.tentative === true || p.waiting === true) return false;
+  return toEpoch(match?.date, match?.time) - Date.now() <= 4 * 3600e3;
+}
+function sgOwnGuests(match, person) {
+  // Solo los invitados propios: nunca se compara con jugadores de otros.
+  const all = sgAllPlayers();
+  const host = all.find((p) => p.matchId === match.id && p.rosterId === person?.id && !p.invitedBy);
+  return host ? guestsOfHost(all, host) : [];
+}
+const SG_ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+const sgArrowLabel = (open) => (open ? 'Cerrar la lista' : 'Ver invitados anteriores');
+function sgHasArrow(match, draft, i, person) {
+  const book = app.selfGuestBook || [];
+  return !!book.length && !!match && guestPickAvailable({ book, names: draft.names, index: i, own: sgOwnGuests(match, person) });
+}
+function sgArrowHtml(match, draft, i, person, open) {
+  if (!sgHasArrow(match, draft, i, person)) return '';
+  return `<button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="${sgArrowLabel(open)}" aria-expanded="${open ? 'true' : 'false'}">${SG_ARROW}</button>`;
+}
+function sgSuggestHtml(match, draft, i, person) {
+  const book = app.selfGuestBook || [];
+  if (!book.length || !match) return '';
+  const own = sgOwnGuests(match, person);
+  if (!guestPickAvailable({ book, names: draft.names, index: i, own })) return '';
+  const mode = draft.suggest.mode;
+  const list = guestPickList({ book, names: draft.names, index: i, own, mode });
+  if (!list.length) return '';
+  const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(n)}</button></li>`).join('');
+  return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;
+}
+function sgLabelHtml(label) {
+  return '<span>' + esc(label).replace(/ con (\d+) /, ' <span class="sg-nw">con $1</span> ') + '</span>';
+}
+function sgAddLink(match, label) {
+  return `<button type="button" class="sg-link" data-sg-plus data-match="${esc(match.id)}">${esc(label)}</button>`;
+}
+function sgFormHtml(match, draft, { limit, existing, laterLabel = '', person = null }) {
+  const rows = draft.names.map((name, i) => {
+    const bad = draft.errors[i] ? ' bad' : '';
+    const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i, person) : '';
+    const label = `Nombre del invitado ${i + 1}`;
+    return `<div class="friend-row sg-row" data-sg-row="${i}">
+      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true">${sgArrowHtml(match, draft, i, person, !!sug)}</div>
+      ${sug}
+      ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
+      <button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button>
+    </div>`;
+  }).join('');
+  const atLimit = existing + draft.names.length >= limit;
+  const more = draft.limitHit || atLimit ? `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>` : sgAddLink(match, '+ Agregar otro invitado');
+  const later = laterLabel ? `<button type="button" class="btn primary self-btn sg-fix" data-sg-submit data-match="${esc(match.id)}">${esc(laterLabel)}</button>` : '';
+  return `<div class="sg-form" data-match="${esc(match.id)}">
+    ${rows}
+    <div class="sg-more">${more}${later}</div>
+  </div>`;
+}
+function sgPayHtml(host, guests, match, hostLabel = '') {
+  const show = selfPayShow();
+  if (show?.pending !== true) return '';
+  const owes = (p) => confirmedTitular(p) && selfPayLines(p, match, { paid: false, process: false, partial: true, pending: true, promo: false }).some((l) => l.cls === 'due');
+  const people = [host, ...guests].filter(owes);
+  const dueOf = (p) => {
+    const stored = Number(p.dueAmount);
+    const due = Number.isFinite(stored) && stored >= 0 ? stored : Number(priceOfMatch(match, null)) || 0;
+    const received = paymentParts(p).received || 0;
+    return Math.max(0, due - received);
+  };
+  const lines = people.map((p) => ({ name: p.id === host.id && hostLabel ? hostLabel : p.name, due: dueOf(p) })).filter((l) => l.due > 0);
+  if (!lines.length) return '';
+  const total = lines.reduce((s, l) => s + l.due, 0);
+  return `<div class="sg-pay"><div class="payline total self-pay due"><span>Total pendiente de pago</span><span>${esc(formatARS(total))}</span></div>${lines.map((l) => `<div class="payline"><span>${esc(l.name)}</span><span>${esc(formatARS(l.due))}</span></div>`).join('')}</div>`;
+}
+/**
+ * Devuelve null para la tarjeta sin invitados, o { html, keepStatus, keepControl, control }.
+ * v335: «+ Agregar invitados» debajo de la fecha; el botón de anotarse queda a la derecha.
+ */
+function sgCard(person, row, organizer) {
+  if (!person?.id || app.store?.selfGuestJoin == null || (app.session?.user && app.store.actor?.uid)) return null;
+  sgEnsureLoaded(person);
+  if (!app.signupLimit && app.store?.loadSignupLimit && !app.sgLimitLoading) {
+    app.sgLimitLoading = true;
+    Promise.resolve(app.store.loadSignupLimit()).then((limit) => { app.signupLimit = limit; render(); }).catch(() => {});
+  }
+  const { match, player, action } = row;
+  const all = sgAllPlayers();
+  const group = sgGroupFor(match.id, person.id);
+  const brake = group?.brake === true;
+  const organizerName = organizer?.name || '';
+  const limit = sgLimitFor(match);
+  const brakeHtml = `<p class="sg-limit brake">${esc(GUEST_BRAKE_TEXT)}</p>`;
+  if (!player) {
+    if (action !== 'join' && action !== 'wait') return null;
+    if (brake) return { html: `<div class="sg-body">${brakeHtml}</div>`, keepStatus: true, keepControl: true };
+    if (limit <= 0) return null;
+    const d = sgDraft(match.id);
+    if (!d.names.length) return { html: `<div class="sg-body">${sgAddLink(match, '+ Agregar invitados')}</div>`, keepStatus: true, keepControl: true };
+    const control = `<button type="button" class="btn primary self-btn" data-sg-submit data-match="${esc(match.id)}">${sgLabelHtml(guestSignupLabel(d.names.length, action === 'wait'))}</button>`;
+    return { html: `<div class="sg-body">${sgFormHtml(match, d, { limit, existing: 0, person })}</div>`, keepStatus: true, keepControl: true, control };
+  }
+  const guests = guestsOfHost(all, player).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
+  const hostPending = player.tentative === true && player.waiting !== true;
+  const draft = sgDrafts.get(match.id);
+  const guestPending = guests.some((g) => g.tentative === true && g.waiting !== true);
+  if (!guests.length && !brake && (hostPending || player.noPlay === true || (action !== 'cancel' && action !== 'locked') || limit <= 0)) return null;
+  const hostLabel = `${signupGreetingName(person)} (yo)`;
+  let html = '';
+  if (guests.length) {
+    const people = [player, ...guests].map((p) => {
+      const st = sgStatusOf(p);
+      const locked = sgLocked(p, match);
+      const isHost = p.id === player.id;
+      const btn = locked ? '' : `<button type="button" class="btn self-btn" data-sg-drop="${esc(p.id)}" data-match="${esc(match.id)}" data-host="${isHost ? '1' : '0'}">${st.btn}</button>`;
+      return `<div class="person"><div class="person-main"><div class="person-name">${esc(isHost ? hostLabel : p.name)}</div><p class="self-status ${st.cls}">${esc(st.text)}</p></div>${btn}</div>`;
+    }).join('');
+    if (hostPending) html += `<p class="self-status pending group-status">${esc(pendingConfirmLabel(organizerName))}</p>`;
+    html += `<div class="people">${people}</div>`;
+  }
+  if (!hostPending && !guestPending) {
+    if (brake) html += brakeHtml;
+    else if (limit > 0 && player.noPlay !== true) {
+      if (guests.length >= limit) html += `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>`;
+      else if (draft?.names.length) {
+        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length), person });
+      } else html += sgAddLink(match, '+ Agregar invitados');
+    }
+  }
+  if (guests.length && player.tentative !== true && player.waiting !== true) html += sgPayHtml(player, guests, match, hostLabel);
+  return { html: `<div class="sg-body">${html}</div>`, keepStatus: !guests.length, keepControl: !guests.length };
+}
+
+async function sgSubmit(person, matchId) {
+  const match = matchById(matchId);
+  const draft = sgDrafts.get(matchId);
+  if (!match || !draft || selfSignupBusy) return;
+  if (!draft.names.length) {
+    // Sin invitados: anotarse como siempre.
+    const btn = document.querySelector(`#self-list [data-match="${CSS.escape(matchId)}"]`);
+    selfSignupBusy = true;
+    try {
+      const rows = selfSignupRows({ person, matches: [match], players: app.players, now: Date.now() });
+      const waiting = rows[0]?.action === 'wait';
+      await app.store.selfJoin(match, person, { waiting, organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null });
+      sgDrafts.delete(matchId);
+    } catch (e) {
+      app.selfSignupError = { matchId, text: selfSignupFailureText(e?.code === 'match-full' ? 'join' : 'join', e) };
+    } finally { selfSignupBusy = false; renderPlayerSignup(person); }
+    void btn;
+    return;
+  }
+  draft.errors = draft.names.map((n) => !String(n || '').trim());
+  if (draft.errors.some(Boolean)) { renderPlayerSignup(person); return; }
+  selfSignupBusy = true;
+  app.selfSignupError = null;
+  try {
+    await app.store.selfGuestJoin(match, person, draft.names, { organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null });
+    sgDrafts.delete(matchId);
+    sgLoadedFor = '';
+  } catch (e) {
+    app.selfSignupError = { matchId, text: e?.code === 'match-full' ? 'No se pudo anotar' : selfSignupFailureText('join', e) };
+  } finally {
+    selfSignupBusy = false;
+    renderPlayerSignup(person);
+  }
+}
+
+async function sgDrop(person, playerId, isHost) {
+  const all = sgAllPlayers();
+  const target = all.find((p) => p.id === playerId);
+  if (!target || selfSignupBusy) return;
+  if (isHost) {
+    const guests = guestsOfHost(all, target);
+    if (guests.length) {
+      ask.classList.add('sg-ask');
+      const ok = await askConfirm(`Si te bajás, se bajan también tus ${guests.length} invitado${guests.length === 1 ? '' : 's'}`, { danger: true, okText: 'Bajarme' });
+      ask.classList.remove('sg-ask');
+      if (!ok) return;
+    }
+  }
+  selfSignupBusy = true;
+  try {
+    if (isHost && !guestsOfHost(all, target).length) await app.store.selfCancel(playerId);
+    else await app.store.selfGuestDrop(playerId);
+    sgLoadedFor = '';
+    app.selfSignupError = null;
+  } catch (e) {
+    sgLoadedFor = '';
+    app.selfSignupError = { matchId: target.matchId, text: selfSignupFailureText('cancel', e) };
+  } finally {
+    selfSignupBusy = false;
+    renderPlayerSignup(person);
+  }
+}
+
+function sgFocusedField() {
+  const el = document.activeElement;
+  if (!el?.matches?.('#self-list input[data-sg-name]')) return null;
+  return { matchId: el.dataset.match, index: el.dataset.sgName, start: el.selectionStart, end: el.selectionEnd };
+}
+function sgRestoreFocus(f) {
+  if (!f) return;
+  const el = document.querySelector(`#self-list input[data-sg-name="${f.index}"][data-match="${CSS.escape(f.matchId)}"]`);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  try { el.setSelectionRange(f.start, f.end); } catch { /* no texto */ }
+}
+let sgRefresher = null;
+function sgRefreshForms(person) {
+  const list = document.querySelector('#self-list');
+  if (!list || !sgRefresher || sgRefresher.list !== list || sgRefresher.person !== person?.id) return false;
+  sgRefresher.run();
+  return true;
+}
+let sgArrowTap = null;
+let sgPickTap = null;
+let sgPicked = null;
+let sgDirty = false;
+function bindSelfGuests(person) {
+  const list = $('#self-list');
+  if (!list || !person) return;
+  const rerender = (focus) => {
+    // v338: lo escrito cambió la pantalla sin pasar por replaceView; hay que repintar igual.
+    if (sgDirty) { sgDirty = false; viewHtml = ''; }
+    renderPlayerSignup(person);
+    if (focus) {
+      const el = document.querySelector(focus);
+      if (el) { el.focus(); const n = el.value?.length || 0; try { el.setSelectionRange(n, n); } catch { /* no texto */ } }
+    }
+  };
+  // v338: suelta el foco antes de escribir el nombre, para que lo que mande el teclado al cerrarse llegue antes.
+  const pickName = ({ matchId, index, name }) => {
+    const d = sgDrafts.get(matchId);
+    if (!d || !name || !(index >= 0 && index < d.names.length)) return;
+    const active = document.activeElement;
+    if (active?.matches?.('input[data-sg-name]')) active.blur();
+    d.names[index] = name;
+    d.suggest = null;
+    sgPicked = { matchId, index, name };
+    viewHtml = '';
+    rerender();
+  };
+  let pendingList = null;
+  const paintRow = (input) => {
+    const d = sgDraft(input.dataset.match);
+    const i = Number(input.dataset.sgName);
+    const row = input.closest('.sg-row');
+    const wrap = input.closest('.name-wrap');
+    if (!row || !wrap) return;
+    const match = matchById(input.dataset.match);
+    const html = d.suggest && d.suggest.index === i ? sgSuggestHtml(match, d, i, person) : '';
+    const box = row.querySelector('.hitbox');
+    if (!(box && html && box.sgHtml === html)) {
+      box?.remove();
+      if (html) {
+        wrap.insertAdjacentHTML('afterend', html);
+        wrap.nextElementSibling.sgHtml = html;
+      }
+      wrap.classList.toggle('open', !!html);
+    }
+    const arrow = wrap.querySelector('[data-sg-search]');
+    const want = sgHasArrow(match, d, i, person);
+    if (arrow && !want) arrow.remove();
+    else if (!arrow && want) wrap.insertAdjacentHTML('beforeend', sgArrowHtml(match, d, i, person, !!html));
+    else if (arrow) {
+      arrow.setAttribute('aria-expanded', html ? 'true' : 'false');
+      arrow.setAttribute('aria-label', sgArrowLabel(!!html));
+    }
+  };
+  const paintList = () => {
+    for (const input of list.querySelectorAll('input[data-sg-name]')) paintRow(input);
+  };
+  sgRefresher = { list, person: person.id, run: () => { sgDirty = true; paintList(); } };
+  // v341: una sola lista abierta a la vez.
+  const setSuggest = (matchId, next) => {
+    for (const [id, other] of sgDrafts) if (id !== matchId) other.suggest = null;
+    sgDraft(matchId).suggest = next;
+    sgDirty = true;
+  };
+  const listOpen = (matchId, i) => {
+    const d = sgDraft(matchId);
+    return !!d.suggest && d.suggest.index === i && !!sgSuggestHtml(matchById(matchId), d, i, person);
+  };
+  const toggleList = ({ matchId, index, open }) => {
+    const d = sgDrafts.get(matchId);
+    if (!d || !(index >= 0 && index < d.names.length)) return;
+    setSuggest(matchId, open ? null : { index, mode: 'all' });
+    paintList();
+  };
+  sgArrowTap ||= createGuestPickTap({
+    win: window, doc: document, selector: '[data-sg-search]',
+    read: (btn) => ({ matchId: btn.dataset.match, index: Number(btn.dataset.sgSearch), open: btn.getAttribute('aria-expanded') === 'true' }),
+  });
+  sgArrowTap.bind(list, toggleList, () => {
+    if (pendingList?.isConnected) paintList();
+    pendingList = null;
+  });
+  sgPickTap ||= createGuestPickTap({ win: window, doc: document });
+  sgPickTap.bind(list, pickName, () => {
+    const input = pendingList;
+    pendingList = null;
+    if (input?.isConnected) paintList(input);
+  });
+  // El usuario vuelve al campo: lo que escriba de nuevo vale.
+  const release = (event) => {
+    if (sgPicked && event.target?.closest?.('input[data-sg-name]')) sgPicked = null;
+  };
+  list.addEventListener('focusin', release);
+  list.addEventListener('pointerdown', release);
+  list.addEventListener('keydown', release);
+  list.addEventListener('click', (event) => {
+    const t = event.target.closest('button');
+    if (!t) return;
+    const matchId = t.dataset.match;
+    if (t.matches('[data-sg-plus]')) {
+      const d = sgDraft(matchId);
+      const match = matchById(matchId);
+      const host = sgAllPlayers().find((p) => p.matchId === matchId && p.rosterId === person.id && !p.invitedBy);
+      const existing = host ? guestsOfHost(sgAllPlayers(), host).length : 0;
+      if (existing + d.names.length >= sgLimitFor(match)) { d.limitHit = true; rerender(); return; }
+      d.names.push(''); d.limitHit = false; d.errors = [];
+      rerender(`input[data-sg-name="${d.names.length - 1}"][data-match="${CSS.escape(matchId)}"]`);
+    } else if (t.matches('[data-sg-remove]')) {
+      const d = sgDraft(matchId);
+      d.names.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
+      rerender();
+    } else if (t.matches('[data-sg-search]')) {
+      const i = Number(t.dataset.sgSearch);
+      toggleList({ matchId, index: i, open: listOpen(matchId, i) });
+    } else if (t.matches('[data-sg-pick]')) {
+      pickName({ matchId, index: Number(t.dataset.sgIndex), name: t.dataset.sgPick });
+    } else if (t.matches('[data-sg-submit]')) {
+      void sgSubmit(person, matchId);
+    } else if (t.matches('[data-sg-drop]')) {
+      void sgDrop(person, t.dataset.sgDrop, t.dataset.host === '1');
+    }
+  });
+  list.addEventListener('input', (event) => {
+    const input = event.target.closest('input[data-sg-name]');
+    if (!input || input.isConnected === false) return;
+    const d = sgDraft(input.dataset.match);
+    const i = Number(input.dataset.sgName);
+    // v338: un input tardío del teclado no pisa el nombre recién elegido.
+    if (sgPicked && sgPicked.matchId === input.dataset.match && sgPicked.index === i) {
+      input.value = sgPicked.name;
+      return;
+    }
+    // v341: un input que no cambia el texto no reabre ni cierra la lista.
+    if (d.names[i] === input.value) return;
+    d.names[i] = input.value;
+    if (d.errors[i] && input.value.trim()) d.errors[i] = false;
+    setSuggest(input.dataset.match, input.value.trim() ? { index: i, mode: 'type' } : null);
+    // Repinta solo la lista de sugerencias para no perder el foco.
+    if (sgPickTap.active() || sgArrowTap.active()) pendingList = input;
+    else paintList();
+    if (input.value.trim()) input.closest('.name-wrap').classList.remove('bad');
+  });
+  list.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const row = event.target.closest?.('.sg-row');
+    const input = row?.querySelector('input[data-sg-name]');
+    if (!input || !listOpen(input.dataset.match, Number(input.dataset.sgName))) return;
+    event.preventDefault();
+    setSuggest(input.dataset.match, null);
+    paintList();
+    input.focus();
+  });
+  list.addEventListener('compositionend', (event) => {
+    const input = event.target.closest?.('input[data-sg-name]');
+    if (!input || !sgPicked || sgPicked.matchId !== input.dataset.match || sgPicked.index !== Number(input.dataset.sgName)) return;
+    input.value = sgPicked.name;
+  });
+}
+
+var sgBooks;
+function sgSyncBooks() {
+  sgBooks ||= { key: null, timer: 0 };
+  const st = app.store?.state;
+  if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestBooks || !st?.playersReady || !st.rosterReady || !st.rosterLocks) return;
+  const key = actor().uid + '|' + (st.players || []).filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.name + '@' + (p.signedUpWith || '')).sort().join(',');
+  if (key === sgBooks.key) return;
+  sgBooks.key = key;
+  const tick = () => {
+    if (app.store._gbBusy) { sgBooks.timer = setTimeout(tick, 2000); return; }
+    void app.store.syncGuestBooks();
+  };
+  clearTimeout(sgBooks.timer);
+  sgBooks.timer = setTimeout(tick, 3000);
+}
+var sgSync;
+function sgSyncGroups() {
+  sgSyncBooks();
+  sgSync ||= { key: null, timer: 0 };
+  if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestGroups) return;
+  const players = app.store.state?.players;
+  if (!players) return;
+  const key = players.filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.matchId + (p.hostRosterId || '')).sort().join(',') + '|' + (app.store.state.players || []).filter((p) => !p.invitedBy && p.rosterId && (p.selfSignup || app.store._sgSeen?.has(p.matchId + '__' + p.rosterId))).map((p) => p.id + '@' + p.matchId + '@' + (p.linkKey || '')).sort().join(',');
+  if (key === sgSync.key) return;
+  sgSync.key = key;
+  const tick = () => {
+    if (app.store._sgSyncing) { sgSync.timer = setTimeout(tick, 1500); return; }
+    const today = todayISO();
+    const ids = (app.store.state.matches || []).filter((m) => m && !m.cancelled && String(m.date || '') >= today).map((m) => m.id);
+    if (!ids.length) { sgSync.key = null; return; }
+    void app.store.syncGuestGroups(ids);
+  };
+  clearTimeout(sgSync.timer);
+  sgSync.timer = setTimeout(tick, 1500);
+}
+
+/** v334: aceptar / rechazar / pasar a la espera un grupo de invitados, todo junto. */
+let sgAnswering = false;
+let sgPopup = null;
+async function sgOrganizerAction(kind, ids, hostId) {
+  if (sgAnswering || !ids.length) return;
+  const gone = () => { toast('Este pedido ya cambió.'); render(); };
+  const rows = ids.map((id) => app.players.find((p) => p.id === id)).filter(Boolean);
+  if (rows.length !== ids.length || rows.some((p) => !isSelfPending(p))) return gone();
+  if (rows.some((p) => !canConfirmSpot(p, actor().uid))) return;
+  const host = app.players.find((p) => p.id === hostId) || null;
+  sgAnswering = true;
+  try {
+    if (kind === 'reject' && !(await askConfirm(rows.length > 1 ? '¿Seguro que los rechazás a todos?' : '¿Seguro que lo rechazás?'))) return;
+    const match = knownMatches().find((item) => item.id === rows[0].matchId) || null;
+    const me = actor();
+    const credits = {};
+    // v335: un solo WhatsApp al anfitrión con todos los aceptados.
+    const popup = kind === 'accept' && host && match ? window.open('', '_blank') : null;
+    if (popup) popup.opener = null;
+    sgPopup = popup;
+    const owners = {};
+    const before = app.players;
+    if (kind === 'reject') {
+      for (const p of rows) {
+        const fresh = app.players.find((x) => x.id === p.id) || p;
+        const org = creditOrganizerOf(fresh);
+        const owner = host ? rejectCreditBeneficiary(fresh, host) : fresh;
+        owners[p.id] = owner;
+        credits[p.id] = {
+          auto: org?.uid ? { personKey: personKey(fresh, app.players), organizerUid: org.uid, organizerName: org.name || app.who || '', name: fresh.name, rosterId: fresh.rosterId || '' } : null,
+          paid: { personKey: creditKeyFor(owner, me.uid) || personKey(owner, app.players), organizerUid: me.uid, organizerName: me.name || app.who || '', name: owner.name || '', rosterId: owner.rosterId || '' },
+        };
+      }
+    }
+    const msg = kind === 'accept' ? 'Aceptado' : (kind === 'wait' ? 'Pasaron a la lista de espera' : 'Rechazado');
+    const done = await run(app.store.answerGuestGroup(kind, rows.map((p) => p.id), host, kind === 'reject' ? credits : null).then((r) => r || {}, async (e) => {
+      if (e?.code === 'group-full') {
+        const free = Number(e.free) || 0;
+        toast('Son ' + rows.length + ' y ' + (free === 1 ? 'queda 1 lugar' : 'quedan ' + free + ' lugares') + '.');
+        render();
+        return false;
+      }
+      if (e?.code === 'group-changed' || (isPermissionDenied(e) && !(await app.store.guestGroupStillPending?.(ids)))) {
+        gone();
+        return false;
+      }
+      throw e;
+    }));
+    if (!done) return;
+    if (kind === 'reject') {
+      for (const c of done.credited || []) {
+        await app.store.recordCreditLoad({ match, player: { ...(owners[c.id] || {}), creditTo: me.name || app.who || '' }, amount: c.amount, solo: true }).catch(() => {});
+      }
+      if (host && rows.some((p) => p.id === host.id) && rows.length > 1) {
+        for (const p of rows) { try { await retargetPromoAfterExit(p); } catch { /* la baja ya quedó */ } }
+      }
+    }
+    if (kind === 'wait') {
+      // Igual que «Bajar a lista de espera»: la promo se acomoda como si esa fila saliera de las titulares.
+      let view = before.map((p) => (ids.includes(p.id) ? { ...(done.rows?.find((r) => r.id === p.id) || p) } : p));
+      for (const p of rows) {
+        dismissWait(p);
+        try {
+          const item = view.find((r) => r.id === p.id) || p;
+          if (await unwindPromoPayment(item, view)) {
+            const pending = paymentParts(item).pending;
+            await app.store.setPayment(p.id, pending > 0
+              ? { paid: true, split: true, freePlay: false, cash: 0, transfer: 0, pendingTransfer: pending, fromCredit: 0, pendingTo: item.pendingTo || null }
+              : { paid: false, split: true }, app.who);
+          }
+          view = view.map((r) => {
+            const live = app.players.find((x) => x.id === r.id) || r;
+            if (r.id === p.id) return { ...live, waiting: true };
+            return { ...live, waiting: r.waiting };
+          });
+          await retargetPromoAfterExit(p);
+        } catch (e) { console.warn('promo espera', e?.code || 'sin-codigo'); }
+      }
+    }
+    if (kind === 'accept' && host && match) {
+      sgPopup = null;
+      const withHost = rows.some((p) => p.id === host.id);
+      const guests = rows.filter((p) => p.id !== host.id).sort((a, b) => (Number(a.guestSlot) || 0) - (Number(b.guestSlot) || 0));
+      const text = groupConfirmWhatsAppText(givenName(host, app.roster), { date: match.date, time: match.time, place: placeOf(match) }, guests, withHost);
+      const url = waSendUrl({ phone: withAgendaPhone(host).phone || '', text });
+      if (popup) popup.location = url;
+      else window.open(url, '_blank', 'noopener');
+    }
+    toast(msg);
+    if (kind === 'wait') render();
+  } finally {
+    sgPopup?.close();
+    sgPopup = null;
+    sgAnswering = false;
+  }
+}

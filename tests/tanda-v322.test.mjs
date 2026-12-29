@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LocalStore } from '../js/store.js';
-import { isAutoGuestName } from '../js/guests.js';
+import { isAutoGuestName, joinNames } from '../js/guests.js';
 import { personKey } from '../js/roster.js';
 import { paidAmountToCredit } from '../js/credit.js';
 
@@ -40,17 +40,17 @@ const linkedNoPhone = { id: 'g3', name: 'Beto Sintel', rosterId: 'r-sin', guestA
 const typed = { id: 'g4', name: 'Caro Escrita', guestAuto: false, invitedBy: 'h' };
 
 const state = { roster };
-const helpers = new Function('app', 'isAutoGuestName', 'shownName', 'paidAmountToCredit', `
+const helpers = new Function('app', 'isAutoGuestName', 'shownName', 'paidAmountToCredit', 'joinNames', `
   ${sliceFn('guestScheduledWithWhatsApp')}
   ${sliceFn('rejectCreditBeneficiary')}
   ${sliceFn('rejectHostAskText')}
   return { guestScheduledWithWhatsApp, rejectCreditBeneficiary, rejectHostAskText };
-`)(state, isAutoGuestName, (p) => p.name, paidAmountToCredit);
+`)(state, isAutoGuestName, (p) => p.name, paidAmountToCredit, joinNames);
 
-test('versión f7c-v333', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v333'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v333'/);
-  assert.match(read('index.html'), /f7c-v333/);
+test('versión f7c-v341', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v341'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v341'/);
+  assert.match(read('index.html'), /f7c-v341/);
 });
 
 test('invitado agendado con WhatsApp: ficha con teléfono y no automático', () => {
@@ -72,8 +72,8 @@ test('el cartel avisa que saca a los invitados y cómo quedan los pagos', () => 
   const text = helpers.rejectHostAskText(host, [common, scheduled]);
   assert.equal(text, [
     '¿Seguro que lo rechazás?',
-    'También se sacan del partido todos sus invitados (Invitado 1 (Hugo Anfitrion), Agus Agenda).',
-    'Lo pagado por Hugo Anfitrion, Invitado 1 (Hugo Anfitrion) queda como saldo a favor de Hugo Anfitrion.',
+    'También se sacan del partido todos sus invitados (Invitado 1 (Hugo Anfitrion) y Agus Agenda).',
+    'Lo pagado por Hugo Anfitrion e Invitado 1 (Hugo Anfitrion) queda como saldo a favor de Hugo Anfitrion.',
     'Lo pagado por Agus Agenda (agendado con WhatsApp) queda como saldo a favor propio de Agus Agenda.',
   ].join('\n'));
   const unpaid = helpers.rejectHostAskText({ id: 'h', name: 'Hugo Anfitrion' }, [{ ...common, transfer: 0 }]);

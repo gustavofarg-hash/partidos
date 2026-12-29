@@ -132,7 +132,7 @@ function pushCopy(kind, player, match, project) {
   const hash = kind === 'alta' ? '#/a-confirmar' : `#/partido/${id}`;
   return {
     title: 'Mis Partidos',
-    body: `${name} ${verb}. ${when}`,
+    body: `${player?.lead || `${name} ${verb}`}. ${when}`,
     url: `${base}${hash}`,
   };
 }
@@ -253,6 +253,170 @@ function actionDecision(doc, player, decision, now, spotsLeft) {
   }
   if (decision === 'rechazar') return { ok: true, op: 'delete' };
   return { ok: true, op: 'confirm' };
+}
+
+
+/* ---------- v339: avisos de anotaciones con invitados ---------- */
+const cleanName = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
+
+/** Igual que namesJoiner de js/guests.js. */
+function namesJoiner(next) {
+  const word = String(next ?? '').trim().toLocaleLowerCase('es').normalize('NFC').replace(/^[^\p{L}]+/u, '');
+  const m = /^h?([iíï])(.*)$/u.exec(word);
+  if (!m) return 'y';
+  if (m[1] === 'í') return 'e';
+  const after = m[2].normalize('NFD').replace(/[\u0300-\u036f]/g, '').charAt(0);
+  return after && 'aeou'.includes(after) ? 'y' : 'e';
+}
+
+/** Igual que joinNames de js/guests.js. */
+function joinNames(names) {
+  const list = (names || []).map(cleanName).filter(Boolean);
+  if (list.length <= 1) return list.join('');
+  const last = list[list.length - 1];
+  return list.slice(0, -1).join(', ') + ' ' + namesJoiner(last) + ' ' + last;
+}
+
+/** Igual que groupNoticeText de js/self-guests.js. */
+function groupNoticeText({ hostName, guests, kind }) {
+  const names = (guests || []).map((g) => cleanName(g?.name ?? g));
+  const n = names.length;
+  const plural = n === 1 ? '1 invitado' : n + ' invitados';
+  if (kind === 'later') return n === 1 ? hostName + ' quiere sumar a ' + names[0] : hostName + ' quiere sumar a ' + n + ' invitados: ' + joinNames(names);
+  if (kind === 'waiting') return hostName + ' se anotó en la lista de espera con ' + plural + ': ' + joinNames(names);
+  return hostName + ' se quiere anotar con ' + plural + ': ' + joinNames(names);
+}
+
+const isPendingRow = (p) => !!p && p.tentative === true && p.waiting !== true;
+const rowsOf = (snap) => (snap?.docs || []).map((d) => ({ id: d.id, ...(d.data() || {}) }));
+
+/** Invitados del Autoservicio de ese anfitrión, en el orden de la tarjeta de la app. */
+function selfGuestsOf(rows, hostId) {
+  return (rows || []).filter((p) => p && p.selfGuest === true && String(p.invitedBy || '') === hostId)
+    .sort((a, b) => (Number(a.guestSlot) || 0) - (Number(b.guestSlot) || 0));
+}
+
+/** Texto de la baja con invitados, o '' si es una baja común. */
+function dropPushText(ping, notices, rows) {
+  const playerId = String(ping?.playerId || '');
+  const name = cleanName(ping?.name);
+  const gid = String(ping?.matchId || '') + '__' + String(ping?.rosterId || '');
+  const at = Number(ping?.createdAt) || 0;
+  const near = (notices || []).filter((n) => n && n.matchId === ping.matchId && n.rosterId === ping.rosterId
+    && at - (Number(n.createdAt) || 0) >= 0 && at - (Number(n.createdAt) || 0) <= 60000)
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  if (ping?.rosterId && playerId.startsWith(gid + '__g') && /^__g\d+$/.test(playerId.slice(gid.length))) {
+    const notice = near.find((n) => n.kind === 'guest' && cleanName(n.guests?.[0]) === name);
+    const host = (rows || []).find((p) => p.rosterId === ping.rosterId && !p.invitedBy);
+    const hostName = cleanName(notice?.name || host?.name);
+    return hostName && name ? name + ' (invitado de ' + hostName + ') se bajó' : '';
+  }
+  const notice = near[0];
+  if (notice?.kind !== 'host' || (rows || []).some((p) => p.id === playerId)) return '';
+  const guests = (notice.guests || []).map(cleanName).filter(Boolean);
+  if (!guests.length) return '';
+  return (name || cleanName(notice.name)) + ' se bajó con ' + (guests.length === 1 ? 'su invitado' : 'sus invitados') + ' ' + joinNames(guests);
+}
+
+/**
+ * Arma el aviso al organizador. buttons: si lleva Aceptar/Rechazar.
+ * Con invitados, o si no se pudieron leer las filas, va sin botones.
+ */
+async function signupPush(db, ping, match, project) {
+  const kind = ping?.kind;
+  const copy = pushCopy(kind, { name: ping?.name }, match, project);
+  const playerId = String(ping?.playerId || '');
+  const solo = { copy, buttons: kind === 'alta' && !!playerId };
+  if (!playerId) return solo;
+  const withText = (lead) => pushCopy(kind, { name: ping?.name, lead }, match, project);
+  if (kind === 'baja') {
+    if (!ping.rosterId) return solo;
+    try {
+      const [nSnap, pSnap] = await Promise.all([
+        db.collection('dropNotices').where('matchId', '==', ping.matchId).get(),
+        db.collection('players').where('matchId', '==', ping.matchId).get(),
+      ]);
+      const text = dropPushText(ping, rowsOf(nSnap), rowsOf(pSnap));
+      return text ? { copy: withText(text), buttons: false } : solo;
+    } catch { return solo; }
+  }
+  if (kind !== 'alta' && kind !== 'espera') return solo;
+  let rows;
+  try {
+    rows = rowsOf(await db.collection('players').where('matchId', '==', ping.matchId).get());
+  } catch {
+    return { copy, buttons: false };
+  }
+  const host = rows.find((p) => p.id === playerId) || null;
+  const hostName = String(ping.name || '').trim() || 'Un jugador';
+  const guests = selfGuestsOf(rows, playerId);
+  if (kind === 'espera') {
+    const waiting = guests.filter((g) => g.waiting === true);
+    return waiting.length ? { copy: withText(groupNoticeText({ hostName, guests: waiting, kind: 'waiting' })), buttons: false } : solo;
+  }
+  const pending = guests.filter(isPendingRow);
+  if (pending.length) {
+    const text = groupNoticeText({ hostName, guests: pending, kind: isPendingRow(host) ? 'group' : 'later' });
+    return { copy: withText(text), buttons: false };
+  }
+  // Otros invitados del anfitrión: Rechazar desde el aviso los dejaría sueltos.
+  if (rows.some((p) => String(p.invitedBy || '') === playerId)) return { copy, buttons: false };
+  return solo;
+}
+
+const GROUP_REFUSAL = 'Tiene invitados. Abrí la app para responder por todo el grupo.';
+
+/** v337: contadores del partido al rechazar una fila. Solo resta cupo si la fila lo ocupaba. */
+function rejectCountPatch(match, player) {
+  if (!player) return null;
+  if (player.waiting === true) {
+    const waits = Number(match?.waitCount);
+    return Number.isInteger(waits) && waits > 0 ? { waitCount: waits - 1 } : null;
+  }
+  if (player.noPlay === true) return null;
+  const count = Number(match?.playerCount);
+  return Number.isInteger(count) && count > 0 ? { playerCount: count - 1 } : null;
+}
+
+/** v337: cuerpo de la transacción de decideSignup. Si ya se decidió, no escribe nada. */
+async function decideInTransaction(db, tx, actionRef, decision, spotsLeft) {
+  const actionSnap = await tx.get(actionRef);
+  const action = actionSnap.exists ? actionSnap.data() : null;
+  const playerRef = action?.playerId ? db.doc(`players/${action.playerId}`) : null;
+  const playerSnap = playerRef ? await tx.get(playerRef) : null;
+  const player = playerSnap?.exists ? { id: action.playerId, ...playerSnap.data() } : null;
+  const result = actionDecision(action, player, decision, Date.now(), spotsLeft);
+  if (!result.ok) return result;
+  // v339: con invitados no se decide desde el aviso. Nada se escribe.
+  if (player.matchId) {
+    const mates = rowsOf(await tx.get(db.collection('players').where('matchId', '==', player.matchId)));
+    const guests = mates.filter((p) => String(p.invitedBy || '') === player.id);
+    const blocks = result.op === 'delete' ? guests.length > 0 : guests.some(isPendingRow);
+    if (blocks) return { ok: false, status: 409, error: GROUP_REFUSAL, group: true };
+  }
+  // v260: el organizador que recibió este aviso (el token es suyo).
+  const orgUid = String(action?.uid || '').trim();
+  const orgSnap = orgUid ? await tx.get(db.doc(`users/${orgUid}`)) : null;
+  const writes = decisionWrites(action, decision, orgSnap?.exists ? orgSnap.data()?.name : '', Date.now());
+  // v337: el contador del partido cambia en la misma transacción que la baja.
+  const matchRef = result.op === 'delete' && player.matchId ? db.doc(`matches/${player.matchId}`) : null;
+  const matchSnap = matchRef ? await tx.get(matchRef) : null;
+  tx.update(actionRef, { used: true, usedAt: Date.now(), decision });
+  if (result.op === 'delete') {
+    tx.delete(playerRef);
+    const count = matchSnap?.exists ? rejectCountPatch(matchSnap.data() || {}, player) : null;
+    if (count) tx.update(matchRef, { ...count, updatedAt: Date.now() });
+  }
+  else tx.update(playerRef, writes.playerPatch);
+  return {
+    ...result,
+    actorUid: writes.actorUid,
+    actorName: writes.actorName,
+    matchId: player.matchId,
+    confirmToken: player.confirmToken || '',
+    playerName: player.name || '',
+    rosterId: player.rosterId || '',
+  };
 }
 
 // ───────── v296 (CDA-43): «Nuevo partido» para los jugadores que activaron las notificaciones ─────────
@@ -417,6 +581,8 @@ function paymentPushFields(copy, { playerId, itemId, tag }) {
 }
 
 module.exports = {
+  rejectCountPatch, decideInTransaction,
+  namesJoiner, joinNames, groupNoticeText, signupPush, dropPushText, GROUP_REFUSAL,
   classifySelfSignup, pushCopy, organizerUids, dayLabel, acceptedInfo,
   pushFields, noticeActions, actionDecision, DECIDE_URL, ACTION_TTL_MS,
   recipientGroups, organizerLabel, decisionWrites,

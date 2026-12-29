@@ -440,7 +440,43 @@ export function logText(entry) {
     if (entry.type === 'compensación') return [match, entry.detail || `${method} ${money}`].filter(Boolean).join(' · ');
     return [match, player, `${method} ${money}`].filter(Boolean).join(' · ');
   }
+  // v336: quién bajó y si fue por Autoservicio.
+  const self = isSelfLog(entry);
+  if (self && entry.type === 'se bajó') {
+    const who = entry.hostName ? `Lo bajó ${entry.hostName}` : 'Se bajó';
+    const extra = entry.detail && entry.detail !== 'Anuló su lugar' ? entry.detail : '';
+    return [entry.matchLabel, player, who, extra, SELF_LOG_LABEL].filter(Boolean).join(' · ');
+  }
+  if (self) return [entry.matchLabel, player, entry.detail, SELF_LOG_LABEL].filter(Boolean).join(' · ');
+  if (entry?.type === 'baja' && player && entry.actorName) {
+    return [entry.matchLabel, player, `Lo bajó ${entry.actorName} (organizador)`, entry.detail].filter(Boolean).join(' · ');
+  }
   return [entry?.matchLabel, player, entry?.detail].filter(Boolean).join(' · ');
+}
+
+export const SELF_LOG_LABEL = 'Por Autoservicio';
+/** v336: línea escrita por el jugador desde el Autoservicio (también las viejas). */
+export function isSelfLog(entry) {
+  if (!entry || (entry.section && entry.section !== 'partidos')) return false;
+  if (entry.type !== 'se anotó' && entry.type !== 'se bajó') return false;
+  return !!String(entry.rosterId || '').trim() || 'shareToken' in entry;
+}
+
+/** v336: línea de un invitado que anotó o bajó su anfitrión desde el Autoservicio. */
+export function selfGuestLogEntry(match, venues, { guest, hostName, rosterId, type, detail, org = null, at = Date.now() }) {
+  const entry = selfMoveEntry(match, venues, { ...guest, name: guest?.name }, {
+    type, detail, rosterId, guest: true,
+    actorName: org ? org.name : hostName,
+    actorUid: org ? org.uid : '',
+    shareToken: org ? org.token : '',
+  });
+  entry.playerName = String(guest?.name || '');
+  if (org) entry.actorName = String(org.name || '');
+  entry.hostName = String(hostName || '');
+  if (!org) entry.actorName = String(hostName || '');
+  entry.guestId = String(guest?.id || '');
+  entry.at = at;
+  return entry;
 }
 
 /** Movimiento de anotarse solo. El actor es el jugador o el organizador que aceptó o rechazó. */
