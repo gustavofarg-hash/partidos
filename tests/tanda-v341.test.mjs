@@ -10,8 +10,8 @@ const css = read('styles.css');
 const { guestPickAvailable } = guests;
 
 test('v341: versión', () => {
-  assert.match(read('sw.js'), /f7c-v341/);
-  assert.match(app, /APP_VERSION = 'f7c-v341'/);
+  assert.match(read('sw.js'), /f7c-v342/);
+  assert.match(app, /APP_VERSION = 'f7c-v342'/);
 });
 
 test('v341: la flecha aparece solo si queda algo para elegir', () => {
@@ -41,7 +41,7 @@ test('v341: flecha SVG con su estado y sin el aviso vacío', () => {
 test('v341: una sola lista abierta, Escape y foco conservado', () => {
   const bind = app.slice(app.indexOf('function bindSelfGuests('), app.indexOf('\nvar sgBooks;'));
   assert.match(bind, /for \(const \[id, other\] of sgDrafts\) if \(id !== matchId\) other\.suggest = null;/);
-  assert.match(bind, /if \(d\.names\[i\] === input\.value\) return;/);
+  assert.match(bind, /if \(sgShown\(d, i\) === input\.value\) return;/);
   assert.match(bind, /event\.key !== 'Escape'/);
   assert.match(bind, /selector: '\[data-sg-search\]'/);
   assert.match(app, /sgRefreshForms\(person\)\) return;/);

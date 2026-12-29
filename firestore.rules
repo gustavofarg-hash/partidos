@@ -2829,12 +2829,19 @@ service cloud.firestore {
           && isAdder(matchData(d.matchId));
     }
 
+    // v342: org (invitados del organizador y su apodo) y typed (nombres escritos por el jugador).
+    function gbMeta(d) {
+      return d.get('org', {}) is map && d.get('org', {}).size() <= 40
+          && d.get('typed', []) is list && d.get('typed', []).size() <= 40;
+    }
     // v334: nombres de invitados que llevó este jugador con este organizador. Solo nombres.
     match /selfGuestBooks/{bid} {
       allow get: if guestRosterBase(resource.data.rosterId) && !linkLocked(resource.data.rosterId);
       allow list: if resource.data.linkKey == linkKeyOf(resource.data.rosterId) && resource.data.rosterId is string;
       allow create, update: if !signedIn()
-          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey'])
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed'])
+          && gbMeta(request.resource.data)
+          && (!('org' in request.resource.data) || (resource != null && request.resource.data.org == resource.data.get('org', {})))
           && bid == request.resource.data.rosterId + '__' + request.resource.data.organizerUid
           && guestRoster(request.resource.data.rosterId)
           && (!linkLocked(request.resource.data.rosterId) || request.resource.data.get('linkKey', '') == linkKeyOf(request.resource.data.rosterId))
@@ -2845,7 +2852,8 @@ service cloud.firestore {
       allow get: if isActiveStaff() && bid.size() > request.auth.uid.size() + 2
           && bid[bid.size() - request.auth.uid.size() - 2:bid.size()] == '__' + request.auth.uid;
       allow create, update: if linkResetter(request.resource.data.rosterId)
-          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey'])
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed'])
+          && gbMeta(request.resource.data)
           && guestRosterBase(request.resource.data.rosterId)
           && request.resource.data.organizerUid == request.auth.uid
           && bid == request.resource.data.rosterId + '__' + request.auth.uid

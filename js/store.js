@@ -106,7 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
-import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor } from './self-guests.js';
+import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor, guestSources, guestNickFor, organizerBookMeta, playerBookMeta, GUEST_BOOK_MAX } from './self-guests.js';
 import { spotPatch, countRepairPatch, realWaitCount, waitTailOf, hasWaiting, nextSelfWaitOrder, isWaitingRow } from './self-signup.js';
 import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
 import { tokenDocId } from './push.js';
@@ -3049,9 +3049,15 @@ export class LocalStore {
     const org = String(organizerUid || '').trim();
     // v335: también los invitados que cargó ese organizador para esta ficha.
     const book = org && rid ? addBookNames(db.selfGuestBooks?.[`${rid}__${org}`]?.names || [], organizerGuestNames(all, org, isAutoGuestName).get(rid) || []) : [];
-    return { groups, guests, book };
+    // v342: en el demo el origen y el apodo salen directo de las filas.
+    let meta = { org: {}, typed: [] };
+    if (org && rid) {
+      const roster = Object.entries(db.roster || {}).map(([id, r]) => rosterSeenBy({ ...r, id }, { uid: org, name: '' }));
+      meta = organizerBookMeta(db.selfGuestBooks?.[`${rid}__${org}`], book, guestSources(all, org, isAutoGuestName).get(rid), roster);
+    }
+    return { groups, guests, book, meta };
   }
-  async selfGuestJoin(match, person, names, { organizer = null } = {}) {
+  async selfGuestJoin(match, person, names, { organizer = null, typed = [] } = {}) {
     const rosterId = String(person?.id || '').trim();
     if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
     const clean = (names || []).map((n) => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 60));
@@ -3116,7 +3122,9 @@ export class LocalStore {
     if (org.uid) {
       db.selfGuestBooks ||= {};
       const bid = `${rosterId}__${org.uid}`;
-      db.selfGuestBooks[bid] = { rosterId, organizerUid: org.uid, names: mergeBookNames(db.selfGuestBooks[bid]?.names || [], clean), updatedAt: now };
+      const prevBook = db.selfGuestBooks[bid];
+      const bookNames = mergeBookNames(prevBook?.names || [], clean);
+      db.selfGuestBooks[bid] = { rosterId, organizerUid: org.uid, names: bookNames, updatedAt: now, ...playerBookMeta(prevBook, bookNames, typed) };
     }
     this._queueSignupPing?.(db, onWait ? 'espera' : 'alta', { id: hostId, ...hostRow }, match);
     this._pushLogs?.(db, [...(hostIsNew ? [selfMoveEntry(match, this._venuesOf(db), { id: hostId, ...hostRow }, {
@@ -9979,16 +9987,18 @@ export class FirebaseStore {
       for (const { id, row } of rows) if (row && row.matchId === matchId && row.invitedBy === host.id) guests.push({ id, ...row });
     }));
     let book = [];
+    let meta = { org: {}, typed: [] };
     const org = String(organizerUid || this._shareOrgUid || this.state.shareOrganizer?.uid || '').trim();
     if (org) {
       const b = await this._sgRead('selfGuestBooks', rid + '__' + org);
       book = Array.isArray(b?.names) ? b.names.filter((n) => typeof n === 'string') : [];
+      meta = { org: b?.org && typeof b.org === 'object' ? b.org : {}, typed: Array.isArray(b?.typed) ? b.typed : [] };
     }
     if (org) book = addBookNames(book, guests.filter((g) => guestOrganizerOf(g) === org && g.guestAuto !== true && !isAutoGuestName(g.name)).map((g) => g.name));
     this.state.selfGuestGroups = groups;
     this.state.selfGuests = guests;
     this.state.selfGuestBook = book;
-    return { groups, guests, book };
+    return { groups, guests, book, meta };
   }
   async _sgGuestRows(matchId, rosterId, ids, strict = false) {
     const key = this._guestLinkKey();
@@ -10123,7 +10133,7 @@ export class FirebaseStore {
    * v334: anota invitados desde el link. Si el anfitrión todavía no está en el partido,
    * se anota junto con ellos en el mismo lote.
    */
-  async selfGuestJoin(match, person, names, { organizer = null } = {}) {
+  async selfGuestJoin(match, person, names, { organizer = null, typed = [] } = {}) {
     if (this.actor?.uid) throw Object.assign(new Error('Abrí tu link de Autoservicio para anotar invitados.'), { code: 'no-link' });
     const rosterId = String(person?.id || '').trim();
     if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
@@ -10260,10 +10270,21 @@ export class FirebaseStore {
       const bid = rosterId + '__' + org.uid;
       const b = await this._sgRead('selfGuestBooks', bid);
       const prev = Array.isArray(b?.names) ? b.names : [];
-      const b2 = writeBatch(this.db);
-      b2.set(doc(this.db, 'selfGuestBooks', bid), { rosterId, organizerUid: org.uid, shareToken: org.token, names: mergeBookNames(prev, clean), updatedAt: Date.now(), ...(linkKey ? { linkKey } : {}) });
-      this._addLinkProof(b2, rosterId);
-      await b2.commit();
+      const body = { rosterId, organizerUid: org.uid, shareToken: org.token, names: mergeBookNames(prev, clean), updatedAt: Date.now(), ...(linkKey ? { linkKey } : {}) };
+      const save = async (data) => {
+        const b2 = writeBatch(this.db);
+        b2.set(doc(this.db, 'selfGuestBooks', bid), data);
+        this._addLinkProof(b2, rosterId);
+        await b2.commit();
+      };
+      const extra = this._gbMetaOff ? {} : playerBookMeta(b, body.names, typed);
+      try { await save({ ...body, ...extra }); }
+      catch (e) {
+        // v342: con las reglas anteriores se guarda como antes.
+        if (!permissionDenied(e) || !Object.keys(extra).length) throw e;
+        await save(body);
+        this._gbMetaOff = true;
+      }
     } catch { /* las sugerencias no frenan la anotación */ }
     if (hostIsNew) try {
       await this._appendLogs([{ ...selfMoveEntry(match, this.state.venues, { id: hostId, ...(hostRow || {}) }, {
@@ -10496,8 +10517,12 @@ export class FirebaseStore {
     if (!this.state.playersReady || !this.state.rosterReady || !this.state.rosterLocks) return;
     this._gbBusy = true;
     try {
-      await this._gbWrite(organizerGuestNames(this.state.players || [], uid, isAutoGuestName), uid);
-      await this._gbBackfill(uid);
+      // v342: primero los partidos viejos, para saber quién cargó cada nombre antes.
+      const wait = Number(this._gbStore('f7c-gb2-wait-' + uid)) || 0;
+      if (wait && Date.now() - wait < 3600e3) this._gbMetaOff = true;
+      if (this._gbMetaOff) { await this._gbLegacyWrite(uid); return; }
+      const done = await this._gbBackfill(uid);
+      if (!done) await this._gbWrite(this.state.players || [], uid);
     } catch (error) {
       if (permissionDenied(error)) this._gbOff = true;
       console.warn('selfGuestBooks', error?.code || 'sin-codigo');
@@ -10512,13 +10537,105 @@ export class FirebaseStore {
     } catch { /* sin almacenamiento */ }
     return null;
   }
-  async _gbWrite(map, uid) {
+  async _gbWrite(rows, uid) {
+    const { doc, runTransaction } = this.fs;
+    const storeKey = 'f7c-gb2-seen-' + uid;
+    const seen = this._gbStore(storeKey) || {};
+    const rosterList = this.state.roster || [];
+    const roster = new Map(rosterList.map((r) => [r.id, r]));
+    const admin = this.actor?.role === 'admin' || this.actor?.isAdmin === true;
+    const map = organizerGuestNames(rows, uid, isAutoGuestName);
+    const prior = new Map();
+    for (const [rid, entries] of Object.entries(seen)) {
+      const mine = new Map();
+      for (const e of entries || []) {
+        const row = e.t ? null : { name: e.n, shortName: e.s || '', rosterId: e.r || '', phoneKey: e.p || '', createdAt: e.c || 0 };
+        mine.set(foldGuestName(e.n), { name: e.n, typed: !!e.t, row, at: e.a || 0, self: e.f || 0, nick: e.k || '' });
+      }
+      prior.set(rid, mine);
+    }
+    const sources = guestSources(rows, uid, isAutoGuestName, prior);
+    for (const [rid, mine] of sources) {
+      if (this.actor?.uid !== uid) return;
+      const person = roster.get(rid);
+      if (!person || !/^[A-Za-z0-9]{16,80}$/.test(rid)) continue;
+      const holders = Array.isArray(person.holders) && person.holders.length ? person.holders : [person.createdByUid];
+      if (!admin && !holders.includes(uid)) continue;
+      const names = map.get(rid) || [];
+      const before0 = prior.get(rid) || new Map();
+      const wanted = new Set([...names.map(foldGuestName), ...before0.keys()]);
+      let dirty = false;
+      const entries = [];
+      for (const [k, v] of mine) {
+        if (!wanted.has(k)) continue;
+        const nick = v.typed ? '' : guestNickFor(v.row, rosterList);
+        const was = before0.get(k);
+        // Un alta nueva por Autoservicio de un nombre del organizador se revisa por si una app vieja borró el origen.
+        if (!was || was.typed !== v.typed || was.nick !== nick || (!v.typed && (v.self || 0) > (was.self || 0))) dirty = true;
+        const e = { n: v.name, a: v.at };
+        if (v.typed) e.t = 1;
+        else {
+          e.k = nick;
+          e.c = Number(v.row?.createdAt) || 0;
+          if (v.row?.shortName) e.s = String(v.row.shortName);
+          if (v.row?.rosterId) e.r = String(v.row.rosterId);
+          const pk = phoneIdentity(v.row);
+          if (pk) e.p = pk;
+          if (v.self) e.f = v.self;
+        }
+        entries.push(e);
+      }
+      if (!dirty) continue;
+      const ref = doc(this.db, 'selfGuestBooks', bookId(rid, uid));
+      const lk = this.rosterLinkKey(rid);
+      const write = (withMeta) => runTransaction(this.db, async (tx) => {
+        const s = await tx.get(ref);
+        const prev = s.exists() ? s.data() : null;
+        const before = Array.isArray(prev?.names) ? prev.names : [];
+        const next = addBookNames(before, names);
+        const key = lk || prev?.linkKey || '';
+        const meta = withMeta ? organizerBookMeta(prev, next, mine, rosterList) : null;
+        const sameMeta = !meta || (JSON.stringify(Object.entries(meta.org).sort()) === JSON.stringify(Object.entries(prev?.org || {}).sort())
+          && JSON.stringify(meta.typed) === JSON.stringify(prev?.typed || []));
+        if (prev && sameMeta && JSON.stringify(next) === JSON.stringify(before) && (!key || prev.linkKey === key)) return;
+        const extra = {};
+        if (meta && Object.keys(meta.org).length) extra.org = meta.org;
+        if (meta?.typed.length) extra.typed = meta.typed;
+        tx.set(ref, { rosterId: rid, organizerUid: uid, shareToken: String(prev?.shareToken || ''), names: next, updatedAt: Date.now(), ...(key ? { linkKey: key } : {}), ...extra });
+      });
+      try {
+        if (this._gbMetaOff) await write(false);
+        else {
+          try { await write(true); }
+          catch (error) {
+            if (!permissionDenied(error)) throw error;
+            await write(false);
+            this._gbMetaOff = true;
+            this._gbStore('f7c-gb2-wait-' + uid, Date.now());
+          }
+        }
+      } catch (error) {
+        if (!permissionDenied(error)) throw error;
+        // Sin reglas v335 no insiste en esta sesión.
+        this._gbDenied = (this._gbDenied || 0) + 1;
+        if (this._gbDenied >= 3) throw error;
+        continue;
+      }
+      // Reglas anteriores: no se marca como migrado y sigue como v341.
+      if (this._gbMetaOff) { await this._gbLegacyWrite(uid); return; }
+      const now = new Set(names.map(foldGuestName));
+      seen[rid] = entries.sort((x, y) => (now.has(foldGuestName(y.n)) - now.has(foldGuestName(x.n))) || (y.a || 0) - (x.a || 0)).slice(0, GUEST_BOOK_MAX * 2);
+      this._gbStore(storeKey, seen);
+    }
+  }
+  /** v342: mientras sigan las reglas de v341, el libro se lleva como en v341. */
+  async _gbLegacyWrite(uid) {
     const { doc, runTransaction } = this.fs;
     const storeKey = 'f7c-gb-seen-' + uid;
     const seen = this._gbStore(storeKey) || {};
     const roster = new Map((this.state.roster || []).map((r) => [r.id, r]));
     const admin = this.actor?.role === 'admin' || this.actor?.isAdmin === true;
-    for (const [rid, names] of map) {
+    for (const [rid, names] of organizerGuestNames(this.state.players || [], uid, isAutoGuestName)) {
       if (this.actor?.uid !== uid) return;
       const person = roster.get(rid);
       if (!person || !/^[A-Za-z0-9]{16,80}$/.test(rid)) continue;
@@ -10540,7 +10657,6 @@ export class FirebaseStore {
         });
       } catch (error) {
         if (!permissionDenied(error)) throw error;
-        // Sin reglas v335 no insiste en esta sesión.
         this._gbDenied = (this._gbDenied || 0) + 1;
         if (this._gbDenied >= 3) throw error;
         continue;
@@ -10550,12 +10666,12 @@ export class FirebaseStore {
     }
   }
   async _gbBackfill(uid) {
-    const key = 'f7c-gb-old-' + uid;
-    if (this._gbStore(key) === true) return;
+    const key = 'f7c-gb2-old-' + uid;
+    if (this._gbStore(key) === true || this._gbMetaOff) return false;
     const { collection, query, where, orderBy, limit, startAfter, getDocs } = this.fs;
-    if (!getDocs || !startAfter) return;
+    if (!getDocs || !startAfter) return false;
     const accessIds = [uid, EVERYONE];
-    const rows = [];
+    const rows = new Map();
     let cursor = null;
     for (;;) {
       const parts = [where('viewers', 'array-contains-any', accessIds), orderBy('matchDate', 'desc')];
@@ -10565,14 +10681,16 @@ export class FirebaseStore {
       const docs = snap.docs || [];
       for (const d of docs) {
         const p = d.data();
-        if (p.invitedBy || p.rosterId) rows.push({ id: d.id, matchId: p.matchId, matchDate: p.matchDate, createdAt: p.createdAt, name: p.name, rosterId: p.rosterId, invitedBy: p.invitedBy, hostRosterId: p.hostRosterId, guestAuto: p.guestAuto, signedUpWith: p.signedUpWith, addedByUid: p.addedByUid });
+        if (p.invitedBy || p.rosterId) rows.set(d.id, { id: d.id, matchId: p.matchId, matchDate: p.matchDate, createdAt: p.createdAt, name: p.name, rosterId: p.rosterId, invitedBy: p.invitedBy, hostRosterId: p.hostRosterId, guestAuto: p.guestAuto, signedUpWith: p.signedUpWith, addedByUid: p.addedByUid, selfGuest: p.selfGuest, shortName: p.shortName, phoneKey: p.invitedBy ? phoneIdentity(p) : '' });
       }
       if (docs.length < 300) break;
       cursor = docs[docs.length - 1];
-      if (this.actor?.uid !== uid) return;
+      if (this.actor?.uid !== uid) return true;
     }
-    await this._gbWrite(organizerGuestNames(rows, uid, isAutoGuestName), uid);
-    if (this.actor?.uid === uid) this._gbStore(key, true);
+    for (const p of this.state.players || []) if (p) rows.set(p.id, p);
+    await this._gbWrite([...rows.values()], uid);
+    if (this.actor?.uid === uid && !this._gbMetaOff) this._gbStore(key, true);
+    return true;
   }
   /** v334: aceptar, pasar a la espera o rechazar todo el pedido en una sola transacción. */
   async guestGroupStillPending(ids) {

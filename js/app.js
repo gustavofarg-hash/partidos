@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames, bookMeta, guestEntry, guestLabels, foldGuestName } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v341';
+const APP_VERSION = 'f7c-v342';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -13728,6 +13728,38 @@ function sgDraft(matchId) {
   if (!sgDrafts.has(matchId)) sgDrafts.set(matchId, { names: [], open: false, errors: [], suggest: null, limitHit: false });
   return sgDrafts.get(matchId);
 }
+/* v342: lo que ve el jugador de cada invitado. draft.names guarda el nombre completo. */
+let sgLabelCache = null;
+function sgLabels() {
+  const book = app.selfGuestBook || [];
+  const raw = app.selfGuestMeta || null;
+  const rows = app.selfGuests || [];
+  const typedNow = [];
+  for (const d of sgDrafts.values()) d.names.forEach((n, i) => { if (!d.picks?.[i] && String(n || '').trim() && !(d.suggest?.mode === 'type' && d.suggest.index === i)) typedNow.push(n); });
+  const key = JSON.stringify([book, raw, rows.map((r) => [r.id, r.name, r.shortName || '', r.selfGuest === true]), typedNow]);
+  if (sgLabelCache?.key === key) return sgLabelCache;
+  const meta = bookMeta(raw);
+  const entries = [];
+  const byKey = new Map();
+  const add = (e) => { const k = foldGuestName(e.name); if (k && !byKey.has(k)) { byKey.set(k, e); entries.push(e); } };
+  for (const r of rows) add(guestEntry(r.name, meta, r));
+  for (const n of book) add(guestEntry(n, meta));
+  for (const n of typedNow) add({ name: n, short: false });
+  sgLabelCache = { key, meta, byKey, labels: guestLabels(entries) };
+  return sgLabelCache;
+}
+function sgLabel(name) {
+  return sgLabels().labels.get(foldGuestName(name)) || name;
+}
+function sgRowLabel(p) {
+  const c = sgLabels();
+  const k = foldGuestName(p.name);
+  if (c.labels.has(k)) return c.labels.get(k);
+  return guestLabels([guestEntry(p.name, c.meta, p)]).get(k) || p.name;
+}
+function sgShown(d, i) {
+  return d.picks?.[i] ? sgLabel(d.names[i]) : d.names[i];
+}
 function sgAllPlayers() {
   const extra = app.selfGuests || [];
   const ids = new Set(extra.map((g) => g.id));
@@ -13751,11 +13783,13 @@ function sgEnsureLoaded(person) {
   sgLoadFailed = false;
   sgLoadedFor = key;
   Promise.resolve(app.store.loadSelfGuests(person.id, org?.uid || '')).then((res) => {
-    const before = JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]);
+    const before = JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook, app.selfGuestMeta]);
+    const metaBefore = JSON.stringify(app.selfGuestMeta || null);
     const rowsBefore = JSON.stringify([app.selfGuestGroups || {}, app.selfGuests || []]);
     app.selfGuestGroups = res?.groups || {};
     app.selfGuests = res?.guests || [];
     app.selfGuestBook = res?.book || [];
+    app.selfGuestMeta = res?.meta || null;
     const wk = app.selfGuests.map((g) => g.id).sort().join(',');
     if (wk !== sgWatchKey) {
       sgWatchKey = wk;
@@ -13764,9 +13798,9 @@ function sgEnsureLoaded(person) {
         sgWatchTimer = setTimeout(() => { sgLoadedFor = ''; sgEnsureLoaded(person); }, 400);
       });
     }
-    if (JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]) !== before) {
+    if (JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook, app.selfGuestMeta]) !== before) {
       // v341: si solo llegaron nombres, se actualizan las flechas sin tocar lo que se escribe.
-      if (JSON.stringify([app.selfGuestGroups, app.selfGuests]) === rowsBefore && sgRefreshForms(person)) return;
+      if (JSON.stringify([app.selfGuestGroups, app.selfGuests]) === rowsBefore && (!app.selfGuests.length || metaBefore === JSON.stringify(app.selfGuestMeta || null)) && sgRefreshForms(person)) return;
       render();
     }
   }).catch(() => { sgLoadedFor = ''; sgLoadFailed = true; }).finally(() => {
@@ -13808,9 +13842,11 @@ function sgSuggestHtml(match, draft, i, person) {
   const own = sgOwnGuests(match, person);
   if (!guestPickAvailable({ book, names: draft.names, index: i, own })) return '';
   const mode = draft.suggest.mode;
-  const list = guestPickList({ book, names: draft.names, index: i, own, mode });
+  const c = sgLabels();
+  const alias = (n) => { const k = foldGuestName(n); const e = c.byKey.get(k); return e?.short ? [c.labels.get(k), e.nick] : [c.labels.get(k) || n]; };
+  const list = guestPickList({ book, names: draft.names, index: i, own, mode, alias });
   if (!list.length) return '';
-  const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(n)}</button></li>`).join('');
+  const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(sgLabel(n))}</button></li>`).join('');
   return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;
 }
 function sgLabelHtml(label) {
@@ -13825,7 +13861,7 @@ function sgFormHtml(match, draft, { limit, existing, laterLabel = '', person = n
     const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i, person) : '';
     const label = `Nombre del invitado ${i + 1}`;
     return `<div class="friend-row sg-row" data-sg-row="${i}">
-      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true">${sgArrowHtml(match, draft, i, person, !!sug)}</div>
+      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(sgShown(draft, i))}" placeholder="${label}" aria-label="${label}" aria-required="true">${sgArrowHtml(match, draft, i, person, !!sug)}</div>
       ${sug}
       ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
       <button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button>
@@ -13850,7 +13886,7 @@ function sgPayHtml(host, guests, match, hostLabel = '') {
     const received = paymentParts(p).received || 0;
     return Math.max(0, due - received);
   };
-  const lines = people.map((p) => ({ name: p.id === host.id && hostLabel ? hostLabel : p.name, due: dueOf(p) })).filter((l) => l.due > 0);
+  const lines = people.map((p) => ({ name: p.id === host.id && hostLabel ? hostLabel : (p.id === host.id ? p.name : sgRowLabel(p)), due: dueOf(p) })).filter((l) => l.due > 0);
   if (!lines.length) return '';
   const total = lines.reduce((s, l) => s + l.due, 0);
   return `<div class="sg-pay"><div class="payline total self-pay due"><span>Total pendiente de pago</span><span>${esc(formatARS(total))}</span></div>${lines.map((l) => `<div class="payline"><span>${esc(l.name)}</span><span>${esc(formatARS(l.due))}</span></div>`).join('')}</div>`;
@@ -13895,7 +13931,7 @@ function sgCard(person, row, organizer) {
       const locked = sgLocked(p, match);
       const isHost = p.id === player.id;
       const btn = locked ? '' : `<button type="button" class="btn self-btn" data-sg-drop="${esc(p.id)}" data-match="${esc(match.id)}" data-host="${isHost ? '1' : '0'}">${st.btn}</button>`;
-      return `<div class="person"><div class="person-main"><div class="person-name">${esc(isHost ? hostLabel : p.name)}</div><p class="self-status ${st.cls}">${esc(st.text)}</p></div>${btn}</div>`;
+      return `<div class="person"><div class="person-main"><div class="person-name">${esc(isHost ? hostLabel : sgRowLabel(p))}</div><p class="self-status ${st.cls}">${esc(st.text)}</p></div>${btn}</div>`;
     }).join('');
     if (hostPending) html += `<p class="self-status pending group-status">${esc(pendingConfirmLabel(organizerName))}</p>`;
     html += `<div class="people">${people}</div>`;
@@ -13937,7 +13973,8 @@ async function sgSubmit(person, matchId) {
   selfSignupBusy = true;
   app.selfSignupError = null;
   try {
-    await app.store.selfGuestJoin(match, person, draft.names, { organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null });
+    const typed = draft.names.filter((n, i) => !draft.picks?.[i]);
+    await app.store.selfGuestJoin(match, person, draft.names, { organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null, typed });
     sgDrafts.delete(matchId);
     sgLoadedFor = '';
   } catch (e) {
@@ -14018,8 +14055,9 @@ function bindSelfGuests(person) {
     const active = document.activeElement;
     if (active?.matches?.('input[data-sg-name]')) active.blur();
     d.names[index] = name;
+    (d.picks ||= [])[index] = true;
     d.suggest = null;
-    sgPicked = { matchId, index, name };
+    sgPicked = { matchId, index, name: sgShown(d, index) };
     viewHtml = '';
     rerender();
   };
@@ -14031,6 +14069,7 @@ function bindSelfGuests(person) {
     const wrap = input.closest('.name-wrap');
     if (!row || !wrap) return;
     const match = matchById(input.dataset.match);
+    if (d.picks?.[i]) { const shown = sgShown(d, i); if (input.value !== shown) input.value = shown; }
     const html = d.suggest && d.suggest.index === i ? sgSuggestHtml(match, d, i, person) : '';
     const box = row.querySelector('.hitbox');
     if (!(box && html && box.sgHtml === html)) {
@@ -14105,7 +14144,7 @@ function bindSelfGuests(person) {
       rerender(`input[data-sg-name="${d.names.length - 1}"][data-match="${CSS.escape(matchId)}"]`);
     } else if (t.matches('[data-sg-remove]')) {
       const d = sgDraft(matchId);
-      d.names.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
+      d.names.splice(Number(t.dataset.sgRemove), 1); d.picks?.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
       rerender();
     } else if (t.matches('[data-sg-search]')) {
       const i = Number(t.dataset.sgSearch);
@@ -14129,7 +14168,8 @@ function bindSelfGuests(person) {
       return;
     }
     // v341: un input que no cambia el texto no reabre ni cierra la lista.
-    if (d.names[i] === input.value) return;
+    if (sgShown(d, i) === input.value) return;
+    if (d.picks?.[i]) d.picks[i] = false;
     d.names[i] = input.value;
     if (d.errors[i] && input.value.trim()) d.errors[i] = false;
     setSuggest(input.dataset.match, input.value.trim() ? { index: i, mode: 'type' } : null);
@@ -14160,7 +14200,8 @@ function sgSyncBooks() {
   sgBooks ||= { key: null, timer: 0 };
   const st = app.store?.state;
   if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestBooks || !st?.playersReady || !st.rosterReady || !st.rosterLocks) return;
-  const key = actor().uid + '|' + (st.players || []).filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.name + '@' + (p.signedUpWith || '')).sort().join(',');
+  const key = actor().uid + '|' + (st.players || []).filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.name + '@' + (p.signedUpWith || '') + '@' + (p.shortName || '') + '@' + (p.rosterId || '')).sort().join(',')
+    + '|' + (st.roster || []).map((r) => r.id + '@' + (r.name || '') + '@' + (r.shortName || '')).join(',');
   if (key === sgBooks.key) return;
   sgBooks.key = key;
   const tick = () => {
