@@ -5,6 +5,7 @@
 import { occupiesSpot, hasWaiting } from './self-signup.js';
 import { paymentParts, roundARS } from './payments.js';
 import { joinNames } from './guests.js';
+import { givenName, nickOf, rowById } from './roster.js';
 export { joinNames };
 
 export const GUEST_LIMIT_DEFAULT = 10;
@@ -200,7 +201,7 @@ export function guestOrganizerOf(guest) {
  * v335: nombres de los invitados de cada ficha, por organizador. Solo nombres.
  * Devuelve Map(rosterId -> [nombres]), los más nuevos primero.
  */
-export function organizerGuestNames(players, organizerUid, isAuto = () => false) {
+export function organizerGuestNames(players, organizerUid, isAuto = () => false, cap = GUEST_BOOK_MAX) {
   const uid = String(organizerUid || '').trim();
   const out = new Map();
   if (!uid) return out;
@@ -221,7 +222,7 @@ export function organizerGuestNames(players, organizerUid, isAuto = () => false)
     if (!out.has(rid)) out.set(rid, []);
     out.get(rid).push(name);
   }
-  for (const [rid, names] of out) out.set(rid, mergeBookNames([], names));
+  for (const [rid, names] of out) out.set(rid, cap === GUEST_BOOK_MAX ? mergeBookNames([], names) : [...new Map(names.map((n) => [foldGuestName(n), n]).reverse()).values()].reverse().slice(0, cap));
   return out;
 }
 
@@ -276,27 +277,38 @@ export const GUEST_PICK_TITLE = 'Seleccioná uno de la lista:';
  * Nombres anteriores que todavía se pueden elegir. own: solo los invitados propios en ese partido
  * (nunca filas ajenas). names: lo escrito en el formulario.
  */
-export function guestPickList({ book, names = [], index = 0, own = [], mode = 'all' }) {
-  const taken = new Set((own || []).map((p) => foldGuestName(p?.name ?? p)).filter(Boolean));
-  names.forEach((n, j) => { if (j !== index && foldGuestName(n)) taken.add(foldGuestName(n)); });
+export function guestPickList({ book, names = [], index = 0, own = [], mode = 'all', alias = null, keyOf = null }) {
+  const idOf = (n) => { const k = foldGuestName(n); return k && keyOf ? keyOf(n) : k; };
+  const taken = new Set((own || []).map((p) => idOf(p?.name ?? p)).filter(Boolean));
+  names.forEach((n, j) => { if (j !== index && foldGuestName(n)) taken.add(idOf(n)); });
   const typed = foldGuestName(names[index] || '');
   if (mode === 'type' && !typed) return [];
   const seen = new Set();
   const out = [];
   for (const n of book || []) {
     const key = foldGuestName(n);
-    if (!key || taken.has(key) || seen.has(key)) continue;
-    if (mode === 'type' && (!key.startsWith(typed) || key === typed)) continue;
-    seen.add(key);
+    const id = idOf(n);
+    if (!key || taken.has(id) || seen.has(id)) continue;
+    if (mode === 'type') {
+      if (key === typed) continue;
+      if (!key.startsWith(typed)) {
+        const more = alias ? (alias(n) || []).map(foldGuestName).filter(Boolean) : [];
+        if (!more.length) continue;
+        const words = [key, ...more].flatMap((w) => [w, ...w.split(' ').slice(1)]);
+        if (!words.some((w) => w.startsWith(typed))) continue;
+      }
+    }
+    seen.add(id);
     out.push(n);
   }
   return out;
 }
 
 /** v341: ¿hay algo para elegir en este campo? Mira la lista entera, sin contar el nombre que ya tiene el campo. */
-export function guestPickAvailable({ book, names = [], index = 0, own = [] }) {
-  const mine = foldGuestName(names[index] || '');
-  return guestPickList({ book, names, index, own, mode: 'all' }).some((n) => foldGuestName(n) !== mine);
+export function guestPickAvailable({ book, names = [], index = 0, own = [], keyOf = null }) {
+  const idOf = (n) => (keyOf ? keyOf(n) : foldGuestName(n));
+  const mine = idOf(names[index] || '');
+  return guestPickList({ book, names, index, own, mode: 'all', keyOf }).some((n) => idOf(n) !== mine);
 }
 
 /* ---------- v338: elegir un nombre de la lista con el dedo ---------- */
@@ -384,4 +396,474 @@ export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowM
       });
     },
   };
+}
+
+/* ---------- v342: nombres cortos de los invitados que cargó el organizador ---------- */
+/**
+ * En selfGuestBooks, además de names:
+ *   org: { 'Juan Gómez': 'apodo' }  invitados cargados por el organizador ('' = sin apodo)
+ *   typed: ['Toto Pérez']           nombres que escribió el jugador; mandan sobre org
+ * v343: si la persona tiene otros nombres, el valor de org es 'apodo \u001ealias\u001falias'.
+ */
+const ORG_SEP = '\u001e';
+const ALIAS_SEP = '\u001f';
+const NO_NICK = '\u001c';
+const APART = '\u001d';
+export const GUEST_ALIAS_MAX = 8;
+
+export function encodeOrg(name, nick, aliases = [], apart = false) {
+  const n = clean(nick).slice(0, 40);
+  const list = aliases.slice(0, GUEST_ALIAS_MAX);
+  if (!list.length && !apart) return n;
+  // El apodo va primero para que una app v342 siga mostrando el nombre corto.
+  const head = n || splitGuestNote(name).base.split(' ')[0] || 'x';
+  return head + ' ' + ORG_SEP + (n ? '' : NO_NICK) + (apart ? APART : '') + list.join(ALIAS_SEP);
+}
+function decodeOrg(value) {
+  const raw = String(value ?? '');
+  const i = raw.indexOf(ORG_SEP);
+  if (i < 0) return { nick: clean(raw).slice(0, 40), aliases: [], apart: false };
+  let tail = raw.slice(i + 1);
+  let nick = clean(raw.slice(0, i)).slice(0, 40);
+  if (tail.startsWith(NO_NICK)) { nick = ''; tail = tail.slice(1); }
+  const apart = tail.startsWith(APART);
+  if (apart) tail = tail.slice(1);
+  return { nick, apart, aliases: tail.split(ALIAS_SEP).map(cleanGuestName).filter(Boolean).slice(0, GUEST_ALIAS_MAX) };
+}
+
+export function bookMeta(doc) {
+  const org = new Map();
+  const alias = new Map();
+  const raw = doc?.org && typeof doc.org === 'object' && !Array.isArray(doc.org) ? doc.org : {};
+  for (const [name, value] of Object.entries(raw)) {
+    const key = foldGuestName(name);
+    if (!key) continue;
+    const d = decodeOrg(value);
+    org.set(key, { name: cleanGuestName(name), ...d });
+    for (const a of d.aliases) { const k = foldGuestName(a); if (k && k !== key) alias.set(k, key); }
+  }
+  for (const k of org.keys()) alias.delete(k);
+  const typed = new Set();
+  const typedAs = new Map();
+  for (const t of Array.isArray(doc?.typed) ? doc.typed : []) {
+    const k0 = foldGuestName(t);
+    if (!k0) continue;
+    const k = alias.get(k0) || k0;
+    typed.add(k);
+    if (!typedAs.has(k)) typedAs.set(k, cleanGuestName(t));
+  }
+  return { org, typed, alias, typedAs };
+}
+
+/** v343: separa la aclaración entre paréntesis o corchetes del nombre. */
+export function splitGuestNote(value) {
+  const text = clean(value);
+  const notes = [];
+  let base = '';
+  let note = null;
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === '(' || ch === '[' || ch === '{') {
+      if (depth === 0) { note = ''; base += ' '; } else note += ch;
+      depth += 1;
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (depth === 0) { base += ' '; continue; }
+      depth -= 1;
+      if (depth === 0) { if (clean(note)) notes.push(clean(note)); note = null; base += ' '; } else note += ch;
+    } else if (depth) note += ch;
+    else base += ch;
+  }
+  if (depth && clean(note)) notes.push(clean(note));
+  base = clean(base);
+  if (!/[\p{L}\p{N}]/u.test(base)) return { base: clean(notes.join(' ')) || text, note: '' };
+  return { base, note: notes.join(', ') };
+}
+const noteKey = (name) => { const s = splitGuestNote(name); return { base: foldGuestName(s.base), note: foldGuestName(s.note) }; };
+
+/** Apodo que se guarda para que el jugador vea lo mismo que givenName del organizador. */
+export function guestNickFor(row, roster) {
+  const nick = nickOf(row, roster);
+  if (nick) return nick;
+  const shown = givenName(row, roster);
+  return shown && shown !== givenName({ name: row?.name }) ? shown : '';
+}
+
+/**
+ * Origen de cada nombre de invitado, por ficha. Map(rid -> Map(clave -> { name, typed, row, at, self })).
+ * Una fila cargada por el organizador marca el nombre como suyo. Si el jugador lo había
+ * anotado antes por Autoservicio, o nunca lo cargó el organizador, es escrito por el jugador.
+ * prior: lo ya sabido de antes (mismo formato), para no volver a leer partidos viejos.
+ */
+export function guestSources(players, organizerUid, isAuto = () => false, prior = null) {
+  const uid = String(organizerUid || '').trim();
+  const out = new Map();
+  if (!uid) return out;
+  for (const [rid, mine] of prior || []) out.set(rid, new Map([...mine].map(([k, v]) => [k, { ...v }])));
+  const list = (players || []).filter(Boolean);
+  const byId = new Map(list.map((p) => [p.id, p]));
+  const guests = list.filter((p) => String(p.invitedBy || '').trim() && guestOrganizerOf(p) === uid)
+    .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.matchDate || '').localeCompare(String(b.matchDate || '')));
+  for (const g of guests) {
+    const host = byId.get(g.invitedBy);
+    let rid = '';
+    if (host) {
+      if (host.invitedBy || host.matchId !== g.matchId) continue;
+      rid = String(host.rosterId || '').trim();
+    } else rid = String(g.hostRosterId || '').trim();
+    const name = cleanGuestName(g.name);
+    if (!rid || !name || g.guestAuto === true || isAuto(name)) continue;
+    if (!out.has(rid)) out.set(rid, new Map());
+    const mine = out.get(rid);
+    const key = foldGuestName(name);
+    const prev = mine.get(key);
+    const at = Number(g.createdAt) || 0;
+    if (g.selfGuest === true) {
+      if (!prev) mine.set(key, { name, typed: true, row: null, at, self: at });
+      else if (prev.typed) { prev.self = Math.max(prev.self || 0, at); prev.at = Math.min(prev.at, at); }
+      else if (at < prev.at) mine.set(key, { name: prev.name, typed: true, row: null, at, self: Math.max(prev.self || 0, at) });
+      else prev.self = Math.max(prev.self || 0, at);
+      continue;
+    }
+    const cards = new Set(prev?.cards || []);
+    const cid = String(g.rosterId || '').trim();
+    if (cid) cards.add(cid);
+    if (prev?.typed) {
+      if (at < prev.at) mine.set(key, { name, typed: false, row: g, at, self: prev.self || 0, cards: [...cards] });
+      continue;
+    }
+    const row = prev?.row && (Number(prev.row.createdAt) || 0) > at ? prev.row : g;
+    mine.set(key, { name, typed: false, row, at: prev ? Math.min(prev.at, at) : at, self: prev?.self || 0, cards: [...cards] });
+  }
+  return out;
+}
+
+const orgKeyOk = (n) => !!n && !/^__.*__$/.test(n);
+/** Campos org y typed que escribe el organizador, limitados a los nombres del libro. */
+export function organizerBookMeta(prev, names, sources, roster) {
+  const meta = bookMeta(prev);
+  const org = {};
+  const typed = [];
+  for (const n of names || []) {
+    const key = foldGuestName(n);
+    if (!key) continue;
+    const src = sources?.get(key);
+    const known = meta.org.get(key);
+    if (meta.typed.has(key) || src?.typed) { typed.push(n); continue; }
+    if (src?.row && orgKeyOk(n)) { org[n] = guestNickFor(src.row, roster); continue; }
+    if (known && orgKeyOk(n)) org[n] = known.nick;
+  }
+  return { org, typed };
+}
+
+/**
+ * v343: agrupa los nombres de invitados de una ficha por persona.
+ * Devuelve [{ card, members: [source], name }].
+ */
+export function guestPeople(sources, roster) {
+  const list = [...(sources?.values() || [])];
+  const cards = new Map();
+  const loose = [];
+  const cardOf = (s) => {
+    const ids = s.cards?.length ? s.cards : (s.row?.rosterId ? [String(s.row.rosterId)] : []);
+    return ids;
+  };
+  for (const s of list) {
+    const ids = cardOf(s);
+    if (!ids.length) { loose.push(s); continue; }
+    const id = String(s.row?.rosterId || '').trim() || ids[ids.length - 1];
+    if (!cards.has(id)) cards.set(id, { card: id, members: [], keys: new Set(), person: rowById(roster || [], id) });
+    const g = cards.get(id);
+    g.members.push(s);
+    if (ids.length === 1) g.keys.add(foldGuestName(s.name));
+    const sn = foldGuestName(s.row?.shortName);
+    if (sn && ids.length === 1) g.keys.add(sn);
+  }
+  for (const g of cards.values()) {
+    for (const v of [g.person?.name, g.person?.shortName]) { const k = foldGuestName(v); if (k) g.keys.add(k); }
+  }
+  const rest = [];
+  const apart = [];
+  for (const s of loose) {
+    const k = foldGuestName(s.name);
+    const hits = [...cards.values()].filter((g) => g.keys.has(k));
+    if (hits.length === 1) hits[0].members.push(s);
+    else if (hits.length > 1) apart.push(s);
+    else rest.push(s);
+  }
+  // Sin ficha: mismo nombre sin la aclaración, con a lo sumo una aclaración distinta.
+  const byBase = new Map();
+  for (const s of rest) {
+    const b = noteKey(s.name).base;
+    if (!byBase.has(b)) byBase.set(b, []);
+    byBase.get(b).push(s);
+  }
+  const groups = [...cards.values()];
+  const cardBases = new Map();
+  for (const g of cards.values()) {
+    const names = [g.person?.name, ...g.members.map((m) => m.name)].filter(Boolean);
+    for (const b of new Set(names.map((n) => noteKey(n).base))) {
+      if (!cardBases.has(b)) cardBases.set(b, []);
+      cardBases.get(b).push(g);
+    }
+  }
+  const notesOf = (names) => new Set(names.map((n) => noteKey(n).note).filter(Boolean));
+  for (const [b, members] of byBase) {
+    const own = members.map((m) => m.name);
+    const near = cardBases.get(b) || [];
+    if (near.length === 1) {
+      const g = near[0];
+      const all = [...own, g.person?.name, ...g.members.map((m) => m.name)].filter(Boolean);
+      if (notesOf(all).size <= 1) { g.members.push(...members); continue; }
+    }
+    if (near.length > 1 || notesOf(own).size > 1) { for (const m of members) groups.push({ card: '', members: [m], apart: true }); continue; }
+    groups.push({ card: '', members, apart: near.length === 1 });
+  }
+  for (const m of apart) groups.push({ card: '', members: [m], apart: true });
+  const last = (s) => Math.max(Number(s.row?.createdAt) || 0, s.self || 0, s.at || 0);
+  for (const g of groups) {
+    g.members.sort((x, y) => (x.at || 0) - (y.at || 0));
+    const newest = [...g.members].sort((x, y) => last(y) - last(x))[0];
+    g.row = g.members.filter((m) => m.row).sort((x, y) => (Number(y.row.createdAt) || 0) - (Number(x.row.createdAt) || 0))[0]?.row || null;
+    g.name = cleanGuestName(g.person?.name) || newest.name;
+    g.typed = g.members[0].typed;
+  }
+  return groups;
+}
+
+/** v343: libro completo del organizador, una entrada por persona. */
+export function organizerBook(prev, names, sources, roster) {
+  const meta = bookMeta(prev);
+  const people = guestPeople(sources, roster);
+  const owner = new Map();
+  for (const g of people) {
+    g.aliases = new Set(g.members.map((m) => m.name));
+    if (g.card && g.person) {
+      g.aliases.add(cleanGuestName(g.person.name));
+    }
+    for (const m of g.members) owner.set(foldGuestName(m.name), g);
+  }
+  for (const g of people) {
+    const k = foldGuestName(g.name);
+    if (!owner.has(k)) owner.set(k, g);
+    else if (owner.get(k) !== g) g.name = g.members[g.members.length - 1].name;
+  }
+  // Alias ya guardados de antes.
+  for (const [k, o] of meta.org) {
+    const g = owner.get(k) || o.aliases.map((a) => owner.get(foldGuestName(a))).find(Boolean);
+    if (!g) continue;
+    for (const a of [o.name, ...o.aliases]) {
+      const ak = foldGuestName(a);
+      if (!owner.has(ak)) { owner.set(ak, g); g.aliases.add(a); }
+    }
+  }
+  const typedBy = new Map();
+  for (const t of Array.isArray(prev?.typed) ? prev.typed : []) {
+    const k = foldGuestName(t);
+    const g = owner.get(k);
+    if (g && !typedBy.has(g)) typedBy.set(g, cleanGuestName(t));
+  }
+  const before = mergeBookNames(Array.isArray(prev?.names) ? prev.names : [], []);
+  const idOf = (n) => owner.get(foldGuestName(n)) || foldGuestName(n);
+  const have = new Set(before.map(idOf));
+  const fresh = (names || []).filter((n) => !have.has(idOf(n)));
+  const out = [];
+  const seen = new Set();
+  for (const n of [...fresh, ...before]) {
+    const id = idOf(n);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, n: cleanGuestName(n) });
+    if (out.length >= GUEST_BOOK_MAX) break;
+  }
+  // Personas distintas que comparten el nombre sin aclaración: se marcan para no unirlas.
+  const baseCount = new Map();
+  for (const e of out) {
+    const b = noteKey(typeof e.id === 'object' ? e.id.name : e.n).base;
+    baseCount.set(b, (baseCount.get(b) || 0) + 1);
+  }
+  const book = [];
+  const org = {};
+  const typed = [];
+  for (const { id, n } of out) {
+    if (typeof id !== 'object') {
+      book.push(n);
+      const k = id;
+      if (meta.typed.has(k)) { typed.push(n); continue; }
+      const known = meta.org.get(k);
+      if (known && orgKeyOk(n)) org[n] = encodeOrg(n, known.nick, known.aliases, known.apart);
+      continue;
+    }
+    const g = id;
+    const hand = typedBy.get(g) || (g.typed ? g.members[0].name : '');
+    const name = hand || g.name;
+    const nk = foldGuestName(name);
+    const aliases = [...new Map([...g.aliases, g.name].filter(Boolean).map((a) => [foldGuestName(a), a])).values()].filter((a) => foldGuestName(a) !== nk);
+    const apart = !!g.apart || baseCount.get(noteKey(g.name).base) > 1;
+    book.push(name);
+    if (hand) {
+      typed.push(name);
+      if (aliases.length && orgKeyOk(name)) org[name] = encodeOrg(name, '', aliases, apart);
+      continue;
+    }
+    if (!orgKeyOk(name)) continue;
+    const nick = g.row ? guestNickFor(g.card ? { ...g.row, rosterId: g.card, name } : g.row, roster) : (meta.org.get(nk)?.nick || '');
+    org[name] = encodeOrg(name, nick, aliases, apart);
+  }
+  return { names: book, org, typed };
+}
+
+/** Lo que escribe el jugador: conserva org tal cual y suma los nombres que escribió. */
+export function playerBookMeta(prev, names, typedNow) {
+  const meta = bookMeta(prev);
+  const idOf = (n) => { const k = foldGuestName(n); return meta.alias.get(k) || k; };
+  const now = new Map();
+  for (const n of typedNow || []) { const k = idOf(n); if (k && !now.has(k)) now.set(k, cleanGuestName(n)); }
+  const typed = [];
+  const seen = new Set();
+  for (const n of names || []) {
+    const k = idOf(n);
+    if (seen.has(k) || !(meta.typed.has(k) || now.has(k))) continue;
+    seen.add(k);
+    typed.push(now.get(k) || meta.typedAs.get(k) || n);
+  }
+  const out = {};
+  if (prev?.org && typeof prev.org === 'object') out.org = prev.org;
+  if (typed.length) out.typed = typed;
+  return out;
+}
+
+/** v343: al guardar, un alias no vuelve a sumarse como otra persona. */
+export function playerBookNames(prev, names) {
+  const meta = bookMeta(prev);
+  const canon = (n) => { const k = meta.alias.get(foldGuestName(n)); return k ? meta.org.get(k).name : n; };
+  return mergeBookNames((Array.isArray(prev?.names) ? prev.names : []).map(canon), (names || []).map(canon));
+}
+
+/**
+ * v343: lo que ve el jugador, una entrada por persona.
+ * Une los alias guardados y, por las dudas, el mismo nombre con una sola aclaración.
+ */
+export function guestBookView(book, doc, rows = []) {
+  const meta = bookMeta(doc);
+  const people = new Map();
+  const keyMap = new Map();
+  const add = (name, row) => {
+    const k0 = foldGuestName(name);
+    if (!k0) return null;
+    const k = keyMap.get(k0) || meta.alias.get(k0) || k0;
+    let p = people.get(k);
+    if (!p) {
+      const o = meta.org.get(k);
+      const typed = meta.typed.has(k);
+      const full = o?.name || cleanGuestName(name);
+      const e = guestEntry(full, meta, row);
+      p = { key: k, name: full, shown: typed ? (meta.typedAs.get(k) || full) : full, nick: e.nick || '', short: e.short, typed, apart: !!o?.apart, aliases: new Set([full, ...(o?.aliases || [])]), inBook: false };
+      people.set(k, p);
+      for (const a of p.aliases) keyMap.set(foldGuestName(a), k);
+      keyMap.set(k, k);
+    }
+    p.aliases.add(cleanGuestName(name));
+    keyMap.set(k0, k);
+    if (row && !p.short && !p.typed && row.selfGuest !== true && row.invitedBy) { p.short = true; p.nick = clean(row.shortName); }
+    return p;
+  };
+  const rowBy = new Map();
+  for (const r of rows || []) { const k = foldGuestName(r?.name); if (k && !rowBy.has(k)) rowBy.set(k, r); }
+  for (const n of book || []) { const p = add(n, rowBy.get(foldGuestName(n))); if (p) p.inBook = true; }
+  for (const r of rows || []) add(r.name, r);
+
+  const byBase = new Map();
+  for (const p of people.values()) {
+    const b = noteKey(p.name).base;
+    if (!byBase.has(b)) byBase.set(b, []);
+    byBase.get(b).push(p);
+  }
+  for (const group of byBase.values()) {
+    if (group.length < 2 || group.some((p) => p.apart)) continue;
+    const notes = new Set(group.flatMap((p) => [...p.aliases].map((a) => noteKey(a).note)).filter(Boolean));
+    if (notes.size > 1) continue;
+    const typedOnes = group.filter((p) => p.typed);
+    if (typedOnes.length > 1) continue;
+    if (!group.some((p) => p.short) && typedOnes.length) continue;
+    const [head, ...others] = group;
+    for (const o of others) {
+      for (const a of o.aliases) { head.aliases.add(a); keyMap.set(foldGuestName(a), head.key); }
+      keyMap.set(o.key, head.key);
+      if (o.inBook) head.inBook = true;
+      if (!head.nick && o.nick) head.nick = o.nick;
+      if (o.short) head.short = true;
+      people.delete(o.key);
+    }
+    if (typedOnes.length) { head.typed = true; head.short = false; head.shown = typedOnes[0].shown; }
+  }
+  for (const p of people.values()) keyMap.set(foldGuestName(p.shown), p.key);
+  const keyOf = (name) => { const k = foldGuestName(name?.name ?? name); return keyMap.get(k) || meta.alias.get(k) || k; };
+  const list = [...people.values()];
+  return {
+    meta, people, keyOf,
+    book: list.filter((p) => p.inBook).map((p) => (p.typed ? p.shown : p.name)),
+    aliasesOf: (name) => [...(people.get(keyOf(name))?.aliases || [])],
+    entries: list.map((p) => ({ key: p.key, name: p.typed ? p.shown : p.name, nick: p.nick, short: p.short })),
+  };
+}
+
+const letterWord = (w) => { const m = String(w || '').match(/\p{L}/u); return m ? w.slice(m.index) : ''; };
+const nameWords = (text) => splitGuestNote(text).base.split(' ').map(letterWord).filter(Boolean);
+
+/** v343: nombre corto de un invitado del organizador, sin la aclaración. */
+export function guestShortName(name, nick = '') {
+  const n = nameWords(nick).join(' ');
+  const b = nameWords(name).join(' ');
+  return givenName({ name: b || clean(name), shortName: n }) || clean(name);
+}
+
+/**
+ * Etiquetas que ve el jugador. entries: [{ name, nick, short, key? }].
+ * Devuelve Map(clave del nombre completo -> etiqueta).
+ */
+export function guestLabels(entries) {
+  const people = new Map();
+  for (const e of entries || []) {
+    const name = clean(e?.name);
+    const key = e?.key || foldGuestName(name);
+    if (!key || people.has(key)) continue;
+    const base = e.short ? guestShortName(name, e.nick || '') : name;
+    const words = nameWords(name);
+    const note = splitGuestNote(name).note || splitGuestNote(e?.nick || '').note;
+    people.set(key, { key, name, base, words, plain: words.join(' ') || name, note, short: !!e.short, label: base });
+  }
+  const all = [...people.values()];
+  const groups = () => {
+    const m = new Map();
+    for (const p of all) { const k = foldGuestName(p.label); if (!m.has(k)) m.set(k, []); m.get(k).push(p); }
+    return [...m.values()].filter((g) => g.length > 1);
+  };
+  const surname = (p) => (p.words.length > 1 ? p.words[p.words.length - 1] : '');
+  const withNote = (p, text) => (p.note ? text + ' (' + p.note + ')' : text);
+  const longer = (p) => { const s = p.words.slice(1).join(' '); return s ? p.base + ' ' + s : p.base; };
+  const steps = [
+    (p) => { const s = surname(p); return s ? p.base + ' ' + [...s][0].toLocaleUpperCase('es') + '.' : withNote(p, p.base); },
+    (p) => (surname(p) ? longer(p) : withNote(p, p.base)),
+    (p) => withNote(p, longer(p)),
+    (p) => withNote(p, foldGuestName(p.base) === foldGuestName(p.words[0] || '') ? p.plain : p.base + ' (' + p.plain + ')'),
+  ];
+  for (const step of steps) {
+    for (const g of groups()) for (const p of g) if (p.short) p.label = step(p);
+  }
+  for (const g of groups()) {
+    let n = 1;
+    for (const p of g) if (p.short) { n += 1; p.label = p.label + ' ' + n; }
+  }
+  return new Map(all.map((p) => [p.key, p.label]));
+}
+
+/** Entrada de un nombre para guestLabels según el libro y, si hay, su fila en el partido. */
+export function guestEntry(name, meta, row = null) {
+  const k0 = foldGuestName(name);
+  const key = meta?.alias?.get(k0) || k0;
+  if (meta?.typed?.has(key)) return { name, short: false };
+  const known = meta?.org?.get(key);
+  if (known) return { name, nick: known.nick, short: true };
+  if (row && row.selfGuest !== true && row.invitedBy) return { name, nick: clean(row.shortName), short: true };
+  return { name, short: false };
 }
