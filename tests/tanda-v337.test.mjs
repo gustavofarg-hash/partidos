@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY } from '../js/self-guests.js';
+import { guestPickList, GUEST_PICK_TITLE } from '../js/self-guests.js';
 import { FirebaseStore } from '../js/store.js';
 
 const require = createRequire(import.meta.url);
@@ -13,13 +13,12 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v337: versión', () => {
-  assert.match(read('sw.js'), /f7c-v340/);
-  assert.match(app, /APP_VERSION = 'f7c-v340'/);
+  assert.match(read('sw.js'), /f7c-v341/);
+  assert.match(app, /APP_VERSION = 'f7c-v341'/);
 });
 
 test('v337: la lista oculta los ya anotados y los elegidos', () => {
   assert.equal(GUEST_PICK_TITLE, 'Seleccioná uno de la lista:');
-  assert.equal(GUEST_PICK_EMPTY, 'No hay más invitados para elegir');
   const book = ['Toto', 'Leo', 'Nico', 'Martín'];
   assert.deepEqual(guestPickList({ book, names: [''], index: 0, own: [{ name: 'toto' }] }), ['Leo', 'Nico', 'Martín']);
   assert.deepEqual(guestPickList({ book, names: ['Leo', ''], index: 1, own: [{ name: 'Toto' }] }), ['Nico', 'Martín']);
@@ -30,7 +29,7 @@ test('v337: la lista oculta los ya anotados y los elegidos', () => {
 });
 
 test('v337: la lista se ve como lista y solo mira invitados propios', () => {
-  const fn = app.slice(app.indexOf('function sgSuggestHtml('), app.indexOf('function sgLabelHtml('));
+  const fn = app.slice(app.indexOf('function sgOwnGuests('), app.indexOf('function sgLabelHtml('));
   assert.ok(fn.includes('guestsOfHost(all, host)'));
   assert.ok(!fn.includes('Ya anotado'));
   assert.ok(!fn.includes('roster-hit'));

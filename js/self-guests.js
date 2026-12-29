@@ -272,7 +272,6 @@ export function dropNoticeText(n) {
 
 /* ---------- v337: lista de invitados anteriores ---------- */
 export const GUEST_PICK_TITLE = 'Seleccioná uno de la lista:';
-export const GUEST_PICK_EMPTY = 'No hay más invitados para elegir';
 /**
  * Nombres anteriores que todavía se pueden elegir. own: solo los invitados propios en ese partido
  * (nunca filas ajenas). names: lo escrito en el formulario.
@@ -294,6 +293,12 @@ export function guestPickList({ book, names = [], index = 0, own = [], mode = 'a
   return out;
 }
 
+/** v341: ¿hay algo para elegir en este campo? Mira la lista entera, sin contar el nombre que ya tiene el campo. */
+export function guestPickAvailable({ book, names = [], index = 0, own = [] }) {
+  const mine = foldGuestName(names[index] || '');
+  return guestPickList({ book, names, index, own, mode: 'all' }).some((n) => foldGuestName(n) !== mine);
+}
+
 /* ---------- v338: elegir un nombre de la lista con el dedo ---------- */
 export const GUEST_PICK_SLOP = 12;
 /** Un toque es apoyar y soltar casi en el mismo lugar; si el dedo se movió, es un desliz. */
@@ -306,7 +311,8 @@ export function guestPickTap({ dx = 0, dy = 0, moved = false, limit = GUEST_PICK
  * No depende del click: un input del teclado o un repintado entre apoyar y soltar
  * reemplaza el botón y el click se pierde o cae en otra fila.
  */
-export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowMs = 800 }) {
+export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowMs = 800, selector = '[data-sg-pick]',
+  read = (btn) => ({ matchId: btn.dataset.match, index: Number(btn.dataset.sgIndex), name: btn.dataset.sgPick }) }) {
   let gesture = null;
   let swallowUntil = 0;
   let swallowAll = false;
@@ -351,7 +357,7 @@ export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowM
   }
   doc.addEventListener('click', (event) => {
     if (!swallowing() || event.detail === 0) return;
-    if (!swallowAll && !event.target?.closest?.('[data-sg-pick]')) return;
+    if (!swallowAll && !event.target?.closest?.(selector)) return;
     swallowUntil = 0;
     event.preventDefault();
     event.stopPropagation();
@@ -360,13 +366,13 @@ export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowM
     active: () => !!gesture,
     bind(root, onPick, onDrop) {
       root.addEventListener('pointerdown', (event) => {
-        const btn = event.target?.closest?.('[data-sg-pick]');
+        const btn = event.target?.closest?.(selector);
         if (!btn || btn.disabled || event.isPrimary === false) return;
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         stop();
         gesture = {
           x: event.clientX, y: event.clientY, pointerId: event.pointerId, moved: false, onPick, onDrop,
-          pick: { matchId: btn.dataset.match, index: Number(btn.dataset.sgIndex), name: btn.dataset.sgPick },
+          pick: read(btn),
         };
         win.addEventListener('pointermove', onMove, true);
         win.addEventListener('pointerup', onUp, true);
@@ -374,7 +380,7 @@ export function createGuestPickTap({ win, doc, limit = GUEST_PICK_SLOP, swallowM
       });
       // Que el campo no pierda el foco antes de elegir: el teclado puede mandar un input al soltarlo.
       root.addEventListener('mousedown', (event) => {
-        if (event.target?.closest?.('[data-sg-pick]')) event.preventDefault();
+        if (event.target?.closest?.(selector)) event.preventDefault();
       });
     },
   };

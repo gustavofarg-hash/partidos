@@ -8,8 +8,8 @@ const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const app = read('js/app.js');
 
 test('v338: versión', () => {
-  assert.match(read('sw.js'), /f7c-v340/);
-  assert.match(app, /APP_VERSION = 'f7c-v340'/);
+  assert.match(read('sw.js'), /f7c-v341/);
+  assert.match(app, /APP_VERSION = 'f7c-v341'/);
 });
 
 /* DOM mínimo para correr bindSelfGuests de verdad. */
@@ -46,6 +46,7 @@ class El extends Target {
   closest(sel) { for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
   all() { return this.kids.flatMap((k) => [k, ...k.all()]); }
   querySelector(sel) { return this.all().find((k) => k.matches(sel)) || null; }
+  querySelectorAll(sel) { return this.all().filter((k) => k.matches(sel)); }
   remove() { if (this.parent) { this.parent.kids.splice(this.parent.kids.indexOf(this), 1); this.parent = null; } }
   insertAdjacentHTML(_, html) {
     const box = parseBox(html);
@@ -92,6 +93,7 @@ function harness(names = ['Lautaro', '']) {
     $: (s) => (s === '#self-list' ? doc.body.kids[0] : doc.body.querySelector(s)),
     sgDrafts: drafts, sgDraft: (id) => drafts.get(id), sgSuggestHtml: suggest, matchById: (id) => ({ id }),
     createGuestPickTap: guests.createGuestPickTap,
+    sgHasArrow: () => false, sgArrowHtml: () => '', sgArrowLabel: () => '', sgArrowTap: null, sgRefresher: null,
   };
   const keys = Object.keys(env);
   const api = new Function(...keys, 'paint', [

@@ -9,8 +9,8 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v340: versión', () => {
-  assert.match(read('sw.js'), /f7c-v340/);
-  assert.match(app, /APP_VERSION = 'f7c-v340'/);
+  assert.match(read('sw.js'), /f7c-v341/);
+  assert.match(app, /APP_VERSION = 'f7c-v341'/);
 });
 
 test('v340: texto del máximo de invitados', () => {
@@ -22,7 +22,7 @@ test('v340: la × queda fuera del recuadro del campo', () => {
   const fn = app.slice(app.indexOf('function sgFormHtml('), app.indexOf('function sgPayHtml('));
   const start = fn.indexOf('<div class="name-wrap');
   const wrap = fn.slice(start, fn.indexOf('</div>', start));
-  assert.ok(wrap.includes('data-sg-name') && wrap.includes('data-sg-search'));
+  assert.ok(wrap.includes('data-sg-name') && wrap.includes('sgArrowHtml'));
   assert.ok(!wrap.includes('data-sg-remove'));
   assert.equal(fn.split('data-sg-remove').length, 2);
   assert.match(css, /#self-list \.sg-form \.sg-row \{ display: grid; grid-template-columns: minmax\(0, 1fr\) 44px; column-gap: 7px;/);

@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY, createGuestPickTap, joinNames } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v340';
+const APP_VERSION = 'f7c-v341';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -7939,6 +7939,7 @@ function renderPlayerSignup(person) {
   app.store?.watchConfirmSeen?.(person.id);
   const list = selfSignupSection(person);
   const title = organizerMatchesTitle(linkOrganizer()?.name);
+  const sgFocus = sgFocusedField();
   const painted = replaceView(`
     <article id="player-signup">
       <header class="player-top">
@@ -7957,6 +7958,7 @@ function renderPlayerSignup(person) {
     bindSelfGuests(person);
     bindConfirmNotices(person);
     bindPlayerPush(person);
+    sgRestoreFocus(sgFocus);
   }
 }
 
@@ -13750,6 +13752,7 @@ function sgEnsureLoaded(person) {
   sgLoadedFor = key;
   Promise.resolve(app.store.loadSelfGuests(person.id, org?.uid || '')).then((res) => {
     const before = JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]);
+    const rowsBefore = JSON.stringify([app.selfGuestGroups || {}, app.selfGuests || []]);
     app.selfGuestGroups = res?.groups || {};
     app.selfGuests = res?.guests || [];
     app.selfGuestBook = res?.book || [];
@@ -13761,7 +13764,11 @@ function sgEnsureLoaded(person) {
         sgWatchTimer = setTimeout(() => { sgLoadedFor = ''; sgEnsureLoaded(person); }, 400);
       });
     }
-    if (JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]) !== before) render();
+    if (JSON.stringify([app.selfGuestGroups, app.selfGuests, app.selfGuestBook]) !== before) {
+      // v341: si solo llegaron nombres, se actualizan las flechas sin tocar lo que se escribe.
+      if (JSON.stringify([app.selfGuestGroups, app.selfGuests]) === rowsBefore && sgRefreshForms(person)) return;
+      render();
+    }
   }).catch(() => { sgLoadedFor = ''; sgLoadFailed = true; }).finally(() => {
     sgLoading = false;
     if (!sgLoadFailed) sgEnsureLoaded(person);
@@ -13779,16 +13786,30 @@ function sgLocked(p, match) {
   if (p.tentative === true || p.waiting === true) return false;
   return toEpoch(match?.date, match?.time) - Date.now() <= 4 * 3600e3;
 }
-function sgSuggestHtml(match, draft, i, person) {
-  const book = app.selfGuestBook || [];
-  if (!book.length || !match) return '';
+function sgOwnGuests(match, person) {
   // Solo los invitados propios: nunca se compara con jugadores de otros.
   const all = sgAllPlayers();
   const host = all.find((p) => p.matchId === match.id && p.rosterId === person?.id && !p.invitedBy);
-  const own = host ? guestsOfHost(all, host) : [];
+  return host ? guestsOfHost(all, host) : [];
+}
+const SG_ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+const sgArrowLabel = (open) => (open ? 'Cerrar la lista' : 'Ver invitados anteriores');
+function sgHasArrow(match, draft, i, person) {
+  const book = app.selfGuestBook || [];
+  return !!book.length && !!match && guestPickAvailable({ book, names: draft.names, index: i, own: sgOwnGuests(match, person) });
+}
+function sgArrowHtml(match, draft, i, person, open) {
+  if (!sgHasArrow(match, draft, i, person)) return '';
+  return `<button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="${sgArrowLabel(open)}" aria-expanded="${open ? 'true' : 'false'}">${SG_ARROW}</button>`;
+}
+function sgSuggestHtml(match, draft, i, person) {
+  const book = app.selfGuestBook || [];
+  if (!book.length || !match) return '';
+  const own = sgOwnGuests(match, person);
+  if (!guestPickAvailable({ book, names: draft.names, index: i, own })) return '';
   const mode = draft.suggest.mode;
   const list = guestPickList({ book, names: draft.names, index: i, own, mode });
-  if (!list.length) return mode === 'all' ? `<div class="hitbox sg-pick"><p class="sg-pick-empty" role="status">${esc(GUEST_PICK_EMPTY)}</p></div>` : '';
+  if (!list.length) return '';
   const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(n)}</button></li>`).join('');
   return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;
 }
@@ -13804,7 +13825,7 @@ function sgFormHtml(match, draft, { limit, existing, laterLabel = '', person = n
     const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i, person) : '';
     const label = `Nombre del invitado ${i + 1}`;
     return `<div class="friend-row sg-row" data-sg-row="${i}">
-      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button></div>
+      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true">${sgArrowHtml(match, draft, i, person, !!sug)}</div>
       ${sug}
       ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
       <button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button>
@@ -13955,6 +13976,26 @@ async function sgDrop(person, playerId, isHost) {
   }
 }
 
+function sgFocusedField() {
+  const el = document.activeElement;
+  if (!el?.matches?.('#self-list input[data-sg-name]')) return null;
+  return { matchId: el.dataset.match, index: el.dataset.sgName, start: el.selectionStart, end: el.selectionEnd };
+}
+function sgRestoreFocus(f) {
+  if (!f) return;
+  const el = document.querySelector(`#self-list input[data-sg-name="${f.index}"][data-match="${CSS.escape(f.matchId)}"]`);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  try { el.setSelectionRange(f.start, f.end); } catch { /* no texto */ }
+}
+let sgRefresher = null;
+function sgRefreshForms(person) {
+  const list = document.querySelector('#self-list');
+  if (!list || !sgRefresher || sgRefresher.list !== list || sgRefresher.person !== person?.id) return false;
+  sgRefresher.run();
+  return true;
+}
+let sgArrowTap = null;
 let sgPickTap = null;
 let sgPicked = null;
 let sgDirty = false;
@@ -13983,22 +14024,60 @@ function bindSelfGuests(person) {
     rerender();
   };
   let pendingList = null;
-  const paintList = (input) => {
+  const paintRow = (input) => {
     const d = sgDraft(input.dataset.match);
     const i = Number(input.dataset.sgName);
     const row = input.closest('.sg-row');
     const wrap = input.closest('.name-wrap');
     if (!row || !wrap) return;
-    const html = d.suggest && d.suggest.index === i ? sgSuggestHtml(matchById(input.dataset.match), d, i, person) : '';
+    const match = matchById(input.dataset.match);
+    const html = d.suggest && d.suggest.index === i ? sgSuggestHtml(match, d, i, person) : '';
     const box = row.querySelector('.hitbox');
-    if (box && html && box.sgHtml === html) return;
-    box?.remove();
-    if (html) {
-      wrap.insertAdjacentHTML('afterend', html);
-      wrap.nextElementSibling.sgHtml = html;
+    if (!(box && html && box.sgHtml === html)) {
+      box?.remove();
+      if (html) {
+        wrap.insertAdjacentHTML('afterend', html);
+        wrap.nextElementSibling.sgHtml = html;
+      }
+      wrap.classList.toggle('open', !!html);
     }
-    wrap.classList.toggle('open', !!html);
+    const arrow = wrap.querySelector('[data-sg-search]');
+    const want = sgHasArrow(match, d, i, person);
+    if (arrow && !want) arrow.remove();
+    else if (!arrow && want) wrap.insertAdjacentHTML('beforeend', sgArrowHtml(match, d, i, person, !!html));
+    else if (arrow) {
+      arrow.setAttribute('aria-expanded', html ? 'true' : 'false');
+      arrow.setAttribute('aria-label', sgArrowLabel(!!html));
+    }
   };
+  const paintList = () => {
+    for (const input of list.querySelectorAll('input[data-sg-name]')) paintRow(input);
+  };
+  sgRefresher = { list, person: person.id, run: () => { sgDirty = true; paintList(); } };
+  // v341: una sola lista abierta a la vez.
+  const setSuggest = (matchId, next) => {
+    for (const [id, other] of sgDrafts) if (id !== matchId) other.suggest = null;
+    sgDraft(matchId).suggest = next;
+    sgDirty = true;
+  };
+  const listOpen = (matchId, i) => {
+    const d = sgDraft(matchId);
+    return !!d.suggest && d.suggest.index === i && !!sgSuggestHtml(matchById(matchId), d, i, person);
+  };
+  const toggleList = ({ matchId, index, open }) => {
+    const d = sgDrafts.get(matchId);
+    if (!d || !(index >= 0 && index < d.names.length)) return;
+    setSuggest(matchId, open ? null : { index, mode: 'all' });
+    paintList();
+  };
+  sgArrowTap ||= createGuestPickTap({
+    win: window, doc: document, selector: '[data-sg-search]',
+    read: (btn) => ({ matchId: btn.dataset.match, index: Number(btn.dataset.sgSearch), open: btn.getAttribute('aria-expanded') === 'true' }),
+  });
+  sgArrowTap.bind(list, toggleList, () => {
+    if (pendingList?.isConnected) paintList();
+    pendingList = null;
+  });
   sgPickTap ||= createGuestPickTap({ win: window, doc: document });
   sgPickTap.bind(list, pickName, () => {
     const input = pendingList;
@@ -14029,10 +14108,8 @@ function bindSelfGuests(person) {
       d.names.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
       rerender();
     } else if (t.matches('[data-sg-search]')) {
-      const d = sgDraft(matchId);
       const i = Number(t.dataset.sgSearch);
-      d.suggest = d.suggest && d.suggest.index === i && d.suggest.mode === 'all' ? null : { index: i, mode: 'all' };
-      rerender();
+      toggleList({ matchId, index: i, open: listOpen(matchId, i) });
     } else if (t.matches('[data-sg-pick]')) {
       pickName({ matchId, index: Number(t.dataset.sgIndex), name: t.dataset.sgPick });
     } else if (t.matches('[data-sg-submit]')) {
@@ -14051,14 +14128,25 @@ function bindSelfGuests(person) {
       input.value = sgPicked.name;
       return;
     }
+    // v341: un input que no cambia el texto no reabre ni cierra la lista.
+    if (d.names[i] === input.value) return;
     d.names[i] = input.value;
     if (d.errors[i] && input.value.trim()) d.errors[i] = false;
-    d.suggest = input.value.trim() ? { index: i, mode: 'type' } : null;
-    sgDirty = true;
+    setSuggest(input.dataset.match, input.value.trim() ? { index: i, mode: 'type' } : null);
     // Repinta solo la lista de sugerencias para no perder el foco.
-    if (sgPickTap.active()) pendingList = input;
-    else paintList(input);
+    if (sgPickTap.active() || sgArrowTap.active()) pendingList = input;
+    else paintList();
     if (input.value.trim()) input.closest('.name-wrap').classList.remove('bad');
+  });
+  list.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const row = event.target.closest?.('.sg-row');
+    const input = row?.querySelector('input[data-sg-name]');
+    if (!input || !listOpen(input.dataset.match, Number(input.dataset.sgName))) return;
+    event.preventDefault();
+    setSuggest(input.dataset.match, null);
+    paintList();
+    input.focus();
   });
   list.addEventListener('compositionend', (event) => {
     const input = event.target.closest?.('input[data-sg-name]');
