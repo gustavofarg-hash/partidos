@@ -13,8 +13,8 @@ const AC = { solo: false, viewers: [A, C], adders: [A, C], createdByUid: A };
 
 test('v333: versión', () => {
   const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v336'"));
-  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v336'"));
+  assert.ok(read('sw.js').includes("const VERSION = 'f7c-v337'"));
+  assert.ok(read('js/app.js').includes("const APP_VERSION = 'f7c-v337'"));
 });
 
 async function fixture({ from = SHARED, to = SOLO, same = false, courts = ['1', '2'] } = {}) {

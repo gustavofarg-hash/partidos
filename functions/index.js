@@ -4,10 +4,10 @@
 const { onDocumentCreated, onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { onRequest } = require('firebase-functions/v2/https');
 const { initializeApp } = require('firebase-admin/app');
-const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { getFirestore } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const crypto = require('crypto');
-const { pushCopy, organizerUids, pushFields, actionDecision, ACTION_TTL_MS, recipientGroups, decisionWrites, newMatchTargets, newMatchesCopy, acceptedInfo, confirmLinkParts, newPaymentsToConfirm, paymentConfirmCopy, paymentPushFields } = require('./logic');
+const { pushCopy, organizerUids, pushFields, decideInTransaction, ACTION_TTL_MS, recipientGroups, newMatchTargets, newMatchesCopy, acceptedInfo, confirmLinkParts, newPaymentsToConfirm, paymentConfirmCopy, paymentPushFields } = require('./logic');
 
 initializeApp();
 
@@ -165,31 +165,7 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
         spotsLeft = cap - taken;
       }
     }
-    const outcome = await db.runTransaction(async (tx) => {
-      const actionSnap = await tx.get(actionRef);
-      const action = actionSnap.exists ? actionSnap.data() : null;
-      const playerRef = action?.playerId ? db.doc(`players/${action.playerId}`) : null;
-      const playerSnap = playerRef ? await tx.get(playerRef) : null;
-      const player = playerSnap?.exists ? { id: action.playerId, ...playerSnap.data() } : null;
-      const result = actionDecision(action, player, decision, Date.now(), spotsLeft);
-      if (!result.ok) return result;
-      // v260: el organizador que recibió este aviso (el token es suyo).
-      const orgUid = String(action?.uid || '').trim();
-      const orgSnap = orgUid ? await tx.get(db.doc(`users/${orgUid}`)) : null;
-      const writes = decisionWrites(action, decision, orgSnap?.exists ? orgSnap.data()?.name : '', Date.now());
-      tx.update(actionRef, { used: true, usedAt: Date.now(), decision });
-      if (result.op === 'delete') tx.delete(playerRef);
-      else tx.update(playerRef, writes.playerPatch);
-      return {
-        ...result,
-        actorUid: writes.actorUid,
-        actorName: writes.actorName,
-        matchId: player.matchId,
-        confirmToken: player.confirmToken || '',
-        playerName: player.name || '',
-        rosterId: player.rosterId || '',
-      };
-    });
+    const outcome = await db.runTransaction((tx) => decideInTransaction(db, tx, actionRef, decision, spotsLeft));
     if (!outcome.ok) {
       res.status(outcome.status || 409).json(outcome.alreadyConfirmed
         ? { ok: false, error: outcome.error, alreadyConfirmed: true, name: outcome.name || '' }
@@ -198,12 +174,6 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
     }
     if (outcome.op === 'delete') {
       if (outcome.confirmToken) await db.doc(`confirmations/${outcome.confirmToken}`).delete().catch(() => {});
-      if (outcome.matchId) {
-        await db.doc(`matches/${outcome.matchId}`).update({
-          playerCount: FieldValue.increment(-1),
-          updatedAt: Date.now(),
-        }).catch(() => {});
-      }
     }
     let accepted = null;
     if (outcome.matchId) {

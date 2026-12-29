@@ -3427,6 +3427,15 @@ function sameAccessList(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
+/** v337: referencia de la tarjeta de confirmación si existe, o null. */
+async function readCardIn(tx, doc, db, token) {
+  const t = String(token || '');
+  if (t.length < 16 || t.length > 80 || t.includes('/')) return null;
+  const ref = doc(db, 'confirmations', t);
+  const snap = await tx.get(ref);
+  return snap?.exists() ? ref : null;
+}
+
 function movedAfter(mv) {
   return mv.wasWaiting ? { ...mv.player, waiting: false, waitOrder: null } : mv.player;
 }
@@ -8123,9 +8132,6 @@ export class FirebaseStore {
     let countedInDelete = false;
     if (player?.matchId && typeof this.fs?.runTransaction === 'function') {
       const matchRef = doc(this.db, 'matches', player.matchId);
-      // v334: un grupo aceptado sin WhatsApp puede no tener tarjeta; borrar una que no existe se niega.
-      const noCard = !!player.confirmToken && (player.selfGuest === true || player.hostRosterId || (player.selfSignup === true && !!player.rosterId && !!await this._sgRead('selfGuestGroups', guestGroupId(player.matchId, player.rosterId))))
-        && !(await this._sgRead('confirmations', player.confirmToken));
       const removeTx = async (withLink, gid) => {
         let counted = false;
         await this.fs.runTransaction(this.db, async (tx) => {
@@ -8133,8 +8139,10 @@ export class FirebaseStore {
           const mSnap = await tx.get(matchRef);
           const pSnap = await tx.get(doc(this.db, 'players', id));
           const live = pSnap.exists() ? pSnap.data() : null;
+          // v337: borrar una tarjeta que no existe se niega a quien no es admin (el Autoservicio no la crea).
+          const card = await readCardIn(tx, doc, this.db, live?.confirmToken || player.confirmToken);
           tx.delete(doc(this.db, 'players', id));
-          if (player?.confirmToken && !noCard) tx.delete(doc(this.db, 'confirmations', player.confirmToken));
+          if (card) tx.delete(card);
           if (withLink) tx.delete(doc(this.db, 'links', player.shortCode));
           if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
           if (gid) tx.delete(doc(this.db, GUARD_COLLECTION, gid));
@@ -8280,8 +8288,6 @@ export class FirebaseStore {
     let removed = false;
     let credited = 0;
     let livePlayer = cachedPlayer;
-    const noCard = !!cachedPlayer?.confirmToken && (cachedPlayer.selfGuest === true || cachedPlayer.hostRosterId || (cachedPlayer.selfSignup === true && !!cachedPlayer.rosterId && !!await this._sgRead('selfGuestGroups', guestGroupId(matchId, cachedPlayer.rosterId))))
-      && !(await this._sgRead('confirmations', cachedPlayer.confirmToken));
 
     await runTransaction(this.db, async (tx) => {
       const pSnap = await tx.get(playerRef);
@@ -8290,6 +8296,7 @@ export class FirebaseStore {
       const mSnap = matchRef ? await tx.get(matchRef) : null;
       const cSnap = creditRef ? await tx.get(creditRef) : null;
       const hSnap = histRef ? await tx.get(histRef) : null;
+      const card = await readCardIn(tx, doc, this.db, livePlayer.confirmToken);
       const now = Date.now();
 
       if (creditRef && histRef && creditInput && !hSnap?.exists()) {
@@ -8328,7 +8335,7 @@ export class FirebaseStore {
       }
 
       tx.delete(playerRef);
-      if (livePlayer.confirmToken && !noCard) tx.delete(doc(this.db, 'confirmations', livePlayer.confirmToken));
+      if (card) tx.delete(card);
       if (isShortCode(livePlayer.shortCode) && this._linksLive !== false) tx.delete(doc(this.db, 'links', livePlayer.shortCode));
       if (this._contactsLive) tx.delete(doc(this.db, 'playerContacts', id));
       const gKey = guardKeyFor(livePlayer, this._rosterPhoneKey(livePlayer.rosterId));
@@ -9127,7 +9134,7 @@ export class FirebaseStore {
     }
     for (const row of plan.playerDeletes) {
       batch.delete(doc(this.db, 'players', row.id));
-      if (row.confirmToken) batch.delete(doc(this.db, 'confirmations', row.confirmToken));
+      if (row.confirmToken && (this.actor?.role === 'admin' || typeof this.fs.getDoc !== 'function' || String(row.confirmToken).length < 16 || await this._sgRead('confirmations', row.confirmToken))) batch.delete(doc(this.db, 'confirmations', row.confirmToken));
       if (row.shortCode) batch.delete(doc(this.db, 'links', row.shortCode));
       if (this._contactsLive) batch.delete(doc(this.db, 'playerContacts', row.id));
       const player = allPlayers.find((item) => item.id === row.id);

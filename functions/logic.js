@@ -255,6 +255,52 @@ function actionDecision(doc, player, decision, now, spotsLeft) {
   return { ok: true, op: 'confirm' };
 }
 
+/** v337: contadores del partido al rechazar una fila. Solo resta cupo si la fila lo ocupaba. */
+function rejectCountPatch(match, player) {
+  if (!player) return null;
+  if (player.waiting === true) {
+    const waits = Number(match?.waitCount);
+    return Number.isInteger(waits) && waits > 0 ? { waitCount: waits - 1 } : null;
+  }
+  if (player.noPlay === true) return null;
+  const count = Number(match?.playerCount);
+  return Number.isInteger(count) && count > 0 ? { playerCount: count - 1 } : null;
+}
+
+/** v337: cuerpo de la transacción de decideSignup. Si ya se decidió, no escribe nada. */
+async function decideInTransaction(db, tx, actionRef, decision, spotsLeft) {
+  const actionSnap = await tx.get(actionRef);
+  const action = actionSnap.exists ? actionSnap.data() : null;
+  const playerRef = action?.playerId ? db.doc(`players/${action.playerId}`) : null;
+  const playerSnap = playerRef ? await tx.get(playerRef) : null;
+  const player = playerSnap?.exists ? { id: action.playerId, ...playerSnap.data() } : null;
+  const result = actionDecision(action, player, decision, Date.now(), spotsLeft);
+  if (!result.ok) return result;
+  // v260: el organizador que recibió este aviso (el token es suyo).
+  const orgUid = String(action?.uid || '').trim();
+  const orgSnap = orgUid ? await tx.get(db.doc(`users/${orgUid}`)) : null;
+  const writes = decisionWrites(action, decision, orgSnap?.exists ? orgSnap.data()?.name : '', Date.now());
+  // v337: el contador del partido cambia en la misma transacción que la baja.
+  const matchRef = result.op === 'delete' && player.matchId ? db.doc(`matches/${player.matchId}`) : null;
+  const matchSnap = matchRef ? await tx.get(matchRef) : null;
+  tx.update(actionRef, { used: true, usedAt: Date.now(), decision });
+  if (result.op === 'delete') {
+    tx.delete(playerRef);
+    const count = matchSnap?.exists ? rejectCountPatch(matchSnap.data() || {}, player) : null;
+    if (count) tx.update(matchRef, { ...count, updatedAt: Date.now() });
+  }
+  else tx.update(playerRef, writes.playerPatch);
+  return {
+    ...result,
+    actorUid: writes.actorUid,
+    actorName: writes.actorName,
+    matchId: player.matchId,
+    confirmToken: player.confirmToken || '',
+    playerName: player.name || '',
+    rosterId: player.rosterId || '',
+  };
+}
+
 // ───────── v296 (CDA-43): «Nuevo partido» para los jugadores que activaron las notificaciones ─────────
 
 /** Partido que el jugador puede ver y que todavía no empezó. */
@@ -417,6 +463,7 @@ function paymentPushFields(copy, { playerId, itemId, tag }) {
 }
 
 module.exports = {
+  rejectCountPatch, decideInTransaction,
   classifySelfSignup, pushCopy, organizerUids, dayLabel, acceptedInfo,
   pushFields, noticeActions, actionDecision, DECIDE_URL, ACTION_TTL_MS,
   recipientGroups, organizerLabel, decisionWrites,

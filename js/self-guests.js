@@ -272,3 +272,27 @@ export function dropNoticeText(n) {
   if (!guests.length) return `${name} se bajó`;
   return `${name} se bajó con ${guests.length === 1 ? 'su invitado' : 'sus invitados'} ${joinNames(guests)}`;
 }
+
+/* ---------- v337: lista de invitados anteriores ---------- */
+export const GUEST_PICK_TITLE = 'Seleccioná uno de la lista:';
+export const GUEST_PICK_EMPTY = 'No hay más invitados para elegir';
+/**
+ * Nombres anteriores que todavía se pueden elegir. own: solo los invitados propios en ese partido
+ * (nunca filas ajenas). names: lo escrito en el formulario.
+ */
+export function guestPickList({ book, names = [], index = 0, own = [], mode = 'all' }) {
+  const taken = new Set((own || []).map((p) => foldGuestName(p?.name ?? p)).filter(Boolean));
+  names.forEach((n, j) => { if (j !== index && foldGuestName(n)) taken.add(foldGuestName(n)); });
+  const typed = foldGuestName(names[index] || '');
+  if (mode === 'type' && !typed) return [];
+  const seen = new Set();
+  const out = [];
+  for (const n of book || []) {
+    const key = foldGuestName(n);
+    if (!key || taken.has(key) || seen.has(key)) continue;
+    if (mode === 'type' && (!key.startsWith(typed) || key === typed)) continue;
+    seen.add(key);
+    out.push(n);
+  }
+  return out;
+}

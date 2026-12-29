@@ -2393,9 +2393,6 @@ html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
 .sg-form .btn.sg-submit, .sg-body .sg-add { width: 100%; min-height: 46px; margin-top: 4px; }
 .sg-limit { margin: 0 0 10px; padding: 8px 10px; background: var(--warn-bg, #fff4d6); color: var(--warn-text, #8a5a00); border-radius: 12px; font-weight: 700; font-size: 0.9rem; }
 .sg-limit.brake { margin-top: 10px; }
-.sg-form .hit-title { font-size: 0.875rem; font-weight: 800; color: var(--muted); margin: 8px 0 6px; }
-.sg-form .roster-hit { display: flex; flex-direction: row; align-items: center; justify-content: space-between; width: 100%; }
-.sg-form .roster-hit.taken { background: #e7eae8; color: #59645e; opacity: 1; }
 .sg-body .people { display: flex; flex-direction: column; }
 .sg-body .person { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .sg-body .person:last-child { border-bottom: 0; }
@@ -2451,7 +2448,6 @@ html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
 #self-list .sg-form .name-wrap input.friend-name::placeholder { color: var(--muted); opacity: 1; font-size: inherit; }
 #self-list .sg-form .search { flex-basis: 46px; font-size: 1.125em; }
 #self-list .sg-form .gx { font-size: 1.625em; }
-#self-list .sg-form .hit-title, #self-list .sg-form .roster-hit b, #self-list .sg-form .roster-hit small { font-size: inherit; }
 #self-list .sg-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 #self-list .sg-more > .sg-link { align-self: center; }
 #self-list .sg-more > .sg-limit { flex: 1 1 auto; margin: 0; }
@@ -2470,3 +2466,21 @@ html.dark .owe-box.played-box { background: #1b2a42; color: var(--text); }
   flex: none; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--warn-text); font: inherit; font-size: 1.375rem; font-weight: 700; line-height: 1; cursor: pointer;
 }
+
+/* v337: lista de invitados anteriores, pegada a su campo. */
+#self-list .sg-form .name-wrap.open { border-radius: 12px 12px 0 0; }
+#self-list .sg-pick {
+  --pick-bg: #dce6fd; --pick-line: #b7c8ee; --pick-title: #24375f;
+  margin: -4px 0 0; border: 1px solid var(--green); border-top: 0; border-radius: 0 0 12px 12px;
+  background: var(--pick-bg); color: var(--text); overflow: hidden;
+}
+html.dark #self-list .sg-pick { --pick-bg: #24395a; --pick-line: #3d5680; --pick-title: #c9d8f2; }
+#self-list .sg-pick-title { margin: 0; padding: 10px 12px 8px; font-weight: 700; color: var(--pick-title); border-bottom: 1px solid var(--pick-line); }
+#self-list .sg-pick-list { list-style: none; margin: 0; padding: 0; max-height: 264px; overflow-y: auto; }
+#self-list .sg-pick-list li + li { border-top: 1px solid var(--pick-line); }
+#self-list .sg-pick-item {
+  display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; border: 0; border-radius: 0;
+  background: transparent; color: var(--text); font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer;
+}
+#self-list .sg-pick-item:active, #self-list .sg-pick-item:focus-visible { background: var(--pick-line); }
+#self-list .sg-pick-empty { margin: 0; padding: 12px; color: var(--pick-title); }

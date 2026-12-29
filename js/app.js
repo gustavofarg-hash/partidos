@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, foldGuestName, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v336';
+const APP_VERSION = 'f7c-v337';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -13779,26 +13779,18 @@ function sgLocked(p, match) {
   if (p.tentative === true || p.waiting === true) return false;
   return toEpoch(match?.date, match?.time) - Date.now() <= 4 * 3600e3;
 }
-function sgSuggestHtml(match, draft, i) {
+function sgSuggestHtml(match, draft, i, person) {
   const book = app.selfGuestBook || [];
-  const all = sgAllPlayers().filter((p) => p.matchId === match.id);
-  const typed = foldGuestName(draft.names[i] || '');
+  if (!book.length || !match) return '';
+  // Solo los invitados propios: nunca se compara con jugadores de otros.
+  const all = sgAllPlayers();
+  const host = all.find((p) => p.matchId === match.id && p.rosterId === person?.id && !p.invitedBy);
+  const own = host ? guestsOfHost(all, host) : [];
   const mode = draft.suggest.mode;
-  let list = book;
-  if (mode === 'type') {
-    if (!typed) return '';
-    list = book.filter((n) => foldGuestName(n).startsWith(typed) && foldGuestName(n) !== typed);
-  }
-  const chosen = new Set(draft.names.map((n, j) => (j === i ? '' : foldGuestName(n))).filter(Boolean));
-  list = list.filter((n) => !chosen.has(foldGuestName(n)));
-  if (!list.length) return '';
-  const items = list.map((n) => {
-    const taken = all.some((p) => foldGuestName(p.name) === foldGuestName(n));
-    return taken
-      ? `<li><button type="button" class="roster-hit taken" disabled aria-disabled="true"><b>${esc(n)}</b><small class="taken">Ya anotado</small></button></li>`
-      : `<li><button type="button" class="roster-hit" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}"><b>${esc(n)}</b></button></li>`;
-  }).join('');
-  return `<div class="hitbox">${mode === 'all' ? '<p class="hit-title">Tus invitados anteriores</p>' : ''}<ul class="roster-hits friend-hits">${items}</ul></div>`;
+  const list = guestPickList({ book, names: draft.names, index: i, own, mode });
+  if (!list.length) return mode === 'all' ? `<div class="hitbox sg-pick"><p class="sg-pick-empty" role="status">${esc(GUEST_PICK_EMPTY)}</p></div>` : '';
+  const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(n)}</button></li>`).join('');
+  return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;
 }
 function sgLabelHtml(label) {
   return '<span>' + esc(label).replace(/ con (\d+) /, ' <span class="sg-nw">con $1</span> ') + '</span>';
@@ -13806,15 +13798,15 @@ function sgLabelHtml(label) {
 function sgAddLink(match, label) {
   return `<button type="button" class="sg-link" data-sg-plus data-match="${esc(match.id)}">${esc(label)}</button>`;
 }
-function sgFormHtml(match, draft, { limit, existing, laterLabel = '' }) {
+function sgFormHtml(match, draft, { limit, existing, laterLabel = '', person = null }) {
   const rows = draft.names.map((name, i) => {
     const bad = draft.errors[i] ? ' bad' : '';
-    const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i) : '';
+    const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i, person) : '';
     const label = `Nombre del invitado ${i + 1}`;
     return `<div class="friend-row sg-row" data-sg-row="${i}">
       <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button><button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button></div>
-      ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
       ${sug}
+      ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
     </div>`;
   }).join('');
   const atLimit = existing + draft.names.length >= limit;
@@ -13866,7 +13858,7 @@ function sgCard(person, row, organizer) {
     const d = sgDraft(match.id);
     if (!d.names.length) return { html: `<div class="sg-body">${sgAddLink(match, '+ Agregar invitados')}</div>`, keepStatus: true, keepControl: true };
     const control = `<button type="button" class="btn primary self-btn" data-sg-submit data-match="${esc(match.id)}">${sgLabelHtml(guestSignupLabel(d.names.length, action === 'wait'))}</button>`;
-    return { html: `<div class="sg-body">${sgFormHtml(match, d, { limit, existing: 0 })}</div>`, keepStatus: true, keepControl: true, control };
+    return { html: `<div class="sg-body">${sgFormHtml(match, d, { limit, existing: 0, person })}</div>`, keepStatus: true, keepControl: true, control };
   }
   const guests = guestsOfHost(all, player).sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0) || String(a.id).localeCompare(String(b.id)));
   const hostPending = player.tentative === true && player.waiting !== true;
@@ -13891,7 +13883,7 @@ function sgCard(person, row, organizer) {
     else if (limit > 0 && player.noPlay !== true) {
       if (guests.length >= limit) html += `<p class="sg-limit">${esc(GUEST_LIMIT_TEXT)}</p>`;
       else if (draft?.names.length) {
-        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length) });
+        html += sgFormHtml(match, draft, { limit, existing: guests.length, laterLabel: laterGuestLabel(draft.names.length), person });
       } else html += sgAddLink(match, '+ Agregar invitados');
     }
   }
@@ -14015,8 +14007,8 @@ function bindSelfGuests(person) {
     // Repinta solo la lista de sugerencias para no perder el foco.
     const row = input.closest('.sg-row');
     row.querySelector('.hitbox')?.remove();
-    const html = d.suggest ? sgSuggestHtml(matchById(input.dataset.match), d, i) : '';
-    if (html) row.insertAdjacentHTML('beforeend', html);
+    const html = d.suggest ? sgSuggestHtml(matchById(input.dataset.match), d, i, person) : '';
+    if (html) input.closest('.name-wrap').insertAdjacentHTML('afterend', html);
     input.closest('.name-wrap').classList.toggle('open', !!html);
     if (input.value.trim()) input.closest('.name-wrap').classList.remove('bad');
   });
