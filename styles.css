@@ -2484,3 +2484,6 @@ html.dark #self-list .sg-pick { --pick-bg: #24395a; --pick-line: #3d5680; --pick
 }
 #self-list .sg-pick-item:active, #self-list .sg-pick-item:focus-visible { background: var(--pick-line); }
 #self-list .sg-pick-empty { margin: 0; padding: 12px; color: var(--pick-title); }
+
+/* v339: «Rechazar a todos» en claro, aunque el sistema esté en oscuro. El oscuro queda igual. */
+html:root:not(.dark) #pending-signups .btn.danger[data-sg-reject] { background: #fff6f6; color: var(--danger); }

@@ -13,8 +13,8 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v337: versión', () => {
-  assert.match(read('sw.js'), /f7c-v338/);
-  assert.match(app, /APP_VERSION = 'f7c-v338'/);
+  assert.match(read('sw.js'), /f7c-v339/);
+  assert.match(app, /APP_VERSION = 'f7c-v339'/);
 });
 
 test('v337: la lista oculta los ya anotados y los elegidos', () => {
@@ -102,11 +102,11 @@ test('v337: decideSignup ajusta el cupo dentro de la transacción', async () => 
     'players/p1': { matchId: 'm1', name: 'Juan', tentative: true },
     'matches/m1': { playerCount: 3 },
   };
-  const db = { doc: (p) => p };
+  const db = { doc: (p) => p, collection: () => ({ where: () => ({ query: true }) }) };
   const run = (decision) => {
     let wrote = false;
     return decideInTransaction(db, {
-      get: async (ref) => { assert.ok(!wrote); return { exists: !!docs[ref], data: () => docs[ref] }; },
+      get: async (ref) => { assert.ok(!wrote); if (ref.query) return { docs: [] }; return { exists: !!docs[ref], data: () => docs[ref] }; },
       update: (ref, p) => { wrote = true; Object.assign(docs[ref], p); },
       delete: (ref) => { wrote = true; delete docs[ref]; },
     }, 'signupActions/t', decision, 1);

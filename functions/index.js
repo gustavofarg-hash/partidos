@@ -7,7 +7,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { getMessaging } = require('firebase-admin/messaging');
 const crypto = require('crypto');
-const { pushCopy, organizerUids, pushFields, decideInTransaction, ACTION_TTL_MS, recipientGroups, newMatchTargets, newMatchesCopy, acceptedInfo, confirmLinkParts, newPaymentsToConfirm, paymentConfirmCopy, paymentPushFields } = require('./logic');
+const { pushCopy, signupPush, organizerUids, pushFields, decideInTransaction, ACTION_TTL_MS, recipientGroups, newMatchTargets, newMatchesCopy, acceptedInfo, confirmLinkParts, newPaymentsToConfirm, paymentConfirmCopy, paymentPushFields } = require('./logic');
 
 initializeApp();
 
@@ -101,12 +101,14 @@ exports.notifySelfSignup = onDocumentCreated(
       });
     }
     const project = cloudProject();
-    const copy = pushCopy(ping.kind, { name: ping.name }, match, project);
     const playerId = String(ping.playerId || '');
+    // v339: con invitados el aviso los nombra a todos y va sin botones.
+    const groups = recipientGroups(uids, tokens);
+    const { copy, buttons } = groups.length ? await signupPush(db, ping, match, project) : { copy: null, buttons: false };
     // v260: un token de Aceptar/Rechazar por organizador, con su uid, para saber quién tocó.
-    for (const group of recipientGroups(uids, tokens)) {
+    for (const group of groups) {
       let actionToken = '';
-      if (ping.kind === 'alta' && playerId) {
+      if (buttons) {
         actionToken = crypto.randomBytes(32).toString('hex');
         await db.doc(`signupActions/${actionToken}`).set({
           playerId,
@@ -169,7 +171,7 @@ exports.decideSignup = onRequest({ region: 'southamerica-east1', cors: true, inv
     if (!outcome.ok) {
       res.status(outcome.status || 409).json(outcome.alreadyConfirmed
         ? { ok: false, error: outcome.error, alreadyConfirmed: true, name: outcome.name || '' }
-        : { ok: false, error: outcome.error });
+        : outcome.group ? { ok: false, error: outcome.error, group: true } : { ok: false, error: outcome.error });
       return;
     }
     if (outcome.op === 'delete') {

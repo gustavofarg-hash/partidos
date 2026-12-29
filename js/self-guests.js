@@ -4,6 +4,8 @@
 // selfGuest y con hostRosterId = ficha del anfitrión (para que su link la pueda leer).
 import { occupiesSpot, hasWaiting } from './self-signup.js';
 import { paymentParts, roundARS } from './payments.js';
+import { joinNames } from './guests.js';
+export { joinNames };
 
 export const GUEST_LIMIT_DEFAULT = 10;
 export const GUEST_LIMIT_MAX = 20;
@@ -105,20 +107,15 @@ export function freeSpotsForGroup(match, players, group) {
   return Math.max(0, matchCapacityOf(match) - taken);
 }
 
-export function joinNames(names) {
-  const list = (names || []).map(clean).filter(Boolean);
-  if (list.length <= 1) return list.join('');
-  return `${list.slice(0, -1).join(', ')} y ${list[list.length - 1]}`;
-}
 
 /** Texto del aviso al organizador. */
 export function groupNoticeText({ hostName, guests, kind }) {
   const names = (guests || []).map((g) => clean(g.name ?? g));
   const n = names.length;
   const plural = n === 1 ? '1 invitado' : `${n} invitados`;
-  if (kind === 'later') return n === 1 ? `${hostName} quiere sumar a ${names[0]}` : `${hostName} quiere sumar a ${n} invitados: ${names.join(', ')}`;
-  if (kind === 'waiting') return `${hostName} se anotó en la lista de espera con ${plural}: ${names.join(', ')}`;
-  return `${hostName} se quiere anotar con ${plural}: ${names.join(', ')}`;
+  if (kind === 'later') return n === 1 ? `${hostName} quiere sumar a ${names[0]}` : `${hostName} quiere sumar a ${n} invitados: ${joinNames(names)}`;
+  if (kind === 'waiting') return `${hostName} se anotó en la lista de espera con ${plural}: ${joinNames(names)}`;
+  return `${hostName} se quiere anotar con ${plural}: ${joinNames(names)}`;
 }
 
 /** Nombres del pedido que ya están anotados en el partido (solo lo ve el organizador). */

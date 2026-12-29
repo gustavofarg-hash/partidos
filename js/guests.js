@@ -220,11 +220,26 @@ function uniqueTypedNames(people) {
   return out;
 }
 
+/** v339: «e» delante de un nombre que empieza con sonido i (Ignacio, Iván, Hilario); «y» con diptongo (Hielo, Ian). */
+export function namesJoiner(next) {
+  const word = String(next ?? '').trim().toLocaleLowerCase('es').normalize('NFC').replace(/^[^\p{L}]+/u, '');
+  const m = /^h?([iíï])(.*)$/u.exec(word);
+  if (!m) return 'y';
+  if (m[1] === 'í') return 'e';
+  const after = m[2].normalize('NFD').replace(/[\u0300-\u036f]/g, '').charAt(0);
+  return after && 'aeou'.includes(after) ? 'y' : 'e';
+}
+
+/** v339: «Leo, Nico y Tomi» / «Leo e Ignacio». */
+export function joinNames(names) {
+  const list = (names || []).map((n) => String(n ?? '').trim().replace(/\s+/g, ' ')).filter(Boolean);
+  if (list.length <= 1) return list.join('');
+  const last = list[list.length - 1];
+  return `${list.slice(0, -1).join(', ')} ${namesJoiner(last)} ${last}`;
+}
+
 function joinTypedNames(names) {
-  if (!names.length) return '';
-  if (names.length === 1) return names[0];
-  if (names.length === 2) return `${names[0]} y ${names[1]}`;
-  return `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+  return joinNames(names);
 }
 
 /** Aviso al guardar: nombra a los invitados tal como se escribieron. */

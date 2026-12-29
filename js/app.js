@@ -3,7 +3,7 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY, createGuestPickTap } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, GUEST_PICK_EMPTY, createGuestPickTap, joinNames } from './self-guests.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v338';
+const APP_VERSION = 'f7c-v339';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3418,13 +3418,13 @@ function rejectHostGuests(player) {
 }
 
 function rejectHostAskText(host, guests) {
-  const lines = [`¿Seguro que lo rechazás?`, `También se sacan del partido todos sus invitados (${guests.map((g) => shownName(g)).join(', ')}).`];
+  const lines = [`¿Seguro que lo rechazás?`, `También se sacan del partido todos sus invitados (${joinNames(guests.map((g) => shownName(g)))}).`];
   const paid = [host, ...guests].filter((person) => paidAmountToCredit(person) > 0);
   if (paid.length) {
     const toHost = paid.filter((person) => rejectCreditBeneficiary(person, host).id === host.id);
     const own = paid.filter((person) => rejectCreditBeneficiary(person, host).id !== host.id);
     if (toHost.length) {
-      lines.push(`Lo pagado por ${toHost.map((person) => shownName(person)).join(', ')} queda como saldo a favor de ${shownName(host)}.`);
+      lines.push(`Lo pagado por ${joinNames(toHost.map((person) => shownName(person)))} queda como saldo a favor de ${shownName(host)}.`);
     }
     for (const person of own) lines.push(`Lo pagado por ${shownName(person)} (agendado con WhatsApp) queda como saldo a favor propio de ${shownName(person)}.`);
   }
@@ -4339,7 +4339,7 @@ function openMoveSheet(matchId, draft = null) {
       return;
     }
     if (!preview.moving.length) {
-      setErr(`No se movió a nadie: ${preview.skipped.map((s) => s.name).join(', ')} ya ${preview.skipped.length === 1 ? 'está anotado' : 'están anotados'} en el partido destino.`);
+      setErr(`No se movió a nadie: ${joinNames(preview.skipped.map((s) => s.name))} ya ${preview.skipped.length === 1 ? 'está anotado' : 'están anotados'} en el partido destino.`);
       return;
     }
     const n = preview.moving.length;
@@ -4354,7 +4354,7 @@ function openMoveSheet(matchId, draft = null) {
       const skipped = result?.skipped || [];
       const parts = [];
       if (moved.length) parts.push(`${moved.length} ${moved.length === 1 ? 'jugador movido' : 'jugadores movidos'} al ${moveWhen(target)}`);
-      if (skipped.length) parts.push(`No se ${skipped.length === 1 ? 'movió' : 'movieron'} porque ya ${skipped.length === 1 ? 'estaba anotado' : 'estaban anotados'} en el destino: ${skipped.map((s) => s.name).join(', ')}`);
+      if (skipped.length) parts.push(`No se ${skipped.length === 1 ? 'movió' : 'movieron'} porque ya ${skipped.length === 1 ? 'estaba anotado' : 'estaban anotados'} en el destino: ${joinNames(skipped.map((s) => s.name))}`);
       if (parts.length) toast(parts.join('. '), skipped.length ? 6000 : 3000);
       if (moved.length) await offerPromotionAfterMove(m.id, moved);
     } catch (error) {
@@ -8762,7 +8762,7 @@ function bindGuestQty({ min = 0, value = 0, taken = [], match = null, hostLabel 
     const hint = $('#friend-hint');
     if (hint) {
       hint.textContent = names.length
-        ? `Si dejás el nombre vacío: ${names.map((item) => item.name).join(', ')}. Si ya está en Jugadores, elegilo de la lista.`
+        ? `Si dejás el nombre vacío: ${joinNames(names.map((item) => item.name))}. Si ya está en Jugadores, elegilo de la lista.`
         : 'Sin invitados entra solo él.';
     }
     refreshDupHints();
@@ -8971,7 +8971,7 @@ async function addGuestsToSameDay(targets, friends, signup, source) {
     const fresh = friends.filter((friend) => !there.some((name) => normName(name) === normName(friend.name) || (friend.guestAuto === true && sameGuestName(name, friend.name))));
     const todo = fresh.filter((friend) => !guestMatchConflict(matesOf(match.id), { name: friend.name, phone: friend.phone || '', rosterId: friend.rosterId || '', phoneKey: friend.phoneKey || '', hasPhone: friend.hasPhone === true, guestAuto: friend.guestAuto === true }));
     const clash = fresh.filter((friend) => !todo.includes(friend)).map((friend) => friend.name);
-    if (clash.length) notes.push(`${label}: ${clash.join(', ')} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
+    if (clash.length) notes.push(`${label}: ${joinNames(clash)} ya figura${clash.length > 1 ? 'n' : ''} en ese partido`);
     if (!todo.length) { if (!clash.length) notes.push(`${label}: ya estaban`); continue; }
     const overLimit = limitBlock(match, matesOf(match.id), signupOwner(match.id === source?.id ? signup : signupForMatch(match, signup, actor())), todo.length, actor());
     if (overLimit) { notes.push(`${label}: ${overLimit}`); continue; }
@@ -12946,7 +12946,7 @@ async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
     pingHolder = choice.ping === true;
     if (!pingHolder && !(await commitBajaPenalty(m, p, choice))) return false;
   }
-  const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${friends.map((item) => item.name).join(', ')})?`);
+  const dropFriends = friends.length > 0 && await askYesNo(`¿Quitar también a sus invitados (${joinNames(friends.map((item) => item.name))})?`);
   const dropping = new Set([p.id, ...(dropFriends ? friends.map((item) => item.id) : [])]);
   const top = firstEligibleWaiting({
     match: m,
@@ -13005,7 +13005,7 @@ async function demoteToWait(m, p) {
   const choice = await askBajaOrPing(m, p);
   if (!choice || (!choice.ping && !(await commitBajaPenalty(m, p, choice)))) return;
   const guests = guestsOf(m.id, p.id).filter((item) => !isWaiting(item));
-  const also = guests.length > 0 && await askYesNo(`¿Bajar también a sus invitados (${guests.map((item) => item.name).join(', ')})?`);
+  const also = guests.length > 0 && await askYesNo(`¿Bajar también a sus invitados (${joinNames(guests.map((item) => item.name))})?`);
   const moving = [p, ...(also ? guests : [])];
   closeSheet();
   let order = nextWaitOrder(waitingOf(m.id));

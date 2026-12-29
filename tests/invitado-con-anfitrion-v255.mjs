@@ -97,7 +97,7 @@ try {
   await page.waitForSelector('#friend-form');
   await page.click('#friend-plus');
   const hint = await page.textContent('#friend-hint');
-  check('La ayuda muestra los nombres reales', hint.includes('Invitado 1 (Nico M.), Invitado 2 (Nico M.)'), hint);
+  check('La ayuda muestra los nombres reales', hint.includes('Invitado 1 (Nico M.) e Invitado 2 (Nico M.)'), hint);
   const also = await page.$$eval('#friend-also input[name=also]', (els) => els.map((el) => ({ id: el.value, on: el.checked })));
   check('Ofrece el otro partido del día, marcado', also.length === 1 && also[0].id === 'mB' && also[0].on, JSON.stringify(also));
   await page.click('#friend-form button[type=submit]');

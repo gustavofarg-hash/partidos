@@ -1,6 +1,6 @@
 // Service worker: cachea la app para que abra rápido y funcione sin conexión.
 // Subí el número de versión cuando publiques cambios.
-const VERSION = 'f7c-v338';
+const VERSION = 'f7c-v339';
 // Las pruebas marcan __F7C_TEST y no deben dejar este worker contra el proyecto real.
 // Un partido con un solo viewer (el creador) también entra en la ficha.
 // Destildar «Visible para los jugadores» tiene que quedar guardado.
@@ -143,17 +143,20 @@ self.addEventListener('notificationclick', (event) => {
           body: JSON.stringify({ token: data.actionToken, decision: action }),
         });
         ok = res.ok;
-        if (action === 'aceptar' && (ok || res.status === 409)) info = await res.json().catch(() => null);
+        if ((action === 'aceptar' && ok) || res.status === 409) info = await res.json().catch(() => null);
       } catch { ok = false; }
       const body = ok
         ? (action === 'aceptar' ? acceptedBody(info) : 'Rechazado')
-        : (action === 'aceptar' && info?.alreadyConfirmed === true ? alreadyConfirmedBody(info) : 'No se pudo. Abrí Jugadores a confirmar.');
+        : info?.group === true
+          // v339: el jugador tiene invitados; se responde en la app.
+          ? (String(info.error || '').trim() || 'Tiene invitados. Abrí la app para responder por todo el grupo.')
+          : (action === 'aceptar' && info?.alreadyConfirmed === true ? alreadyConfirmedBody(info) : 'No se pudo. Abrí Jugadores a confirmar.');
       await self.registration.showNotification('Mis Partidos', {
         body,
         icon: 'icons/icon-192.png',
         badge: 'icons/badge-mono.png',
         tag: data.tag || 'f7c-push',
-        data: { url: data.url || './' },
+        data: { url: !ok && info?.group === true ? String(data.url || './').split('#')[0] + '#/a-confirmar' : (data.url || './') },
       });
     })());
     return;
