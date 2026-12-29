@@ -3,7 +3,7 @@
 // del partido en ese momento, porque un partido borrado ya no existe.
 import { addDays, capitalize, labelDate, toEpoch, todayISO } from './dates.js';
 import { formatARS, hasPaymentDirection, paymentParts } from './payments.js';
-import { venueLabel } from './venues.js';
+import { courtMark, venueLabel } from './venues.js';
 import { canView, isRestricted } from './access.js';
 import { displayName, playersSeenBy } from './roster.js';
 import { rootInviterId } from './guests.js';
@@ -95,6 +95,12 @@ export function isLogStaff(match, uid) {
 export function canSeeLog(entry, uid, matches = []) {
   const id = String(uid || '').trim();
   if (!id) return false;
+  // v333: los pases se separan por quién puede ver cada partido. Solo leen los uid guardados en la línea.
+  if (MOVE_LOG_TYPES.includes(entry?.type)) {
+    // Las partes las crea quien movió al jugador; él ya ve la línea completa.
+    if (MOVE_PARTIAL_TYPES.includes(entry.type) && String(entry.actorUid || '').trim() === id) return false;
+    return Array.isArray(entry.editors) && entry.editors.includes(id);
+  }
   if (String(entry?.actorUid || '').trim() === id) return true;
   const editors = Array.isArray(entry?.editors) ? entry.editors : [];
   if (editors.includes(id)) return true;
@@ -355,7 +361,68 @@ export function pagoMatchText(entry) {
   return '';
 }
 
+export const MOVE_PARTIAL_TYPES = ['salida del partido', 'entrada al partido'];
+export const MOVE_LOG_TYPES = ['movimiento de jugador', ...MOVE_PARTIAL_TYPES];
+
+/** Fecha, hora y cancha de un pase: «Domingo 03/01 21:00 C1». */
+export function moveLogWhen(match) {
+  const date = clean(match?.date, 10);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(date) ? capitalize(labelDate(date)) : '';
+  return [day, clean(match?.time, 5), courtMark(match)].filter(Boolean).join(' ');
+}
+
+function moveAudience(match, staff) {
+  const team = logStaffIds(staff);
+  const ids = unique([
+    ...(Array.isArray(match?.viewers) ? match.viewers : []),
+    match?.createdByUid,
+    ...(!isRestricted(match) ? team : []),
+  ].map((id) => clean(id, 128)));
+  return ids.filter((id) => id !== '*' && canView(match, id));
+}
+
+/**
+ * v333: una línea por jugador que pasó o se intercambió. Cada persona recibe una sola línea:
+ * la completa si ve los dos partidos, o solo la parte del partido que puede ver.
+ * Cada línea se guarda por separado y no contiene datos del partido que su lector no ve.
+ */
+export function moveLogEntries(actor, mv, { roster = [], now = Date.now(), staff = defaultLogStaff } = {}) {
+  const me = clean(actor?.uid, 128);
+  const from = mv.from;
+  const to = mv.to;
+  const left = moveAudience(from, staff);
+  const right = moveAudience(to, staff);
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  const playerName = playerLogFields({ id: mv.id, ...mv.player, invitedBy: '' }, [], roster).playerName;
+  // Quien hizo el pase ve la línea completa, como en el resto del Registro (el admin puede ver todo).
+  const both = left.filter((id) => rightSet.has(id));
+  if (me && !both.includes(me)) both.unshift(me);
+  const out = left.filter((id) => !rightSet.has(id) && id !== me);
+  const inn = right.filter((id) => !leftSet.has(id) && id !== me);
+  const a = moveLogWhen(from);
+  const b = moveLogWhen(to);
+  const make = (match, editors, detail, type = 'movimiento de jugador') => partidoEntry(actor, match, [], {
+    at: now,
+    type,
+    // Las reglas piden que quien crea la línea esté en editors. Solo se agrega a quien hizo el pase,
+    // que ya conoce los dos partidos; la app no le muestra esta línea repetida.
+    editors: type === 'movimiento de jugador' || !me ? editors : [me, ...editors],
+    playerName,
+    hostName: '',
+    detail,
+  }, staff);
+  const rows = [];
+  if (both.length) rows.push(make(to, both, 'pasó del ' + a + ' al ' + b));
+  if (out.length) rows.push(make(from, out, 'salió del ' + a, 'salida del partido'));
+  if (inn.length) rows.push(make(to, inn, 'entró al ' + b, 'entrada al partido'));
+  return rows;
+}
+
 export function logText(entry) {
+  if (MOVE_LOG_TYPES.includes(entry?.type)) {
+    return [clean(entry.playerName, 80), clean(entry.detail, 200)].filter(Boolean).join(' ');
+  }
   const player = entry?.playerName
     ? (entry.hostName ? `${entry.playerName} (invitado de ${entry.hostName})` : entry.playerName)
     : '';

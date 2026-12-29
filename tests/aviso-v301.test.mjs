@@ -53,7 +53,7 @@ test('v301: código y estilos del aviso, del ping y del espaciado', () => {
   const store = read('js/store.js');
   assert.equal(app.includes('selfWaitNotices'), false);
   assert.match(app, /se anotó en la lista de espera<\/p>/);
-  assert.match(app, /data-dismiss-wait/);
+  assert.match(app, /data-dismiss-waits/); // v331: la × común arriba a la derecha reemplaza al ❎
   assert.match(css, /\.pending-wait-row \.pending-dismiss \{ border-color: #0f7a3d/);
   assert.match(css, /html\.dark \.pending-wait-row \.pending-dismiss \{ border-color: #4ade80/);
   assert.match(css, /\.confirm-row \.slot-actions \{[^}]*gap: 6px/);
