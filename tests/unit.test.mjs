@@ -3504,16 +3504,17 @@ test('con jugadores no se borra, el contador sigue y las notas quedan en la fich
   const main = await store.addPlayer({ id: mid, date: '2099-11-20', capacity: 14 }, { name: 'Teo', phone: '5491166662222' }, 'Gustavo');
   await store.addPlayer({ id: mid, date: '2099-11-20', capacity: 14 }, { name: 'Espera', phone: '' }, 'Gustavo', { waiting: true });
   let db = JSON.parse(mem.get('f7c-test-cancel'));
-  assert.equal(db.matches[mid].playerCount, 2);
+  assert.equal(db.matches[mid].playerCount, 1); // v336: la espera no ocupa lugar
+  assert.equal(db.matches[mid].waitCount, 1);
   await assert.rejects(() => store.deleteMatch(mid), (err) => err.code === 'has-players');
   await store.deletePlayer(main);
-  assert.equal(JSON.parse(mem.get('f7c-test-cancel')).matches[mid].playerCount, 1);
+  assert.equal(JSON.parse(mem.get('f7c-test-cancel')).matches[mid].playerCount, 0);
   const long = 'x'.repeat(2500);
   await store.updateMatch(mid, { cancelled: true, cancelledAt: 5, cancelledBy: 'gustavo', notes: long }, 'Gustavo');
   db = JSON.parse(mem.get('f7c-test-cancel'));
   assert.equal(db.matches[mid].cancelled, true);
   assert.equal(db.matches[mid].notes.length, 2000);
-  assert.equal(db.matches[mid].playerCount, 1);
+  assert.equal(db.matches[mid].playerCount, 0);
   const card = Object.values(db.confirmations).find((item) => item.matchId === mid);
   assert.equal(card.cancelled, true);
   assert.equal(card.notes.length, 2000);
@@ -4066,7 +4067,7 @@ test('el error del backup nombra la colección y el documento', () => {
   const app = readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const version = sw.match(/const VERSION = '([^']+)'/)[1];
-  assert.equal(version, 'f7c-v333');
+  assert.equal(version, 'f7c-v341');
   assert.equal(/\b(?:confirm|alert|prompt)\s*\(/.test(app), false);
   assert.match(app, /class="slot-actions">\$\{wa\}\$\{pay\}/);
   assert.match(css, /#slots \.slot-actions \{ display: flex; flex-direction: column/);

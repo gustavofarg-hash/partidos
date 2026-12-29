@@ -147,7 +147,7 @@ const settingsText = await page.locator('#sheet').innerText();
 check('Ajustes no ofrece Business ni Dual Messenger', !/Desde qué WhatsApp|Dual Messenger|WhatsApp Business|Que el celular pregunte/.test(settingsText), settingsText.replace(/\s+/g, ' ').slice(0, 180));
 check('El admin ve hacer backup', await page.isVisible('#set-backup') && await page.isVisible('#set-restore') && await page.isVisible('#set-reset-db'));
 check('El admin ve el medidor de Firebase', (await page.locator('#usage-line').innerText()).includes('Hoy (se renueva a las 05:00)') && (await page.locator('#usage-line').innerText()).includes('lecturas de 50.000') && (await page.locator('#usage-meter').innerText()).includes('Estimación'));
-check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v333');
+check('Ajustes muestra la versión que corre', (await page.locator('#app-version').innerText()) === 'Versión f7c-v341');
 check('En la raíz no aparece el cartel de prueba', (await page.locator('html').getAttribute('class') || '').includes('trial') === false && await page.locator('#trial-banner').isHidden());
 check('Ajustes no repite el nombre de la app al pie', !(await page.locator('#sheet').innerText()).includes('Mis Partidos ·'));
 check('Borra la elección vieja de WhatsApp', await page.evaluate(() => localStorage.getItem('f7c-wa-from') == null));
@@ -8453,7 +8453,8 @@ await fresh.close();
     return {
       overflow: Math.max(0, Math.ceil(row.scrollWidth - row.clientWidth)),
       pageOverflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
-      buttonRight: ab.left >= mb.right - 2 && ab.right <= rb.right + 1,
+      // v335: ya anotado, el botón va a la derecha del estado.
+      buttonRight: (status ? ab.left >= status.getBoundingClientRect().right - 2 : ab.left >= mb.right - 2) && ab.right <= rb.right + 1,
       uncovered: [...when.querySelectorAll('.self-bit')].every((el) => el.getBoundingClientRect().right <= ab.left + 1),
       centered: Math.abs((ab.top + ab.height / 2) - (mb.top + mb.height / 2)) <= 12,
       sameLine: tops.every((top) => Math.abs(top - tops[0]) < 3),
