@@ -8,8 +8,8 @@ const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const app = read('js/app.js');
 
 test('v338: versión', () => {
-  assert.match(read('sw.js'), /f7c-v341/);
-  assert.match(app, /APP_VERSION = 'f7c-v341'/);
+  assert.match(read('sw.js'), /f7c-v343/);
+  assert.match(app, /APP_VERSION = 'f7c-v343'/);
 });
 
 /* DOM mínimo para correr bindSelfGuests de verdad. */
@@ -93,7 +93,7 @@ function harness(names = ['Lautaro', '']) {
     $: (s) => (s === '#self-list' ? doc.body.kids[0] : doc.body.querySelector(s)),
     sgDrafts: drafts, sgDraft: (id) => drafts.get(id), sgSuggestHtml: suggest, matchById: (id) => ({ id }),
     createGuestPickTap: guests.createGuestPickTap,
-    sgHasArrow: () => false, sgArrowHtml: () => '', sgArrowLabel: () => '', sgArrowTap: null, sgRefresher: null,
+    sgHasArrow: () => false, sgArrowHtml: () => '', sgArrowLabel: () => '', sgArrowTap: null, sgRefresher: null, sgShown: (d, i) => d.names[i],
   };
   const keys = Object.keys(env);
   const api = new Function(...keys, 'paint', [
