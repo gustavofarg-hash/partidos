@@ -68,7 +68,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v339';
+const APP_VERSION = 'f7c-v340';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -13804,9 +13804,10 @@ function sgFormHtml(match, draft, { limit, existing, laterLabel = '', person = n
     const sug = draft.suggest && draft.suggest.index === i ? sgSuggestHtml(match, draft, i, person) : '';
     const label = `Nombre del invitado ${i + 1}`;
     return `<div class="friend-row sg-row" data-sg-row="${i}">
-      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button><button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button></div>
+      <div class="name-wrap${bad}${sug ? ' open' : ''}"><input class="friend-name" type="text" maxlength="60" autocomplete="off" autocapitalize="words" data-sg-name="${i}" data-match="${esc(match.id)}" value="${esc(name)}" placeholder="${label}" aria-label="${label}" aria-required="true"><button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="Ver invitados anteriores">🔍</button></div>
       ${sug}
       ${draft.errors[i] ? `<p class="self-error" role="alert">${esc(GUEST_NAME_REQUIRED_TEXT)}</p>` : ''}
+      <button type="button" class="gx" data-sg-remove="${i}" data-match="${esc(match.id)}" aria-label="Sacar invitado ${i + 1}">×</button>
     </div>`;
   }).join('');
   const atLimit = existing + draft.names.length >= limit;

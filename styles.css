@@ -2487,3 +2487,12 @@ html.dark #self-list .sg-pick { --pick-bg: #24395a; --pick-line: #3d5680; --pick
 
 /* v339: «Rechazar a todos» en claro, aunque el sistema esté en oscuro. El oscuro queda igual. */
 html:root:not(.dark) #pending-signups .btn.danger[data-sg-reject] { background: #fff6f6; color: var(--danger); }
+
+/* v340: la × queda afuera del recuadro del campo y su lista. */
+#self-list .sg-form .sg-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px; column-gap: 7px; row-gap: 4px; align-items: stretch; }
+#self-list .sg-form .sg-row > * { grid-column: 1; min-width: 0; }
+#self-list .sg-form .sg-row > .name-wrap { grid-row: 1; }
+#self-list .sg-form .sg-row > .gx {
+  grid-column: 2; grid-row: 1; box-sizing: border-box; width: 44px; min-height: 44px; margin: 0;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--danger);
+}
