@@ -196,6 +196,42 @@ service cloud.firestore {
           && request.resource.data.get('viewers', null) == m.get('viewers', null)
           && request.resource.data.get('adders', null) == m.get('adders', null);
     }
+    // v332: traslado a otro partido. Quien mueve puede anotar en los dos partidos y
+    // el jugador queda con la visibilidad del destino. Solo cambian los campos del traslado.
+    function moveAccessViewers(m) {
+      let v = m.get('viewers', null);
+      return v is list && v.size() > 0 ? v : ['*'];
+    }
+    function moveAccessAdders(m) {
+      let v = m.get('adders', null);
+      return v is list && v.size() > 0 ? v : ['*'];
+    }
+    function movedTokenOk(d, to, changed) {
+      return !changed.hasAny(['shareToken'])
+          || d.shareToken == ''
+          || (d.shareToken is string
+              && to.get('playerVisible', true) != false
+              && (d.shareToken == to.get('playerKey', '')
+                  || (exists(shareTokenPath(d.shareToken)) && shareTokenData(d.shareToken).uid == request.auth.uid)));
+    }
+    function playerMovesWithDestinationAccess() {
+      let d = request.resource.data;
+      let from = matchData(resource.data.matchId);
+      let to = matchData(d.matchId);
+      let changed = d.diff(resource.data).affectedKeys();
+      return from.get('cancelled', false) != true && to.get('cancelled', false) != true
+          && isAdder(from) && isAdder(to)
+          && d.viewers == moveAccessViewers(to)
+          && d.adders == moveAccessAdders(to)
+          && d.matchDate == to.date
+          && d.updatedAt is number
+          && (!changed.hasAny(['waiting', 'waitOrder', 'rosterAt'])
+              || (resource.data.get('waiting', false) == true
+                  && d.get('waiting', false) == false
+                  && d.get('waitOrder', null) == null
+                  && d.get('rosterAt', null) is number))
+          && movedTokenOk(d, to, changed);
+    }
     function confirmationViewersOk() {
       return request.resource.data.get('viewers', null) == resource.data.get('viewers', null)
           || (
@@ -1124,6 +1160,13 @@ service cloud.firestore {
           && isAdder(matchData(request.resource.data.matchId))
           && playerListsOk(request.resource.data.matchId)
           && phoneGuardWritten(request.resource.data, playerId);
+      // v332: va primero entre las actualizaciones y es corta, para no acercarse al tope de expresiones.
+      allow update: if request.resource.data.matchId != resource.data.matchId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['matchId', 'matchDate', 'updatedAt', 'updatedBy',
+               'viewers', 'adders', 'shareToken', 'waiting', 'waitOrder', 'rosterAt'])
+          && isActiveStaff()
+          && (!foreignPendingSignup() || request.resource.data.get('tentative', false) == true)
+          && playerMovesWithDestinationAccess();
       // Solo el pago (Guardar pago, pago dividido, promo, cobrar transferencia).
       // Va primero y es corta: nombre, teléfono, invitado, respuesta y acceso
       // no cambian, así que no hace falta revisarlos. Firestore corta en la
@@ -1625,6 +1668,17 @@ service cloud.firestore {
       allow list: if isActiveStaff() && resource.data.viewers.hasAny([request.auth.uid, '*']);
       allow create: if isActiveStaff() && validConfirmation(request.resource.data);
       allow update: if isActiveStaff() && validConfirmation(request.resource.data) && confirmationViewersOk();
+      // v332: la tarjeta pasa al destino junto con su jugador, en la misma transacción.
+      allow update: if request.resource.data.matchId != resource.data.matchId
+          && isActiveStaff()
+          && validConfirmation(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['matchId', 'date', 'time', 'note', 'notes', 'venue', 'cancelled', 'also', 'viewers'])
+          && existsAfter(playerPath(resource.data.playerId))
+          && getAfter(playerPath(resource.data.playerId)).data.matchId == request.resource.data.matchId
+          && request.resource.data.viewers == moveAccessViewers(matchData(request.resource.data.matchId))
+          && isAdder(matchData(request.resource.data.matchId))
+          && (isAdder(matchData(resource.data.matchId))
+              || isAdder(matchData(get(playerPath(resource.data.playerId)).data.matchId)));
       allow update: if token.size() >= 16 && token.size() <= 80
           && validConfirmation(request.resource.data)
           && anonymousConfirm();
@@ -1714,6 +1768,14 @@ service cloud.firestore {
           && exists(playerPath(playerId))
           && contactViewersFollow(playerId)
           && isAdder(matchData(get(playerPath(playerId)).data.matchId));
+      // v332: el teléfono acompaña al jugador movido en la misma transacción.
+      allow update: if isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewers'])
+          && exists(playerPath(playerId)) && existsAfter(playerPath(playerId))
+          && get(playerPath(playerId)).data.matchId != getAfter(playerPath(playerId)).data.matchId
+          && request.resource.data.viewers == getAfter(playerPath(playerId)).data.get('viewers', ['*'])
+          && isAdder(matchData(get(playerPath(playerId)).data.matchId))
+          && isAdder(matchData(getAfter(playerPath(playerId)).data.matchId));
       // isAdmin() primero: el reset borra teléfonos ajenos sin mirar el partido.
       // Si esa lectura falla, Firebase niega todo el pedido.
       allow delete: if isAdmin()
