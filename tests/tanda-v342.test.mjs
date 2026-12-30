@@ -16,8 +16,8 @@ const host = (mid) => ({ id: mid + '__' + RID, matchId: mid, matchDate: '2099-01
 const guest = (mid, n, name, at, o = {}) => ({ id: mid + '_' + n, matchId: mid, matchDate: '2099-01-01', name, invitedBy: mid + '__' + RID, addedByUid: ORG, signedUpWith: ORG, createdAt: at, ...o });
 
 test('v342: versión', () => {
-  assert.match(read('sw.js'), /f7c-v343/);
-  assert.match(app, /APP_VERSION = 'f7c-v343'/);
+  assert.match(read('sw.js'), /f7c-v344/);
+  assert.match(app, /APP_VERSION = 'f7c-v344'/);
 });
 
 test('v342: corto igual que el saludo del anfitrión', () => {
@@ -97,7 +97,7 @@ test('v342: la pantalla usa el corto y guarda el completo', () => {
   assert.match(app, /value="\$\{esc\(sgShown\(draft, i\)\)\}"/);
   assert.match(app, /isHost \? hostLabel : sgRowLabel\(p\)/);
   assert.match(app, /p\.id === host\.id \? p\.name : sgRowLabel\(p\)/);
-  assert.match(app, /selfGuestJoin\(match, person, draft\.names, \{[^}]*typed \}\)/);
+  assert.match(app, /selfGuestJoin\(match, person, draft\.names, \{[^}]*typed, links \}\)/);
   assert.match(app, /if \(d\.picks\?\.\[i\]\) d\.picks\[i\] = false;/);
   assert.match(app, /d\.picks\?\.splice/);
 });
@@ -105,7 +105,7 @@ test('v342: la pantalla usa el corto y guarda el completo', () => {
 test('v342: demo guarda el completo y recuerda el origen', async () => {
   const m = mem();
   const demo = createDemoStore();
-  demo.key = 'f7c-v343-demo';
+  demo.key = 'f7c-v344-demo';
   demo.setActor({ uid: ORG, name: 'Pablo', role: 'organizer' });
   const a = await demo.addMatch({ date: '2099-03-02', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');
   const b = await demo.addMatch({ date: '2099-03-03', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');
@@ -118,7 +118,7 @@ test('v342: demo guarda el completo y recuerda el origen', async () => {
   demo.setActor({ uid: '', name: '', role: 'player' });
   await demo.selfGuestJoin({ id: b, ...db().matches[b] }, { id: RID, name: 'Mario', holders: [ORG] }, ['Juan Gómez', 'Nico Sosa'], { organizer: { uid: ORG, name: 'Pablo', token: 'tokenPabloFicticio123456' }, typed: ['Nico Sosa'] });
   const res = await demo.loadSelfGuests(RID, ORG);
-  assert.deepEqual(res.meta, { org: { 'Juan Gómez': 'Toto' }, typed: ['Nico Sosa'] });
+  assert.deepEqual({ org: res.meta.org, typed: res.meta.typed }, { org: { 'Juan Gómez': 'Toto' }, typed: ['Nico Sosa'] });
   assert.ok(Object.values(db().players).some((p) => p.matchId === b && p.name === 'Juan Gómez' && p.selfGuest));
 });
 

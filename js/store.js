@@ -106,6 +106,7 @@ import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidA
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
 import { nextWaitOrder } from './waiting.js';
+import { normalizeFriendLists, friendsOf, addFriends as addFriendsMap, removeFriend as removeFriendMap, removeRosterFromFriends, mergeFriendLists, buildPublishedFriends } from './friends.js';
 import { effectiveGuestLimit, freeGuestSlots, guestGroupId, guestLimitFrom, guestPlacement, guestsOfHost, mergeBookNames, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, freeSpotsForGroup, matchCapacityOf, rejectGroupCredits, staleGuestIds, organizerGuestNames, addBookNames, bookId, guestOrganizerOf, foldGuestName, dropNoticeFor, guestSources, guestNickFor, organizerBook, playerBookMeta, playerBookNames, guestBookView, GUEST_BOOK_MAX } from './self-guests.js';
 import { spotPatch, countRepairPatch, realWaitCount, waitTailOf, hasWaiting, nextSelfWaitOrder, isWaitingRow } from './self-signup.js';
 import { canMarkHold, canSelfCancel, isHoldPending, playerCountRepairTarget, isPendingHold, isSelfPending, occupiesSpot, SELF_MATCH_FULL_TEXT, selfDropEntry, selfDropPenalty, selfJoinDenial, SHARE_TOKEN_LOAD_ERROR, SHARE_TOKEN_LOOKUP_MS, SHARE_TOKEN_WAIT_MS, fetchFirestoreRestDocument, fetchFirestoreRestQuery, fetchShareTokenRest, resolveShareTokenAfterWait, shareTokenFromServerSnap, shareTokenSnapshotState, signupLimitFrom, signupLimitRecord, signupRateDecision, withLookupTimeout } from './self-signup.js';
@@ -1230,7 +1231,7 @@ export class LocalStore {
     const { matches: _rows, hasMore, ...historyMeta } = windowed;
     this.listeners.forEach((fn) => fn({
       matches, history, historyMeta, historyHasMore: hasMore === true, historyLoading: false, historyError: '',
-      players, roster, rosterNotes, rosterPlayerNotes, suspensions, suspensionHistory, payBatches, behavior, sanctionPings, dropNotices, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
+      players, roster, rosterNotes, rosterPlayerNotes, rosterFriends: normalizeFriendLists(db.rosterFriends?.[uid]?.lists || {}), suspensions, suspensionHistory, payBatches, behavior, sanctionPings, dropNotices, rosterError: null, organizers, organizersError: null, venues, venuesError: null, prices, pricesError: null,
       credits, creditsError: null, creditsReady: true, playersReady: true, expenses, expensesError: null, compensations, log: logShown, logError: '',
       confirmSeen: Object.entries(db.confirmSeen || {}).filter(([, row]) => row?.seen === true).map(([id]) => id),
       rosterLocks: db.rosterLocks || {},
@@ -2425,6 +2426,11 @@ export class LocalStore {
         db.creditHistory[rid()] = entry;
       }
     }
+    db.rosterFriends ||= {};
+    for (const [owner, docRow] of Object.entries(db.rosterFriends)) {
+      if (!docRow?.lists) continue;
+      db.rosterFriends[owner] = { ownerUid: owner, lists: mergeFriendLists(docRow.lists, keepId, dropId), updatedAt: now };
+    }
     db.rosterNotes ||= {};
     for (const [key, row] of Object.entries(db.rosterNotes)) {
       if (row?.rosterId !== dropId) continue;
@@ -2782,13 +2788,41 @@ export class LocalStore {
       cur.updatedAt = Date.now();
       const contact = ensureContacts(db).roster[id];
       if (contact?.readers) contact.readers = contact.readers.filter((item) => item !== uid);
+      if (db.rosterFriends?.[uid]?.lists) db.rosterFriends[uid] = { ownerUid: uid, lists: removeRosterFromFriends(db.rosterFriends[uid].lists, id), updatedAt: Date.now() };
       this._save(db);
       return;
     }
     delete db.roster[id];
     ensureContacts(db);
     delete db.contacts.roster[id];
+    if (db.rosterFriends) {
+      for (const [owner, docRow] of Object.entries(db.rosterFriends)) {
+        if (docRow?.lists) db.rosterFriends[owner] = { ownerUid: owner, lists: removeRosterFromFriends(docRow.lists, id), updatedAt: Date.now() };
+      }
+    }
     this._save(db);
+  }
+  async addFriends(rosterId, friendIds) {
+    const uid = this.actor?.uid || '';
+    if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
+    const db = this._load();
+    db.rosterFriends ||= {};
+    const lists = addFriendsMap(db.rosterFriends[uid]?.lists || {}, rosterId, friendIds);
+    db.rosterFriends[uid] = { ownerUid: uid, lists, updatedAt: Date.now() };
+    this._save(db);
+    this._emit?.();
+    return lists;
+  }
+  async removeFriend(rosterId, friendId) {
+    const uid = this.actor?.uid || '';
+    if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
+    const db = this._load();
+    db.rosterFriends ||= {};
+    const lists = removeFriendMap(db.rosterFriends[uid]?.lists || {}, rosterId, friendId);
+    db.rosterFriends[uid] = { ownerUid: uid, lists, updatedAt: Date.now() };
+    this._save(db);
+    this._emit?.();
+    return lists;
   }
   async setPhoneShared(target, visible) {
     const db = this._load();
@@ -3055,11 +3089,14 @@ export class LocalStore {
       const roster = Object.entries(db.roster || {}).map(([id, r]) => rosterSeenBy({ ...r, id }, { uid: org, name: '' }));
       const built = organizerBook(db.selfGuestBooks?.[`${rid}__${org}`], organizerGuestNames(all, org, isAutoGuestName).get(rid) || [], guestSources(all, org, isAutoGuestName).get(rid), roster);
       book = built.names;
-      meta = { org: built.org, typed: built.typed };
+      const matches = Object.entries(db.matches || {}).map(([id, m]) => ({ id, ...m }));
+      const suspensions = Object.entries(db.rosterSuspensions || {}).map(([id, s]) => ({ id, ...s }));
+      const pub = buildPublishedFriends(rid, friendsOf(db.rosterFriends?.[org]?.lists, rid), { roster, players: all, matches, suspensions, organizerUid: org, today: todayISO() });
+      meta = { org: built.org, typed: built.typed, friends: pub.friends, taken: pub.taken };
     }
     return { groups, guests, book, meta };
   }
-  async selfGuestJoin(match, person, names, { organizer = null, typed = [] } = {}) {
+  async selfGuestJoin(match, person, names, { organizer = null, typed = [], links = [] } = {}) {
     const rosterId = String(person?.id || '').trim();
     if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
     const clean = (names || []).map((n) => String(n || '').trim().replace(/\s+/g, ' ').slice(0, 60));
@@ -3107,8 +3144,10 @@ export class LocalStore {
     clean.forEach((name, i) => {
       guestLogs.push(selfGuestLogEntry(match, this._venuesOf(db), { guest: { id: `${guestGroupId(match.id, rosterId)}__g${slots[i]}`, name, matchId: match.id }, hostName: String(person?.name || ''), rosterId, type: 'se anotó', detail: onWait ? 'En la lista de espera' : 'Pendiente de confirmación', org: org.uid ? org : null, at: now + i + 1 }));
       const slot = slots[i];
+      const friendId = String(links?.[i] || '').trim();
       db.players[`${guestGroupId(match.id, rosterId)}__g${slot}`] = {
         matchId: match.id, matchDate: match.date, name, selfSignup: true, selfGuest: true, guestSlot: slot,
+        ...(friendId && friendId !== rosterId ? { rosterId: friendId } : {}),
         hostRosterId: rosterId, invitedBy: hostId, invitedByName: String(hostRow?.name || person?.name || '').slice(0, 60),
         waiting: onWait, waitOrder: onWait ? order : null, tentative: !onWait, tentativeAt: onWait ? null : now, rosterAt: onWait ? null : now,
         addedByUid: org.uid || '', addedBy: org.name || '', signedUpWith: org.uid || '', signedUpWithName: org.name || '', shareToken: org.token || '',
@@ -3481,7 +3520,7 @@ export class FirebaseStore {
     this._compUnscoped = false;
     this._named = {};
     this._unsubs = [];
-    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, rosterPlayerNotes: {}, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
+    this.state = { matches: [], players: [], roster: [], rosterNotes: {}, rosterPlayerNotes: {}, rosterFriends: {}, rosterFriendsReady: false, suspensions: [], suspensionHistory: [], payBatches: [], behavior: [], rosterError: null, organizers: [], organizersError: null, venues: [], venuesError: null, confirmations: [], prices: null, pricesError: null, credits: [], creditsError: null, creditsReady: false, playersReady: false, expenses: [], expensesError: null, compensations: [], playerContacts: {}, rosterContacts: {}, rosterRedirects: {}, historyError: '', historyHasMore: false, historyLoading: false, log: [], logError: '', confirmSeen: [], guestMatchError: '', guestShareError: '', rosterWatch: [], rosterCovered: [], rosterDates: [], statsMatches: [], statsPlayers: [], statsLoading: false, statsError: '', rosterReady: false, matchesReady: false, historyReady: false, logReady: false };
     this._noteMoves = new Set();
     this._rosterReady = false;
     this._rosterMap = null;
@@ -5655,6 +5694,8 @@ export class FirebaseStore {
     });
     // v304: las notas siguen escuchándose desde el arranque (112 docs; las usa el reacomodo tras unir fichas).
     if (uid) this._listenRosterNotes();
+    // v344: lista privada de amigos del organizador (1 documento por organizador).
+    if (uid) this._listenRosterFriends();
 
     // v304: gastos: solo Estadísticas los muestra; se escuchan al entrar ahí (ensureData).
     if (uid && this._lazyWanted.has('expenses')) this._listenExpenses();
@@ -6190,6 +6231,7 @@ export class FirebaseStore {
       roster,
       rosterNotes: this.state.rosterNotes || {},
       rosterPlayerNotes: this.state.rosterPlayerNotes || {},
+      rosterFriends: this.state.rosterFriends || {},
       players,
     };
   }
@@ -9015,6 +9057,39 @@ export class FirebaseStore {
     await deleteDoc(doc(this.db, 'behavior', docId));
     await this._appendLogs([behaviorDeleteLog(this._actor(), person || { name: '' }, row)]);
   }
+  _listenRosterFriends() {
+    const uid = this.actor?.uid || '';
+    if (!this.fs || !uid || this._guest) return;
+    const { doc, onSnapshot } = this.fs;
+    const un = onSnapshot(doc(this.db, 'rosterFriends', uid), (snap) => {
+      this.state.rosterFriends = snap.exists() ? normalizeFriendLists(snap.data()?.lists || {}) : {};
+      this.state.rosterFriendsReady = true;
+      this._emit();
+    }, () => {
+      this.state.rosterFriends = {};
+      this.state.rosterFriendsReady = true;
+      this._emit();
+    });
+    this._swap('roster-friends', un);
+  }
+  async _saveRosterFriends(next) {
+    const uid = this.actor?.uid || '';
+    if (!uid) throw Object.assign(new Error('No hay sesión'), { code: 'permission-denied' });
+    const { doc, setDoc } = this.fs;
+    const lists = normalizeFriendLists(next);
+    await setDoc(doc(this.db, 'rosterFriends', uid), { ownerUid: uid, lists, updatedAt: Date.now() });
+    this.state.rosterFriends = lists;
+    this.state.rosterFriendsReady = true;
+    this._emit();
+    void this.syncGuestBooks();
+    return lists;
+  }
+  async addFriends(rosterId, friendIds) {
+    return this._saveRosterFriends(addFriendsMap(this.state.rosterFriends || {}, rosterId, friendIds));
+  }
+  async removeFriend(rosterId, friendId) {
+    return this._saveRosterFriends(removeFriendMap(this.state.rosterFriends || {}, rosterId, friendId));
+  }
   async deleteRoster(id) {
     const cur = (this.state.roster || []).find((row) => row.id === id);
     const uid = this.actor?.uid || '';
@@ -9034,6 +9109,10 @@ export class FirebaseStore {
         try { await updateDoc(doc(this.db, 'rosterContacts', id), { readers: contact.readers.filter((item) => item !== uid) }); }
         catch (e) { if (e?.code !== 'permission-denied') throw e; }
       }
+      const nextFriends = removeRosterFromFriends(this.state.rosterFriends || {}, id);
+      if (JSON.stringify(nextFriends) !== JSON.stringify(this.state.rosterFriends || {})) {
+        await this._saveRosterFriends(nextFriends).catch(() => {});
+      }
       return;
     }
     const { doc, writeBatch } = this.fs;
@@ -9041,7 +9120,16 @@ export class FirebaseStore {
     batch.delete(doc(this.db, 'roster', id));
     batch.set(doc(this.db, 'rosterDeletes', id), { deletedAt: Date.now() });
     if (this._contactsLive) batch.delete(doc(this.db, 'rosterContacts', id));
+    const prevFriends = this.state.rosterFriends || {};
+    const nextFriends = removeRosterFromFriends(prevFriends, id);
+    if (uid && JSON.stringify(nextFriends) !== JSON.stringify(prevFriends)) {
+      batch.set(doc(this.db, 'rosterFriends', uid), { ownerUid: uid, lists: nextFriends, updatedAt: Date.now() });
+    }
     await batch.commit();
+    if (uid && JSON.stringify(nextFriends) !== JSON.stringify(prevFriends)) {
+      this.state.rosterFriends = nextFriends;
+      void this.syncGuestBooks();
+    }
     this._evictCachedRosterId(id);
   }
 
@@ -9291,7 +9379,16 @@ export class FirebaseStore {
         countedInMerge.add(matchId);
       }
     }
+    const prevFriends = this.state.rosterFriends || {};
+    const nextFriends = mergeFriendLists(prevFriends, keepId, dropId);
+    if (uid && JSON.stringify(nextFriends) !== JSON.stringify(prevFriends)) {
+      batch.set(doc(this.db, 'rosterFriends', uid), { ownerUid: uid, lists: nextFriends, updatedAt: now });
+    }
     await batch.commit();
+    if (uid && JSON.stringify(nextFriends) !== JSON.stringify(prevFriends)) {
+      this.state.rosterFriends = nextFriends;
+      void this.syncGuestBooks();
+    }
     this._evictCachedRosterId(dropId);
     for (const { matchId, fromPlayerId } of plan.teamReplaces) {
       if (countedInMerge.has(matchId)) continue;
@@ -9989,12 +10086,24 @@ export class FirebaseStore {
       for (const { id, row } of rows) if (row && row.matchId === matchId && row.invitedBy === host.id) guests.push({ id, ...row });
     }));
     let book = [];
-    let meta = { org: {}, typed: [] };
+    let meta = { org: {}, typed: [], friends: {}, taken: {} };
     const org = String(organizerUid || this._shareOrgUid || this.state.shareOrganizer?.uid || '').trim();
     if (org) {
       const b = await this._sgRead('selfGuestBooks', rid + '__' + org);
       book = Array.isArray(b?.names) ? b.names.filter((n) => typeof n === 'string') : [];
-      meta = { org: b?.org && typeof b.org === 'object' ? b.org : {}, typed: Array.isArray(b?.typed) ? b.typed : [] };
+      const rawFriends = b?.friends && typeof b.friends === 'object' ? { ...b.friends } : {};
+      const fids = Object.keys(rawFriends);
+      if (fids.length && this.fs?.getDoc) {
+        const { doc, getDoc } = this.fs;
+        await Promise.all(fids.map(async (fid) => {
+          try {
+            const snap = await getDoc(doc(this.db, 'suspendFlags', suspendFlagId(fid, org)));
+            if (snap.exists()) delete rawFriends[fid];
+          } catch { /* sin señal: se mantiene lo publicado por el organizador */ }
+        }));
+      }
+      const rawTaken = b?.taken && typeof b.taken === 'object' ? b.taken : {};
+      meta = { org: b?.org && typeof b.org === 'object' ? b.org : {}, typed: Array.isArray(b?.typed) ? b.typed : [], friends: rawFriends, taken: rawTaken };
     }
     if (org) {
       // v343: una fila con otro nombre de alguien que ya está en el libro no lo mueve.
@@ -10053,7 +10162,7 @@ export class FirebaseStore {
       }, () => { if ((this.state.selfGuests || []).some((x) => x.id === g.id)) onChange(); }));
     }
   }
-  _sgGuestRow({ match, hostId, rosterId, slot, index, name, hostRow, org, placement, waitOrder, linkKey, now, at }) {
+  _sgGuestRow({ match, hostId, rosterId, friendRosterId = '', slot, index, name, hostRow, org, placement, waitOrder, linkKey, now, at }) {
     const access = playerAccess(match);
     const onWait = placement === 'waiting';
     const row = {
@@ -10089,6 +10198,8 @@ export class FirebaseStore {
       sgAt: at,
       sgI: index,
     };
+    const fid = String(friendRosterId || '').trim();
+    if (fid && fid !== rosterId) row.rosterId = fid;
     if (linkKey) { row.linkKey = linkKey; row.selfKey = linkKey; }
     return row;
   }
@@ -10141,7 +10252,7 @@ export class FirebaseStore {
    * v334: anota invitados desde el link. Si el anfitrión todavía no está en el partido,
    * se anota junto con ellos en el mismo lote.
    */
-  async selfGuestJoin(match, person, names, { organizer = null, typed = [] } = {}) {
+  async selfGuestJoin(match, person, names, { organizer = null, typed = [], links = [] } = {}) {
     if (this.actor?.uid) throw Object.assign(new Error('Abrí tu link de Autoservicio para anotar invitados.'), { code: 'no-link' });
     const rosterId = String(person?.id || '').trim();
     if (!rosterId) throw Object.assign(new Error('No tiene ficha.'), { code: 'no-roster' });
@@ -10192,7 +10303,7 @@ export class FirebaseStore {
     const linkKey = this._guestLinkKey();
     let hostRow = host;
     let sentAt = Date.now();
-    const send = async (where, withLogs = true) => {
+    const send = async (where, withLogs = true, withLinks = true) => {
       const now = Date.now();
       sentAt = now;
       const at = serverTimestamp();
@@ -10218,7 +10329,7 @@ export class FirebaseStore {
       const chg = clean.map((name, i) => {
         const slot = slots[i];
         const id = gid + '__g' + slot;
-        const row = this._sgGuestRow({ match, hostId, rosterId, slot, index: i, name, hostRow, org, placement: where, waitOrder: order + i, linkKey, now, at });
+        const row = this._sgGuestRow({ match, hostId, rosterId, friendRosterId: withLinks ? (links?.[i] || '') : '', slot, index: i, name, hostRow, org, placement: where, waitOrder: order + i, linkKey, now, at });
         batch.set(doc(this.db, 'players', id), row);
         if (withLogs) batch.set(doc(this.db, 'log', rid()), selfGuestLogEntry(match, this.state.venues, {
           guest: { id, ...row }, hostName: String(person?.name || hostRow?.name || ''), rosterId, type: 'se anotó',
@@ -10241,9 +10352,12 @@ export class FirebaseStore {
       await batch.commit();
     };
     const sendSafe = async (where) => {
-      try { await send(where, true); } catch (error) {
+      try { await send(where, true, true); } catch (error) {
         if (!permissionDenied(error)) throw error;
-        await send(where, false);
+        try { await send(where, false, true); } catch (err2) {
+          if (!permissionDenied(err2) || !(links || []).some(Boolean)) throw err2;
+          await send(where, false, false);
+        }
       }
     };
     try {
@@ -10549,7 +10663,9 @@ export class FirebaseStore {
   async _gbWrite(rows, uid) {
     const { doc, runTransaction } = this.fs;
     const storeKey = 'f7c-gb3-seen-' + uid;
+    const frKey = 'f7c-gb4-fr-' + uid;
     const seen = this._gbStore(storeKey) || {};
+    const seenFr = this._gbStore(frKey) || {};
     const rosterList = this.state.roster || [];
     const roster = new Map(rosterList.map((r) => [r.id, r]));
     const admin = this.actor?.role === 'admin' || this.actor?.isAdmin === true;
@@ -10564,7 +10680,11 @@ export class FirebaseStore {
       prior.set(rid, mine);
     }
     const sources = guestSources(rows, uid, isAutoGuestName, prior);
-    for (const [rid, mine] of sources) {
+    const friendLists = this.state.rosterFriends || {};
+    const allRids = new Set([...sources.keys(), ...Object.keys(friendLists), ...Object.keys(seenFr)]);
+    const today = todayISO();
+    for (const rid of allRids) {
+      const mine = sources.get(rid) || new Map();
       if (this.actor?.uid !== uid) return;
       const person = roster.get(rid);
       if (!person || !/^[A-Za-z0-9]{16,80}$/.test(rid)) continue;
@@ -10599,6 +10719,13 @@ export class FirebaseStore {
         }
         entries.push(e);
       }
+      const pub = buildPublishedFriends(rid, friendsOf(friendLists, rid), {
+        roster: rosterList, players: this.state.players || [], matches: this.state.matches || [],
+        suspensions: this.state.suspensions || [], organizerUid: uid, today,
+      });
+      const hasPub = Object.keys(pub.friends).length > 0;
+      const fSig = hasPub ? JSON.stringify([pub.friends, pub.taken]) : '';
+      if (fSig !== (seenFr[rid] || '')) dirty = true;
       if (!dirty) continue;
       const ref = doc(this.db, 'selfGuestBooks', bookId(rid, uid));
       const lk = this.rosterLinkKey(rid);
@@ -10610,11 +10737,15 @@ export class FirebaseStore {
         const next = meta ? meta.names : addBookNames(before, names);
         const key = lk || prev?.linkKey || '';
         const sameMeta = !meta || (JSON.stringify(Object.entries(meta.org).sort()) === JSON.stringify(Object.entries(prev?.org || {}).sort())
-          && JSON.stringify(meta.typed) === JSON.stringify(prev?.typed || []));
+          && JSON.stringify(meta.typed) === JSON.stringify(prev?.typed || [])
+          && JSON.stringify(pub.friends) === JSON.stringify(prev?.friends || {})
+          && JSON.stringify(pub.taken) === JSON.stringify(prev?.taken || {}));
         if (prev && sameMeta && JSON.stringify(next) === JSON.stringify(before) && (!key || prev.linkKey === key)) return;
         const extra = {};
         if (meta && Object.keys(meta.org).length) extra.org = meta.org;
         if (meta?.typed.length) extra.typed = meta.typed;
+        if (withMeta && hasPub) extra.friends = pub.friends;
+        if (withMeta && Object.keys(pub.taken).length) extra.taken = pub.taken;
         tx.set(ref, { rosterId: rid, organizerUid: uid, shareToken: String(prev?.shareToken || ''), names: next, updatedAt: Date.now(), ...(key ? { linkKey: key } : {}), ...extra });
       });
       try {
@@ -10638,8 +10769,10 @@ export class FirebaseStore {
       // Reglas anteriores: no se marca como migrado y sigue como v341.
       if (this._gbMetaOff) { await this._gbLegacyWrite(uid); return; }
       const now = new Set(names.map(foldGuestName));
-      seen[rid] = entries.sort((x, y) => (now.has(foldGuestName(y.n)) - now.has(foldGuestName(x.n))) || (y.a || 0) - (x.a || 0)).slice(0, GUEST_BOOK_MAX * 2);
+      if (entries.length) seen[rid] = entries.sort((x, y) => (now.has(foldGuestName(y.n)) - now.has(foldGuestName(x.n))) || (y.a || 0) - (x.a || 0)).slice(0, GUEST_BOOK_MAX * 2);
       this._gbStore(storeKey, seen);
+      if (fSig) seenFr[rid] = fSig; else delete seenFr[rid];
+      this._gbStore(frKey, seenFr);
     }
   }
   /** v342: mientras sigan las reglas de v341, el libro se lleva como en v341. */
