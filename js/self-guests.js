@@ -452,7 +452,22 @@ export function bookMeta(doc) {
     typed.add(k);
     if (!typedAs.has(k)) typedAs.set(k, cleanGuestName(t));
   }
-  return { org, typed, alias, typedAs };
+  const friends = new Map();
+  const rawFriends = doc?.friends && typeof doc.friends === 'object' && !Array.isArray(doc.friends) ? doc.friends : {};
+  for (const [id, entry] of Object.entries(rawFriends)) {
+    const fid = clean(id);
+    const name = cleanGuestName(entry?.n);
+    if (!fid || !name) continue;
+    friends.set(fid, { id: fid, name, nick: clean(entry?.k).slice(0, 40) });
+  }
+  const taken = new Map();
+  const rawTaken = doc?.taken && typeof doc.taken === 'object' && !Array.isArray(doc.taken) ? doc.taken : {};
+  for (const [mid, ids] of Object.entries(rawTaken)) {
+    if (!mid || !Array.isArray(ids)) continue;
+    const set = new Set(ids.map((x) => clean(x)).filter(Boolean));
+    if (set.size) taken.set(mid, set);
+  }
+  return { org, typed, alias, typedAs, friends, taken };
 }
 
 /** v343: separa la aclaración entre paréntesis o corchetes del nombre. */
@@ -517,7 +532,7 @@ export function guestSources(players, organizerUid, isAuto = () => false, prior 
     const key = foldGuestName(name);
     const prev = mine.get(key);
     const at = Number(g.createdAt) || 0;
-    if (g.selfGuest === true) {
+    if (g.selfGuest === true && !String(g.rosterId || '').trim()) {
       if (!prev) mine.set(key, { name, typed: true, row: null, at, self: at });
       else if (prev.typed) { prev.self = Math.max(prev.self || 0, at); prev.at = Math.min(prev.at, at); }
       else if (at < prev.at) mine.set(key, { name: prev.name, typed: true, row: null, at, self: Math.max(prev.self || 0, at) });
@@ -728,6 +743,8 @@ export function playerBookMeta(prev, names, typedNow) {
   }
   const out = {};
   if (prev?.org && typeof prev.org === 'object') out.org = prev.org;
+  if (prev?.friends && typeof prev.friends === 'object') out.friends = prev.friends;
+  if (prev?.taken && typeof prev.taken === 'object') out.taken = prev.taken;
   if (typed.length) out.typed = typed;
   return out;
 }
@@ -747,7 +764,7 @@ export function guestBookView(book, doc, rows = []) {
   const meta = bookMeta(doc);
   const people = new Map();
   const keyMap = new Map();
-  const add = (name, row) => {
+  const add = (name, row, friend = null) => {
     const k0 = foldGuestName(name);
     if (!k0) return null;
     const k = keyMap.get(k0) || meta.alias.get(k0) || k0;
@@ -755,21 +772,29 @@ export function guestBookView(book, doc, rows = []) {
     if (!p) {
       const o = meta.org.get(k);
       const typed = meta.typed.has(k);
-      const full = o?.name || cleanGuestName(name);
-      const e = guestEntry(full, meta, row);
-      p = { key: k, name: full, shown: typed ? (meta.typedAs.get(k) || full) : full, nick: e.nick || '', short: e.short, typed, apart: !!o?.apart, aliases: new Set([full, ...(o?.aliases || [])]), inBook: false };
+      const full = friend?.name || o?.name || cleanGuestName(name);
+      const e = friend ? { name: full, nick: friend.nick || '', short: !typed } : guestEntry(full, meta, row);
+      p = { key: k, name: full, shown: typed ? (meta.typedAs.get(k) || full) : full, nick: e.nick || '', short: e.short, typed, apart: !!o?.apart, rosterId: friend?.id || '', aliases: new Set([full, ...(o?.aliases || [])]), inBook: false };
       people.set(k, p);
       for (const a of p.aliases) keyMap.set(foldGuestName(a), k);
       keyMap.set(k, k);
     }
     p.aliases.add(cleanGuestName(name));
     keyMap.set(k0, k);
+    if (friend) {
+      if (!p.rosterId) p.rosterId = friend.id;
+      if (!p.typed) {
+        p.short = true;
+        if (friend.nick && !p.nick) p.nick = friend.nick;
+      }
+    }
     if (row && !p.short && !p.typed && row.selfGuest !== true && row.invitedBy) { p.short = true; p.nick = clean(row.shortName); }
     return p;
   };
   const rowBy = new Map();
   for (const r of rows || []) { const k = foldGuestName(r?.name); if (k && !rowBy.has(k)) rowBy.set(k, r); }
   for (const n of book || []) { const p = add(n, rowBy.get(foldGuestName(n))); if (p) p.inBook = true; }
+  for (const f of meta.friends.values()) { const p = add(f.name, rowBy.get(foldGuestName(f.name)), f); if (p) p.inBook = true; }
   for (const r of rows || []) add(r.name, r);
 
   const byBase = new Map();
@@ -782,6 +807,8 @@ export function guestBookView(book, doc, rows = []) {
     if (group.length < 2 || group.some((p) => p.apart)) continue;
     const notes = new Set(group.flatMap((p) => [...p.aliases].map((a) => noteKey(a).note)).filter(Boolean));
     if (notes.size > 1) continue;
+    const distinctCards = new Set(group.map((p) => p.rosterId).filter(Boolean));
+    if (distinctCards.size > 1) continue;
     const typedOnes = group.filter((p) => p.typed);
     if (typedOnes.length > 1) continue;
     if (!group.some((p) => p.short) && typedOnes.length) continue;
@@ -791,6 +818,7 @@ export function guestBookView(book, doc, rows = []) {
       keyMap.set(o.key, head.key);
       if (o.inBook) head.inBook = true;
       if (!head.nick && o.nick) head.nick = o.nick;
+      if (!head.rosterId && o.rosterId) head.rosterId = o.rosterId;
       if (o.short) head.short = true;
       people.delete(o.key);
     }
@@ -799,8 +827,21 @@ export function guestBookView(book, doc, rows = []) {
   for (const p of people.values()) keyMap.set(foldGuestName(p.shown), p.key);
   const keyOf = (name) => { const k = foldGuestName(name?.name ?? name); return keyMap.get(k) || meta.alias.get(k) || k; };
   const list = [...people.values()];
+  const takenNamesFor = (matchId) => {
+    const ids = meta.taken.get(String(matchId || ''));
+    if (!ids?.size) return [];
+    const out = [];
+    for (const fid of ids) {
+      const f = meta.friends.get(fid);
+      if (f?.name) out.push(f.name);
+    }
+    return out;
+  };
   return {
     meta, people, keyOf,
+    hasFriends: meta.friends.size > 0,
+    rosterIdOf: (name) => people.get(keyOf(name))?.rosterId || '',
+    takenNamesFor,
     book: list.filter((p) => p.inBook).map((p) => (p.typed ? p.shown : p.name)),
     aliasesOf: (name) => [...(people.get(keyOf(name))?.aliases || [])],
     entries: list.map((p) => ({ key: p.key, name: p.typed ? p.shown : p.name, nick: p.nick, short: p.short })),

@@ -1275,7 +1275,10 @@ service cloud.firestore {
           && nx.matchDate == d.matchDate && nx.get('linkKey', '') == d.get('linkKey', '');
     }
     function sgShapeOk(d) {
-      return d.keys().hasOnly(['matchId', 'matchDate', 'name', 'selfSignup', 'selfGuest', 'guestSlot', 'hostRosterId', 'invitedBy', 'invitedByName', 'waiting', 'tentative', 'addedByUid', 'addedBy', 'shareToken', 'createdAt', 'updatedAt', 'viewers', 'adders', 'signedUpWith', 'signedUpWithName', 'linkKey', 'confirmToken', 'waitOrder', 'tentativeAt', 'rosterAt', 'phone', 'hasPhone', 'phoneKey', 'phoneOwnerUid', 'phoneShared', 'sgAt', 'sgI', 'selfKey'])
+      return d.keys().hasOnly(['matchId', 'matchDate', 'name', 'selfSignup', 'selfGuest', 'guestSlot', 'hostRosterId', 'invitedBy', 'invitedByName', 'waiting', 'tentative', 'addedByUid', 'addedBy', 'shareToken', 'createdAt', 'updatedAt', 'viewers', 'adders', 'signedUpWith', 'signedUpWithName', 'linkKey', 'confirmToken', 'waitOrder', 'tentativeAt', 'rosterAt', 'phone', 'hasPhone', 'phoneKey', 'phoneOwnerUid', 'phoneShared', 'sgAt', 'sgI', 'selfKey', 'rosterId'])
+          && (!('rosterId' in d) || (d.rosterId is string && d.rosterId.size() >= 16 && d.rosterId.size() <= 80 && d.rosterId != d.hostRosterId
+              && exists(/databases/$(database)/documents/selfGuestBooks/$(d.hostRosterId + '__' + d.addedByUid))
+              && d.rosterId in get(/databases/$(database)/documents/selfGuestBooks/$(d.hostRosterId + '__' + d.addedByUid)).data.get('friends', {})))
           && (!('selfKey' in d) || d.selfKey == d.get('linkKey', ''))
           && d.selfSignup == true && d.selfGuest == true
           && d.guestSlot is int && d.guestSlot >= 1 && d.guestSlot <= 20
@@ -2152,6 +2155,18 @@ service cloud.firestore {
           && notesOk(d.notes)
           && (!('playerNote' in d) || (d.playerNote is string && d.playerNote.size() <= 400));
     }
+    // v344: lista privada de amigos por organizador (un documento por organizador).
+    match /rosterFriends/{ownerUid} {
+      allow read, write: if isAdmin();
+      allow get: if isActiveStaff() && ownerUid == request.auth.uid;
+      allow create, update: if isActiveStaff() && ownerUid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['ownerUid', 'lists', 'updatedAt'])
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.lists is map
+          && request.resource.data.updatedAt is number;
+      allow delete: if isActiveStaff() && ownerUid == request.auth.uid;
+    }
+
     match /rosterNotes/{noteId} {
       // Backup, carga y reset. Va primero: si es admin, no se evalúa notesOk.
       allow read, write: if isAdmin();
@@ -2829,19 +2844,23 @@ service cloud.firestore {
           && isAdder(matchData(d.matchId));
     }
 
-    // v342: org (invitados del organizador y su apodo) y typed (nombres escritos por el jugador).
+    // v342/v344: org, typed, friends (amigos publicados sin teléfono) y taken (amigos ya anotados por partido).
     function gbMeta(d) {
       return d.get('org', {}) is map && d.get('org', {}).size() <= 40
-          && d.get('typed', []) is list && d.get('typed', []).size() <= 40;
+          && d.get('typed', []) is list && d.get('typed', []).size() <= 40
+          && d.get('friends', {}) is map && d.get('friends', {}).size() <= 100
+          && d.get('taken', {}) is map && d.get('taken', {}).size() <= 60;
     }
     // v334: nombres de invitados que llevó este jugador con este organizador. Solo nombres.
     match /selfGuestBooks/{bid} {
       allow get: if guestRosterBase(resource.data.rosterId) && !linkLocked(resource.data.rosterId);
       allow list: if resource.data.linkKey == linkKeyOf(resource.data.rosterId) && resource.data.rosterId is string;
       allow create, update: if !signedIn()
-          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed'])
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed', 'friends', 'taken'])
           && gbMeta(request.resource.data)
           && (!('org' in request.resource.data) || (resource != null && request.resource.data.org == resource.data.get('org', {})))
+          && (!('friends' in request.resource.data) || (resource != null && request.resource.data.friends == resource.data.get('friends', {})))
+          && (!('taken' in request.resource.data) || (resource != null && request.resource.data.taken == resource.data.get('taken', {})))
           && bid == request.resource.data.rosterId + '__' + request.resource.data.organizerUid
           && guestRoster(request.resource.data.rosterId)
           && (!linkLocked(request.resource.data.rosterId) || request.resource.data.get('linkKey', '') == linkKeyOf(request.resource.data.rosterId))
@@ -2852,7 +2871,7 @@ service cloud.firestore {
       allow get: if isActiveStaff() && bid.size() > request.auth.uid.size() + 2
           && bid[bid.size() - request.auth.uid.size() - 2:bid.size()] == '__' + request.auth.uid;
       allow create, update: if linkResetter(request.resource.data.rosterId)
-          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed'])
+          && request.resource.data.keys().hasOnly(['rosterId', 'organizerUid', 'names', 'updatedAt', 'shareToken', 'linkKey', 'org', 'typed', 'friends', 'taken'])
           && gbMeta(request.resource.data)
           && guestRosterBase(request.resource.data.rosterId)
           && request.resource.data.organizerUid == request.auth.uid

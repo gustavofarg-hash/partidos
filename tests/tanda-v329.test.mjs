@@ -128,5 +128,5 @@ test('la app pasa los días compensados (compensations) a los cálculos de deuda
   assert.match(app, /compensatedDates,\n  \};/);
   assert.equal((app.match(/debtOwedTo\(other, me/g) || []).length, 2);
   assert.match(app, /debtOwnerRows\(other, match, owed, compensatedDateSet\(\)\)/);
-  assert.match(app, /const APP_VERSION = 'f7c-v343'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v345'/);
 });

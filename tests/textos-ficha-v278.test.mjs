@@ -8,7 +8,7 @@ const section = app.slice(app.indexOf('function partidosSection'), app.indexOf('
 
 test('el bloque de anotarlo se titula «Próximos partidos:» con la ayuda nueva', () => {
   assert.match(section, /<h2>Próximos partidos:<\/h2>/);
-  assert.ok(section.includes('<p class="hint">Para anotarlo marcá los partidos y al final tocá el botón Anotar. Si el partido está completo lo agrega a la lista de espera.</p>'));
+  assert.ok(!section.includes('Para anotarlo marcá los partidos y al final tocá el botón Anotar'));
   assert.doesNotMatch(section, /<h2>Partidos<\/h2>/);
   assert.doesNotMatch(app, /Elegí los próximos y anotalo de una/);
 });

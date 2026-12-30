@@ -260,3 +260,22 @@ export function planAutoDropPayment({
 
   return { totalPaid, toApply, surplus, paymentInput, creditPlan };
 }
+
+/**
+ * v345: partidos donde la baja automática sacó a un titular (ocupaba lugar), así que
+ * quedó un lugar libre. Se ordenan por hora. Una entrada por partido.
+ */
+export function freedSpotsAfterAutoDrop(droppedTargets = []) {
+  const out = [];
+  const seen = new Set();
+  for (const item of droppedTargets || []) {
+    const row = item?.player;
+    const matchId = String(row?.matchId || item?.match?.id || '');
+    if (!row || !matchId || seen.has(matchId)) continue;
+    if (row.waiting === true || row.noPlay === true) continue;
+    seen.add(matchId);
+    out.push({ matchId, playerId: String(row.id || ''), time: String(item?.match?.time || '') });
+  }
+  out.sort((a, b) => a.time.localeCompare(b.time) || a.matchId.localeCompare(b.matchId));
+  return out;
+}
