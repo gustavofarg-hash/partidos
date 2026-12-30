@@ -47,10 +47,10 @@ const helpers = new Function('app', 'isAutoGuestName', 'shownName', 'paidAmountT
   return { guestScheduledWithWhatsApp, rejectCreditBeneficiary, rejectHostAskText };
 `)(state, isAutoGuestName, (p) => p.name, paidAmountToCredit, joinNames);
 
-test('versión f7c-v343', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v343'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v343'/);
-  assert.match(read('index.html'), /f7c-v343/);
+test('versión f7c-v345', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v345'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v345'/);
+  assert.match(read('index.html'), /f7c-v345/);
 });
 
 test('invitado agendado con WhatsApp: ficha con teléfono y no automático', () => {

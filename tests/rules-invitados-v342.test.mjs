@@ -102,7 +102,7 @@ test('v342: cliente nuevo con reglas nuevas', { skip }, async () => {
   assert.deepEqual(b.org, { 'Juan Gómez': 'Toto' });
   assert.deepEqual(b.typed, ['Nico Sosa']);
   const seen = await s.loadSelfGuests(R, ORG);
-  assert.deepEqual(seen.meta, { org: { 'Juan Gómez': 'Toto' }, typed: ['Nico Sosa'] });
+  assert.deepEqual({ org: seen.meta.org, typed: seen.meta.typed }, { org: { 'Juan Gómez': 'Toto' }, typed: ['Nico Sosa'] });
   assert.deepEqual(seen.guests.map((g) => g.name).sort(), ['Juan Gómez', 'Nico Sosa']);
   await env.cleanup();
 });

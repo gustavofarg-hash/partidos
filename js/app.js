@@ -3,7 +3,8 @@ import * as appConfig from '../config.js';
 import { createStore, moveDestinationMatches, planMoveToOtherMatch } from './store.js';
 import { usageLevel, usageSummary, usageTotals, writeFailureText } from './usage.js';
 import { ORG_COLORS, missingOrgColors, orgColorAttrs, orgColorFor, orgColorMap, orgColorRecord } from './org-colors.js';
-import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames, guestEntry, guestLabels, guestBookView } from './self-guests.js';
+import { effectiveGuestLimit, guestLimitFrom, guestsOfHost, GUEST_BRAKE_TEXT, GUEST_LIMIT_TEXT, GUEST_NAME_REQUIRED_TEXT, alreadyInMatchNames, freeSpotsForGroup, groupNoticeText, guestSignupLabel, laterGuestLabel, dropNoticeText, guestPickList, GUEST_PICK_TITLE, guestPickAvailable, createGuestPickTap, joinNames, guestEntry, guestLabels, guestBookView, foldGuestName } from './self-guests.js';
+import { friendsOf, searchFriendCandidates } from './friends.js';
 import { confirmedLabel, countRepairPatch } from './self-signup.js';
 import { confirmedTitular, SELF_PAY_DEFAULTS, SELF_PAY_KEYS, SELF_PAY_LABELS, selfPayLines, selfPayShowFrom } from './self-pay.js';
 import { firstEligibleWaiting, OVERLAP_ORGANIZER_TEXT } from './overlap.js';
@@ -68,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v343';
+const APP_VERSION = 'f7c-v345';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3743,10 +3744,12 @@ function promoteToMatch(m, player, disabled) {
   const cap = capOf(m);
   if (playersOf(m.id).length >= cap) return;
   const job = (async () => {
-    await app.store.promoteFromWaiting(player.id);
+    const res = await app.store.promoteFromWaiting(player.id);
     const taken = await applyAutoCredit(player.id);
     toast(taken > 0 ? `${player.name} pasó al partido. Se usó ${formatARS(taken)} del saldo.` : `${player.name} pasó al partido`);
     await offerPromotionWhatsApp(player, m);
+    // v345: si la baja automática lo sacó de otro partido como titular, preguntar por ese lugar.
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   })();
   return run(job);
 }
@@ -3825,6 +3828,45 @@ async function offerCancelWhatsApp(match) {
     <p class="hint">Cada Avisar abre WhatsApp con el mensaje. No se manda solo y no incluye el link para confirmar.</p>
     <ul class="remind-list" id="cancel-links">${rows}</ul>
     <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
+}
+
+/**
+ * v345: si al subir a alguien de la lista de espera la baja automática («Al subirlo al
+ * partido bajarlo automáticamente de estos partidos») lo sacó como titular de otro
+ * partido, ese lugar se ofrece igual que en una baja manual: se pregunta si subir al
+ * primero de la lista de espera de ese partido y, si sí, se sube y se ofrece el mismo
+ * aviso por WhatsApp. Se pregunta recién después de terminar el aviso del que subió.
+ * Cadena: si el que sube así también se baja solo de otro partido, se vuelve a preguntar.
+ * Cada partido se pregunta una sola vez por cadena (sin ciclos ni repetidos).
+ */
+async function offerPromotionsAfterAutoDrop(res, asked = new Set()) {
+  const freed = Array.isArray(res?.freed) ? res.freed : [];
+  for (const item of freed) {
+    const matchId = String(item?.matchId || '');
+    if (!matchId || asked.has(matchId)) continue;
+    asked.add(matchId);
+    const m = matchById(matchId) || knownMatches().find((x) => x.id === matchId);
+    if (!m || m.cancelled === true || matchAlreadyPlayed(m) || !canAdd(m, actor().uid)) continue;
+    const top = firstEligibleWaiting({
+      match: m,
+      waiting: waitingOf(m.id),
+      players: app.players,
+      matches: knownMatches(),
+      roster: app.roster,
+    });
+    if (!top || playersOf(m.id).length >= capOf(m)) continue;
+    const promote = await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`);
+    if (!promote) continue;
+    try {
+      const next = await app.store.promoteFromWaiting(top.id);
+      await applyAutoCredit(top.id);
+      toast(`${top.name} pasó al partido`);
+      await offerPromotionWhatsApp(top, m);
+      await offerPromotionsAfterAutoDrop(next, asked);
+    } catch (error) {
+      toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
+    }
+  }
 }
 
 async function offerPromotionWhatsApp(player, match) {
@@ -4410,10 +4452,11 @@ async function offerPromotionAfterMove(fromId, moved) {
   const promote = await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`);
   if (!promote) return;
   try {
-    await app.store.promoteFromWaiting(top.id);
+    const res = await app.store.promoteFromWaiting(top.id);
     await applyAutoCredit(top.id);
     await offerPromotionWhatsApp(top, m);
     toast(`${top.name} pasó al partido`);
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   } catch (error) {
     toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
   }
@@ -7724,6 +7767,7 @@ function renderProfile(id) {
           ? `<button type="button" class="btn profile-wa" id="profile-wa" disabled>${ICON.wa}${esc(PRIVATE_WA_TEXT)}</button>`
           : `<button type="button" class="btn profile-add-phone" id="profile-add-phone"${own ? '' : ' disabled'}>Cargar WhatsApp</button>`}
       ${partidosSection(person)}
+      ${friendsSection(person)}
       <section class="profile-block">
         <h2>Nivel de juego</h2>
         <div class="stepper">
@@ -7889,6 +7933,7 @@ function renderProfile(id) {
     saveProfile(person.id, { positions: POSITIONS.filter((item) => next.has(item)) });
   };
   bindPartidos(person);
+  bindFriends(person);
 }
 
 /** v245: organizadores que suspendieron al jugador del link (vacío con sesión). */
@@ -8449,7 +8494,6 @@ function partidosSection(person) {
   const empty = rows.length ? '' : '<p class="empty-wait" id="signup-empty">No hay partidos próximos.</p>';
   return `<section class="profile-block" id="partidos">
     <h2>Próximos partidos:</h2>
-    <p class="hint">Para anotarlo marcá los partidos y al final tocá el botón Anotar. Si el partido está completo lo agrega a la lista de espera.</p>
     ${activeSuspensions(app.suspensions, person.id).some((row) => row.ownerUid === actor().uid) ? `<p class="hint" id="signup-suspended">${esc(SUSPENDED_TEXT)}</p>` : ''}
     <ul class="slots" id="signup-list">${rows.join('')}</ul>
     ${empty}
@@ -8463,6 +8507,121 @@ function signupButtonLabel(count) {
   return `Anotar en ${count} partidos`;
 }
 
+/* ---------- v344: sección Amigos en el perfil del jugador ---------- */
+function friendsSection(person) {
+  if (!actor().uid || !rosterHeldBy(person, actor())) return '';
+  const mine = rosterForOrganizer(app.roster, actor());
+  const byId = new Map(mine.map((p) => [p.id, p]));
+  const ids = friendsOf(app.rosterFriends, person.id);
+  const friends = ids.map((fid) => byId.get(fid)).filter(Boolean)
+    .sort((a, b) => foldText(a.name).localeCompare(foldText(b.name), 'es') || String(a.id).localeCompare(String(b.id)));
+  const rows = friends.map((f) => `<li class="friend-item">
+    <button type="button" class="friend-who" data-open-friend="${esc(f.id)}">
+      <span class="friend-item-name">${esc(f.name)}</span>
+      <span class="friend-item-phone">${esc(f.phone ? displayFromWa(f.phone) : 'Sin número')}</span>
+    </button>
+    <button type="button" class="friend-del" data-remove-friend="${esc(f.id)}" aria-label="Quitar a ${esc(f.name)}">❌</button>
+  </li>`).join('');
+  return `<section class="profile-block friends-card" id="profile-friends">
+    <h2>Amigos</h2>
+    <p class="hint friends-note">Solo vos ves y modificás esta lista. Cada organizador tiene la suya.</p>
+    ${rows ? `<ul class="friends-list">${rows}</ul>` : ''}
+    <button type="button" class="btn primary block friends-add" id="btn-add-friends">Agregar amigos</button>
+  </section>`;
+}
+
+function openAddFriendsSheet(person) {
+  const mine = rosterForOrganizer(app.roster, actor());
+  const existing = friendsOf(app.rosterFriends, person.id);
+  const selected = new Set();
+  const titleName = givenName(person) || person.name;
+  const TICK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  openSheet(`
+    <div class="friends-head">
+      <h3>Agregar amigos a ${esc(titleName)}</h3>
+      <button type="button" class="friends-close" id="friends-close" aria-label="Cerrar">×</button>
+    </div>
+    <div class="friends-searchbox">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input type="search" id="friends-search" autocomplete="off" placeholder="Buscar..." aria-label="Buscar contactos">
+    </div>
+    <p class="hint friends-slabel">Buscá por nombre o teléfono en tus contactos</p>
+    <div class="friends-results" id="friends-results"></div>
+    <div class="friends-foot">
+      <button type="button" class="btn primary block" id="friends-save" disabled>Agregar</button>
+      <button type="button" class="btn block" id="friends-cancel">Cancelar</button>
+    </div>
+  `);
+  const input = $('#friends-search');
+  const results = $('#friends-results');
+  const saveBtn = $('#friends-save');
+  const closeBtn = $('#friends-close');
+  const cancelBtn = $('#friends-cancel');
+  const paint = () => {
+    const hits = searchFriendCandidates(mine, input?.value || '', { excludeId: person.id, existingIds: existing });
+    if (!hits.length) {
+      results.innerHTML = '<p class="hint">No hay contactos que coincidan.</p>';
+    } else {
+      results.innerHTML = hits.map(({ person: c, isFriend }) => {
+        const phone = c.phone ? displayFromWa(c.phone) : 'Sin número';
+        const sub = isFriend ? `${phone} · Ya es amigo` : phone;
+        const on = !isFriend && selected.has(c.id);
+        return `<button type="button" class="friend-opt${isFriend ? ' off' : (on ? ' sel' : '')}"${isFriend ? ' disabled' : ` data-pick-friend="${esc(c.id)}" aria-pressed="${on ? 'true' : 'false'}"`}>
+          <span class="friend-tick">${on ? TICK_SVG : ''}</span>
+          <span>
+            <span class="friend-item-name">${esc(c.name)}</span>
+            <span class="friend-item-phone">${esc(sub)}</span>
+          </span>
+        </button>`;
+      }).join('');
+    }
+    saveBtn.disabled = selected.size === 0;
+    saveBtn.textContent = selected.size ? `Agregar (${selected.size})` : 'Agregar';
+  };
+  paint();
+  input?.addEventListener('input', paint);
+  results?.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-pick-friend]');
+    if (!btn) return;
+    const fid = btn.dataset.pickFriend;
+    if (selected.has(fid)) selected.delete(fid);
+    else selected.add(fid);
+    paint();
+  });
+  if (closeBtn) closeBtn.onclick = () => closeSheet();
+  if (cancelBtn) cancelBtn.onclick = () => closeSheet();
+  if (saveBtn) saveBtn.onclick = async () => {
+    if (!selected.size) return;
+    const ids = [...selected];
+    closeSheet();
+    await run(app.store.addFriends(person.id, ids), ids.length === 1 ? 'Amigo agregado' : 'Amigos agregados');
+  };
+}
+
+function bindFriends(person) {
+  const box = $('#profile-friends');
+  if (!box) return;
+  const mine = new Map(rosterForOrganizer(app.roster, actor()).map((p) => [p.id, p]));
+  box.addEventListener('click', async (event) => {
+    const openBtn = event.target.closest('[data-open-friend]');
+    if (openBtn) {
+      location.hash = '#/jugador/' + encodeURIComponent(openBtn.dataset.openFriend);
+      return;
+    }
+    const delBtn = event.target.closest('[data-remove-friend]');
+    if (delBtn) {
+      const friend = mine.get(delBtn.dataset.removeFriend);
+      if (!friend) return;
+      const pShort = givenName(person) || person.name;
+      const fShort = givenName(friend) || friend.name;
+      const ok = await askConfirm(`¿Quitar a ${friend.name} de los amigos de ${person.name}? También se va a quitar a ${pShort} de los amigos de ${fShort}.`, { danger: true, okText: 'Quitar' });
+      if (!ok) return;
+      await run(app.store.removeFriend(person.id, friend.id), 'Amigo quitado');
+    }
+  });
+  const addBtn = $('#btn-add-friends');
+  if (addBtn) addBtn.onclick = () => openAddFriendsSheet(person);
+}
 function bindPartidos(person) {
   const list = $('#signup-list');
   const button = $('#btn-signup');
@@ -12557,9 +12716,10 @@ async function markPaidNoPlay(m, p) {
     const job = (async () => {
       await app.store.setNoPlay(p.id, true);
       if (!promote) return;
-      await app.store.promoteFromWaiting(top.id);
+      const res = await app.store.promoteFromWaiting(top.id);
       await applyAutoCredit(top.id);
       await offerPromotionWhatsApp(top, m);
+      await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
     })().then(() => true);
     run(job, promote ? `${top.name} pasó al partido` : `${shownName(p)} quedó en No jugó pero pagó`)
       .then((ok) => { if (ok) openNoPlayPayment(m, p.id); });
@@ -12981,9 +13141,10 @@ async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
     // v317: la baja quedó hecha: aviso al titular de la ficha si no soy titular.
     if (pingHolder) await sendSanctionPings(m, p);
     if (!promote) return;
-    await app.store.promoteFromWaiting(top.id);
+    const res = await app.store.promoteFromWaiting(top.id);
     await applyAutoCredit(top.id);
     await offerPromotionWhatsApp(top, m);
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   };
   if (forSuspend) {
     const promote = needsPromote ? await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`) : false;
@@ -13362,6 +13523,7 @@ async function boot() {
       app.statsPlayers = playersSeenBy(app.statsPlayers, app.roster);
     }
     app.rosterNotes = view.rosterNotes || {};
+    app.rosterFriends = view.rosterFriends || {};
     app.rosterPlayerNotes = view.rosterPlayerNotes || {};
     app.suspensions = view.suspensions || [];
     app.suspensionHistory = view.suspensionHistory || [];
@@ -13829,24 +13991,27 @@ function sgOwnGuests(match, person) {
 const SG_ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 const sgArrowLabel = (open) => (open ? 'Cerrar la lista' : 'Ver invitados anteriores');
 function sgHasArrow(match, draft, i, person) {
-  if (!(app.selfGuestBook || []).length || !match) return false;
-  const { book, keyOf } = sgLabels().view;
-  return !!book.length && guestPickAvailable({ book, names: draft.names, index: i, own: sgOwnGuests(match, person), keyOf });
+  if (!match) return false;
+  const { book, keyOf, takenNamesFor } = sgLabels().view;
+  if (!book.length) return false;
+  const own = [...sgOwnGuests(match, person), ...takenNamesFor(match.id)];
+  return guestPickAvailable({ book, names: draft.names, index: i, own, keyOf });
 }
 function sgArrowHtml(match, draft, i, person, open) {
   if (!sgHasArrow(match, draft, i, person)) return '';
   return `<button type="button" class="search" data-sg-search="${i}" data-match="${esc(match.id)}" aria-label="${sgArrowLabel(open)}" aria-expanded="${open ? 'true' : 'false'}">${SG_ARROW}</button>`;
 }
 function sgSuggestHtml(match, draft, i, person) {
-  const book = app.selfGuestBook || [];
-  if (!book.length || !match) return '';
-  const own = sgOwnGuests(match, person);
   const c = sgLabels();
-  const { book: people, keyOf } = c.view;
-  if (!guestPickAvailable({ book: people, names: draft.names, index: i, own, keyOf })) return '';
+  const book = c.view.book;
+  if (!book.length || !match) return '';
+  const { keyOf, takenNamesFor } = c.view;
+  const own = [...sgOwnGuests(match, person), ...takenNamesFor(match.id)];
+  if (!guestPickAvailable({ book, names: draft.names, index: i, own, keyOf })) return '';
   const mode = draft.suggest.mode;
   const alias = (n) => { const k = keyOf(n); const e = c.byKey.get(k); return [c.labels.get(k) || n, ...(e?.short ? [e.nick] : []), ...c.view.aliasesOf(n)]; };
-  const list = guestPickList({ book: people, names: draft.names, index: i, own, mode, alias, keyOf });
+  const list = guestPickList({ book, names: draft.names, index: i, own, mode, alias, keyOf });
+  list.sort((a, b) => foldGuestName(sgLabel(a)).localeCompare(foldGuestName(sgLabel(b)), 'es'));
   if (!list.length) return '';
   const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(sgLabel(n))}</button></li>`).join('');
   return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;
@@ -13976,7 +14141,8 @@ async function sgSubmit(person, matchId) {
   app.selfSignupError = null;
   try {
     const typed = draft.names.filter((n, i) => !draft.picks?.[i]);
-    await app.store.selfGuestJoin(match, person, draft.names, { organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null, typed });
+    const links = draft.names.map((_, i) => (draft.picks?.[i] && draft.links?.[i]) || '');
+    await app.store.selfGuestJoin(match, person, draft.names, { organizer: route().share ? (app.store?.shareOrganizer?.(route().share) || null) : null, typed, links });
     sgDrafts.delete(matchId);
     sgLoadedFor = '';
   } catch (e) {
@@ -14058,6 +14224,7 @@ function bindSelfGuests(person) {
     if (active?.matches?.('input[data-sg-name]')) active.blur();
     d.names[index] = name;
     (d.picks ||= [])[index] = true;
+    (d.links ||= [])[index] = sgLabels().view.rosterIdOf(name);
     d.suggest = null;
     sgPicked = { matchId, index, name: sgShown(d, index) };
     viewHtml = '';
@@ -14146,7 +14313,7 @@ function bindSelfGuests(person) {
       rerender(`input[data-sg-name="${d.names.length - 1}"][data-match="${CSS.escape(matchId)}"]`);
     } else if (t.matches('[data-sg-remove]')) {
       const d = sgDraft(matchId);
-      d.names.splice(Number(t.dataset.sgRemove), 1); d.picks?.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
+      d.names.splice(Number(t.dataset.sgRemove), 1); d.picks?.splice(Number(t.dataset.sgRemove), 1); d.links?.splice(Number(t.dataset.sgRemove), 1); d.limitHit = false; d.errors = []; d.suggest = null;
       rerender();
     } else if (t.matches('[data-sg-search]')) {
       const i = Number(t.dataset.sgSearch);
@@ -14172,6 +14339,7 @@ function bindSelfGuests(person) {
     // v341: un input que no cambia el texto no reabre ni cierra la lista.
     if (sgShown(d, i) === input.value) return;
     if (d.picks?.[i]) d.picks[i] = false;
+    if (d.links?.[i]) d.links[i] = '';
     d.names[i] = input.value;
     if (d.errors[i] && input.value.trim()) d.errors[i] = false;
     setSuggest(input.dataset.match, input.value.trim() ? { index: i, mode: 'type' } : null);
@@ -14202,8 +14370,12 @@ function sgSyncBooks() {
   sgBooks ||= { key: null, timer: 0 };
   const st = app.store?.state;
   if (!app.session?.user || app.guestPlayer || !app.store?.syncGuestBooks || !st?.playersReady || !st.rosterReady || !st.rosterLocks) return;
+  const today = todayISO();
   const key = actor().uid + '|' + (st.players || []).filter((p) => p.invitedBy).map((p) => p.id + '@' + p.invitedBy + '@' + p.name + '@' + (p.signedUpWith || '') + '@' + (p.shortName || '') + '@' + (p.rosterId || '')).sort().join(',')
-    + '|' + (st.roster || []).map((r) => r.id + '@' + (r.name || '') + '@' + (r.shortName || '')).join(',');
+    + '|' + (st.roster || []).map((r) => r.id + '@' + (r.name || '') + '@' + (r.shortName || '')).join(',')
+    + '|' + JSON.stringify(st.rosterFriends || {})
+    + '|' + (st.suspensions || []).filter((s) => s.ownerUid === actor().uid).map((s) => s.rosterId).sort().join(',')
+    + '|' + (st.players || []).filter((p) => p && p.noPlay !== true && String(p.matchDate || '') >= today).map((p) => p.matchId + ':' + (p.rosterId || '') + ':' + (p.phoneKey || '')).sort().join(',');
   if (key === sgBooks.key) return;
   sgBooks.key = key;
   const tick = () => {
