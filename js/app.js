@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v344';
+const APP_VERSION = 'f7c-v345';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -3744,10 +3744,12 @@ function promoteToMatch(m, player, disabled) {
   const cap = capOf(m);
   if (playersOf(m.id).length >= cap) return;
   const job = (async () => {
-    await app.store.promoteFromWaiting(player.id);
+    const res = await app.store.promoteFromWaiting(player.id);
     const taken = await applyAutoCredit(player.id);
     toast(taken > 0 ? `${player.name} pasó al partido. Se usó ${formatARS(taken)} del saldo.` : `${player.name} pasó al partido`);
     await offerPromotionWhatsApp(player, m);
+    // v345: si la baja automática lo sacó de otro partido como titular, preguntar por ese lugar.
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   })();
   return run(job);
 }
@@ -3826,6 +3828,45 @@ async function offerCancelWhatsApp(match) {
     <p class="hint">Cada Avisar abre WhatsApp con el mensaje. No se manda solo y no incluye el link para confirmar.</p>
     <ul class="remind-list" id="cancel-links">${rows}</ul>
     <div class="sheet-actions"><button type="button" class="btn" data-close>Cerrar</button></div>`);
+}
+
+/**
+ * v345: si al subir a alguien de la lista de espera la baja automática («Al subirlo al
+ * partido bajarlo automáticamente de estos partidos») lo sacó como titular de otro
+ * partido, ese lugar se ofrece igual que en una baja manual: se pregunta si subir al
+ * primero de la lista de espera de ese partido y, si sí, se sube y se ofrece el mismo
+ * aviso por WhatsApp. Se pregunta recién después de terminar el aviso del que subió.
+ * Cadena: si el que sube así también se baja solo de otro partido, se vuelve a preguntar.
+ * Cada partido se pregunta una sola vez por cadena (sin ciclos ni repetidos).
+ */
+async function offerPromotionsAfterAutoDrop(res, asked = new Set()) {
+  const freed = Array.isArray(res?.freed) ? res.freed : [];
+  for (const item of freed) {
+    const matchId = String(item?.matchId || '');
+    if (!matchId || asked.has(matchId)) continue;
+    asked.add(matchId);
+    const m = matchById(matchId) || knownMatches().find((x) => x.id === matchId);
+    if (!m || m.cancelled === true || matchAlreadyPlayed(m) || !canAdd(m, actor().uid)) continue;
+    const top = firstEligibleWaiting({
+      match: m,
+      waiting: waitingOf(m.id),
+      players: app.players,
+      matches: knownMatches(),
+      roster: app.roster,
+    });
+    if (!top || playersOf(m.id).length >= capOf(m)) continue;
+    const promote = await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`);
+    if (!promote) continue;
+    try {
+      const next = await app.store.promoteFromWaiting(top.id);
+      await applyAutoCredit(top.id);
+      toast(`${top.name} pasó al partido`);
+      await offerPromotionWhatsApp(top, m);
+      await offerPromotionsAfterAutoDrop(next, asked);
+    } catch (error) {
+      toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
+    }
+  }
 }
 
 async function offerPromotionWhatsApp(player, match) {
@@ -4411,10 +4452,11 @@ async function offerPromotionAfterMove(fromId, moved) {
   const promote = await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`);
   if (!promote) return;
   try {
-    await app.store.promoteFromWaiting(top.id);
+    const res = await app.store.promoteFromWaiting(top.id);
     await applyAutoCredit(top.id);
     await offerPromotionWhatsApp(top, m);
     toast(`${top.name} pasó al partido`);
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   } catch (error) {
     toast(writeFailureFor(writeFailureText(error), isAdminUser()), 4500);
   }
@@ -12674,9 +12716,10 @@ async function markPaidNoPlay(m, p) {
     const job = (async () => {
       await app.store.setNoPlay(p.id, true);
       if (!promote) return;
-      await app.store.promoteFromWaiting(top.id);
+      const res = await app.store.promoteFromWaiting(top.id);
       await applyAutoCredit(top.id);
       await offerPromotionWhatsApp(top, m);
+      await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
     })().then(() => true);
     run(job, promote ? `${top.name} pasó al partido` : `${shownName(p)} quedó en No jugó pero pagó`)
       .then((ok) => { if (ok) openNoPlayPayment(m, p.id); });
@@ -13098,9 +13141,10 @@ async function removeMatchPlayer(m, p, { forSuspend = false } = {}) {
     // v317: la baja quedó hecha: aviso al titular de la ficha si no soy titular.
     if (pingHolder) await sendSanctionPings(m, p);
     if (!promote) return;
-    await app.store.promoteFromWaiting(top.id);
+    const res = await app.store.promoteFromWaiting(top.id);
     await applyAutoCredit(top.id);
     await offerPromotionWhatsApp(top, m);
+    await offerPromotionsAfterAutoDrop(res, new Set([m.id]));
   };
   if (forSuspend) {
     const promote = needsPromote ? await askYesNo(`¿Subir a ${top.name}, el primero de la lista de espera?`) : false;
@@ -13967,7 +14011,7 @@ function sgSuggestHtml(match, draft, i, person) {
   const mode = draft.suggest.mode;
   const alias = (n) => { const k = keyOf(n); const e = c.byKey.get(k); return [c.labels.get(k) || n, ...(e?.short ? [e.nick] : []), ...c.view.aliasesOf(n)]; };
   const list = guestPickList({ book, names: draft.names, index: i, own, mode, alias, keyOf });
-  if (c.view.hasFriends) list.sort((a, b) => foldGuestName(sgLabel(a)).localeCompare(foldGuestName(sgLabel(b)), 'es'));
+  list.sort((a, b) => foldGuestName(sgLabel(a)).localeCompare(foldGuestName(sgLabel(b)), 'es'));
   if (!list.length) return '';
   const items = list.map((n) => `<li><button type="button" class="sg-pick-item" data-sg-pick="${esc(n)}" data-sg-index="${i}" data-match="${esc(match.id)}">${esc(sgLabel(n))}</button></li>`).join('');
   return `<div class="hitbox sg-pick">${mode === 'all' ? `<p class="sg-pick-title">${esc(GUEST_PICK_TITLE)}</p>` : ''}<ul class="sg-pick-list">${items}</ul></div>`;

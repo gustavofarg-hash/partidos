@@ -2623,3 +2623,25 @@ html.dark .friend-opt.sel { border-color: #c6f432; background: #1c314f; }
 .friend-tick svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .friends-foot { margin-top: 12px; display: grid; gap: 8px; }
 .friends-foot .btn { min-height: 46px; }
+
+/* v345: hoja «Agregar amigos»: título y buscador arriba, lista con scroll propio y
+   «Agregar (N)» / «Cancelar» siempre visibles abajo, aunque la lista sea larga o el teclado achique la pantalla. */
+.sheet-body:has(> .friends-foot) {
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.sheet-body:has(> .friends-foot) > * { flex: none; }
+.sheet-body:has(> .friends-foot) > .friends-results {
+  flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.sheet-body:has(> .friends-foot) > .friends-foot {
+  margin: 12px -18px calc(-18px - var(--safe-b));
+  padding: 10px 18px calc(14px + var(--safe-b));
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+/* v345: con poca altura (por ejemplo con el teclado abierto) la hoja «Agregar amigos» usa
+   casi toda la pantalla, por encima de las pestañas, para que la lista siga viéndose. */
+@media (max-height: 620px) {
+  dialog.sheet[open]:has(.friends-foot) > .tabbar { display: none; }
+  dialog.sheet[open] .sheet-body:has(> .friends-foot) { max-height: calc(100dvh - 8px); }
+}

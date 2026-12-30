@@ -121,7 +121,7 @@ import { ALREADY_IN_MATCH, ALREADY_SIGNED_UP, alreadyInMatch, duplicateText, gue
 import { GUARD_COLLECTION, guardKeyFor, guardMoves, newPlayerDocId, permissionDenied, phoneGuardDoc, phoneGuardId } from './phone-guard.js';
 import { EVERYONE, accessChangeBlock, accessPatch, canAdd, canView, playerAccess } from './access.js';
 import { overlapConflict, overlapError } from './overlap.js';
-import { autoDropMatchLabel, planAutoDropPayment, resolveAutoDropTargets } from './auto-drop.js';
+import { autoDropMatchLabel, freedSpotsAfterAutoDrop, planAutoDropPayment, resolveAutoDropTargets } from './auto-drop.js';
 import { duePatches, selfPayShowFrom, selfPayShowRecord } from './self-pay.js';
 import { playerTokenRecord } from './player-notify.js';
 import { fichaPhonePatch, ownRosterEntry, personKeys, sharePersonKey, rosterBase, rosterLevelPlan, rosterLinkEntry, rosterNameFor, rosterNamePlan, rosterSeenBy } from './roster.js';
@@ -2077,7 +2077,7 @@ export class LocalStore {
       }
     }
     await this.refreshDue(id);
-    return { dropped: dropped.map((t) => t.player.id), transferred, credited };
+    return { dropped: dropped.map((t) => t.player.id), transferred, credited, freed: freedSpotsAfterAutoDrop(dropped) };
   }
   async moveToWaiting(id, order) {
     const before = this._load().players[id];
@@ -8098,7 +8098,7 @@ export class FirebaseStore {
       }
     }
     await this.refreshDue(id, { ...cur, waiting: false, waitOrder: null });
-    return { dropped: dropped.map((t) => t.player.id), transferred, credited };
+    return { dropped: dropped.map((t) => t.player.id), transferred, credited, freed: freedSpotsAfterAutoDrop(dropped) };
   }
   async moveToWaiting(id, order) {
     const cur = this.state.players.find((player) => player.id === id);

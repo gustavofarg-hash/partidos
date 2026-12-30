@@ -11,8 +11,8 @@ const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
 const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
 
 test('v335: versión', () => {
-  assert.match(sw, /f7c-v344/);
-  assert.match(app, /APP_VERSION = 'f7c-v344'/);
+  assert.match(sw, /f7c-v345/);
+  assert.match(app, /APP_VERSION = 'f7c-v345'/);
 });
 
 test('v335: textos del botón de anotarse', () => {
