@@ -155,8 +155,8 @@ test('Autoservicio, invitados y el store no disparan el aviso', () => {
   assert.doesNotMatch(store, /similarListedNames|similarPlayerNames/);
 });
 
-test('versión f7c-v350 y reglas/funciones intactas', () => {
-  assert.match(sw, /const VERSION = 'f7c-v350'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v350'/);
+test('versión f7c-v351 y reglas/funciones intactas', () => {
+  assert.match(sw, /const VERSION = 'f7c-v351'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v351'/);
   assert.doesNotMatch(rules, /similarListedNames|similarPlayerNames|ATENCIÓN/);
 });

@@ -13,8 +13,8 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v337: versión', () => {
-  assert.match(read('sw.js'), /f7c-v350/);
-  assert.match(app, /APP_VERSION = 'f7c-v350'/);
+  assert.match(read('sw.js'), /f7c-v351/);
+  assert.match(app, /APP_VERSION = 'f7c-v351'/);
 });
 
 test('v337: la lista oculta los ya anotados y los elegidos', () => {

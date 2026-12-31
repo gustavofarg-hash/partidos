@@ -28,9 +28,9 @@ const mem = () => {
 };
 
 test('v344: versión y precarga de friends.js', () => {
-  assert.match(read('sw.js'), /f7c-v350/);
+  assert.match(read('sw.js'), /f7c-v351/);
   assert.match(read('sw.js'), /'js\/friends\.js'/);
-  assert.match(app, /APP_VERSION = 'f7c-v350'/);
+  assert.match(app, /APP_VERSION = 'f7c-v351'/);
 });
 
 test('v344: ubicación de Amigos y texto eliminado de Próximos partidos', () => {
@@ -129,7 +129,7 @@ test('v344: Autoservicio mezcla amigos e invitados en orden alfabético, sin dup
 test('v344: demo guarda amigos simétricos, vincula invitado y refleja deuda en la ficha del amigo', async () => {
   const m = mem();
   const demo = createDemoStore();
-  demo.key = 'f7c-v350-demo';
+  demo.key = 'f7c-v351-demo';
   demo.setActor({ uid: ORG, name: 'Pablo', role: 'organizer' });
   const mid = await demo.addMatch({ date: '2099-03-02', time: '20:00', capacity: 14, price: 5000 }, 'Pablo');
   const db = () => JSON.parse(m.get(demo.key));

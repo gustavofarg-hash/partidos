@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v350';
+const APP_VERSION = 'f7c-v351';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1485,17 +1485,6 @@ function promoBadge(player) {
   if (!promo) return '';
   // v350: la Promo especial va en el mismo lugar que la promo normal.
   return promoBadgeHtml(promo);
-}
-function specialSlotExtra(player, match) {
-  const promo = promoOf(player);
-  if (!promo?.special) return '';
-  if (promo.count === 1) return '';
-  const lines = promo.rows.map((row, i) => {
-    const hr = String(row.match?.time || '--:--');
-    const kind = hasSpecialPromo(row.player) ? 'Promo especial' : 'Precio normal';
-    return `<div><span>${esc(hr)} · ${kind}</span><b>${esc(formatARS(promo.shares[i] ?? 0))}</b></div>`;
-  }).join('');
-  return `<div class="special-full"><div class="special-breakdown">${lines}<div class="total"><span>Total del día</span><b>${esc(formatARS(promo.total))}</b></div></div></div>`;
 }
 function sortedMatches() {
   return [...app.matches].sort((a, b) => (a.startsAt ?? toEpoch(a.date, a.time)) - (b.startsAt ?? toEpoch(b.date, b.time)));
@@ -3088,7 +3077,6 @@ function renderMatch(id) {
           ${promoBadge(p)}
         </div>
         ${slotSide(p, m, readOnly, payText)}
-        ${specialSlotExtra(p, m)}
         ${prevDebt}
       </li>`);
   }
@@ -10457,6 +10445,42 @@ function openPaymentForm(m, p, opts = {}) {
     if (promo?.total > 0) return promo.total;
     return matchPriceForPlayer(effectivePlayer(), m, livePrices());
   };
+  // v351: al abrir un pago ya guardado, los campos muestran solo lo de este partido.
+  // Ese monto no se vuelve a repartir entre los demás partidos del día.
+  const savedDayPayment = roundMoney(parts.cash + parts.transfer + parts.pending + parts.credit) > 0;
+  const openedCollectors = {
+    cash: form.cashTo.value,
+    transfer: form.transferTo.value,
+    pending: form.pendingTo.value,
+  };
+  const savedPaymentMode = () => {
+    if (!savedDayPayment || oldestBox?.checked || splitBox?.checked) return '';
+    const dayPromo = effectivePromo();
+    if (!dayPromo || dayPromo.rows.length < 2) return '';
+    const i = dayPromo.rows.findIndex((row) => row.player.id === p.id);
+    if (i < 0) return '';
+    const values = { cash: form.cash, transfer: form.transfer, pending: form.pending, credit: form.fromCredit };
+    const now = {};
+    for (const [key, input] of Object.entries(values)) {
+      const parsed = readMoney(input.value);
+      if (!parsed.ok) return '';
+      now[key] = roundMoney(parsed.amount);
+    }
+    if (Object.keys(values).every((key) => now[key] === roundMoney(parts[key]))) return 'same';
+    const total = roundMoney(now.cash + now.transfer + now.pending + now.credit);
+    // Si escribe más que el precio de este partido, se reparte el pago entre el día como antes.
+    if (total > 0 && total <= roundMoney(dayPromo.shares?.[i] ?? 0)) return 'edit';
+    return '';
+  };
+  const unchangedSavedPayment = () => {
+    if (savedPaymentMode() !== 'same' || $('#pay-free')?.checked) return false;
+    const special = readSpecial();
+    if (!special.ok || special.value !== specialPriceOf(p)) return false;
+    return (parts.cash <= 0 || form.cashTo.value === openedCollectors.cash)
+      && (parts.transfer <= 0 || form.transferTo.value === openedCollectors.transfer)
+      && (parts.pending <= 0 || form.pendingTo.value === openedCollectors.pending);
+  };
+
   const paintPromoSplit = () => {
     const box = $('#pay-promo-split');
     if (!box) return;
@@ -10478,11 +10502,34 @@ function openPaymentForm(m, p, opts = {}) {
     const totals = planned
       ? planned.map((row) => roundMoney((row.applied?.used || []).reduce((sum, slice) => sum + slice.amount, 0) + (row.pendingTransfer || 0) + (row.fromCredit || 0)))
       : shares.map((share) => roundMoney(share.cash + share.transfer + share.pending + share.credit));
+    const mode = savedPaymentMode();
+    if (mode && planned?.length === 1) {
+      // Los otros partidos muestran lo que ya tienen guardado: este pago no los cambia.
+      const stored = (player) => {
+        const x = paymentParts(app.players.find((item) => item.id === player.id) || player);
+        return roundMoney(x.cash + x.transfer + x.pending + x.credit);
+      };
+      const all = promo.rows.map((row) => {
+        const value = row.player.id === p.id
+          ? (unchangedSavedPayment() ? stored(row.player) : totals[0])
+          : stored(row.player);
+        return '<li><span>' + esc(fmtWhen(row.match)) + '</span><b>' + esc(formatARS(value || 0)) + '</b></li>';
+      }).join('');
+      box.hidden = false;
+      const text = unchangedSavedPayment()
+        ? 'Pagos guardados de este día. Si guardás sin cambios, los pagos quedan como están.'
+        : 'Este cambio se guarda solo en este partido.';
+      box.innerHTML = '<p class="hint">' + text + '</p><ul class="pay-split-preview">' + all + '</ul>';
+      return;
+    }
     const uneven = totals.some((total, i) => i > 0 && total !== totals[0]);
     const lines = promo.rows.map((row, i) => `<li><span>${esc(fmtWhen(row.match))}</span><b>${esc(formatARS(totals[i] || 0))}</b></li>`).join('');
-    const odd = uneven ? '<p class="hint">El peso que sobra queda en el primer partido.</p>' : '';
+    const priceShares = promo.shares || [];
+    const differentPrices = priceShares.some((price, i) => i > 0 && roundMoney(price) !== roundMoney(priceShares[0]));
+    const odd = uneven && !differentPrices ? '<p class="hint">El peso que sobra queda en el primer partido.</p>' : '';
+    const splitText = differentPrices ? 'Se reparte entre estos partidos.' : 'Se reparte en partes iguales entre estos partidos.';
     box.hidden = false;
-    box.innerHTML = `<p class="hint">Se reparte en partes iguales entre estos partidos.</p><ul class="pay-split-preview">${lines}</ul>${odd}`;
+    box.innerHTML = `<p class="hint">${splitText}</p><ul class="pay-split-preview">${lines}</ul>${odd}`;
   };
   const paymentPlan = () => {
     const cashNow = readMoney(form.cash.value);
@@ -10492,7 +10539,7 @@ function openPaymentForm(m, p, opts = {}) {
     if (!cashNow.ok || !transferNow.ok || !creditNow.ok || !pendingNow.ok) return null;
     const effP = effectivePlayer();
     const promo = (!oldestBox?.checked && !splitBox?.checked) ? effectivePromo() : null;
-    const group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: effP, match: m }];
+    let group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: effP, match: m }];
     let shares;
     if (promo?.special && group.length >= 2) {
       const caps = promo.shares || group.map((row) => matchPriceForPlayer(row.player, row.match || m, livePrices()));
@@ -10515,9 +10562,23 @@ function openPaymentForm(m, p, opts = {}) {
       }, group.length);
     }
     const debts = olderDebts(p, group.map((row) => row.player.id));
+    const ownOnly = group.length > 1 && !!savedPaymentMode();
+    const ownIndex = ownOnly ? group.findIndex((row) => row.player.id === p.id) : -1;
+    if (ownOnly && unchangedSavedPayment()) {
+      // Guardar sin cambios no mueve dinero: ni deudas viejas ni saldo a favor.
+      const used = [];
+      if (parts.cash > 0) used.push({ kind: 'cash', name: form.cashTo.value, amount: parts.cash });
+      if (parts.transfer > 0) used.push({ kind: 'transfer', name: form.transferTo.value, amount: parts.transfer });
+      const applied = { used, uncovered: 0, settlements: [], credits: [] };
+      return [{ applied, projected: applied, pending: [], player: group[ownIndex].player, match: group[ownIndex].match || m, pendingTransfer: parts.pending, fromCredit: parts.credit }];
+    }
+    if (ownOnly) {
+      group = [group[ownIndex]];
+      shares = [{ cash: cashNow.amount, transfer: transferNow.amount, pending: pendingNow.amount, credit: creditNow.amount }];
+    }
     const planned = planRows({
       rows: group.map((row, i) => ({
-        due: group.length > 1 ? (promo.shares[i] ?? 0) : matchPriceForPlayer(row.player, row.match || m, livePrices()),
+        due: ownOnly ? (promo.shares[ownIndex] ?? 0) : group.length > 1 ? (promo.shares[i] ?? 0) : matchPriceForPlayer(row.player, row.match || m, livePrices()),
         signupName: row.player.signedUpWithName || row.player.addedBy || '',
         parts: (() => {
           // v299: lo que ya estaba cargado y no se tocó no se vuelve a anotar (ni queda pendiente de nadie).
@@ -10559,7 +10620,7 @@ function openPaymentForm(m, p, opts = {}) {
       box.textContent = '';
       return;
     }
-    const note = overpayText(paymentPlan() || []);
+    const note = unchangedSavedPayment() ? { extra: 0, text: '', confirm: '' } : overpayText(paymentPlan() || []);
     box.hidden = !note.text;
     box.textContent = note.text;
   };
@@ -10897,6 +10958,10 @@ function openPaymentForm(m, p, opts = {}) {
     if (!special.ok) { $('#pay-err').textContent = special.error; return; }
     const prevSpecial = specialPriceOf(p);
     const specialChanged = special.value !== prevSpecial;
+    if (unchangedSavedPayment()) {
+      leave(Promise.resolve());
+      return;
+    }
     if (cash.amount + transfer.amount + pending.amount + fromCredit.amount <= 0) {
       if (specialChanged) {
         const msg = special.value !== null ? `Promo especial guardada (${formatARS(special.value)})` : 'Promo especial quitada';

@@ -47,7 +47,6 @@ test('v350: la Promo especial de un solo partido se dibuja con el mismo cartel q
   const special = row('p1', 'm1', { specialPrice: 4000 });
   const ctx = context([special]);
   assert.equal(ctx.promoBadge(special), '<div class="promo-badge special-badge">Promo especial · $4.000</div>');
-  assert.equal(ctx.specialSlotExtra(special, matches[0]), '');
 
   const a = row('p1', 'm1');
   const b = row('p2', 'm2');
@@ -55,13 +54,13 @@ test('v350: la Promo especial de un solo partido se dibuja con el mismo cartel q
   assert.equal(normal.promoBadge(a), '<div class="promo-badge">Promo 2 partidos por $9.000</div>');
 });
 
-test('v350: con varios partidos el mismo día se conserva el detalle del día', () => {
+test('v350: con varios partidos el mismo día se conserva el cartel de la Promo especial', () => {
   const a = row('p1', 'm1', { specialPrice: 4000 });
   const b = row('p2', 'm2');
   const ctx = context([a, b]);
   assert.match(ctx.promoBadge(a), /special-badge">Promo especial</);
   assert.equal(ctx.promoBadge(b), '');
-  assert.match(ctx.specialSlotExtra(a, matches[0]), /Total del día/);
+  assert.equal(ctx.specialSlotExtra, undefined);
 });
 
 test('v350: en la fila del partido el cartel va justo debajo de las líneas de pago', () => {
@@ -101,6 +100,6 @@ test('v350: el buscador de Agregar amigos conserva el borde azul exterior y no m
 });
 
 test('v350: versión', () => {
-  assert.match(read('sw.js'), /f7c-v350/);
-  assert.match(app, /APP_VERSION = 'f7c-v350'/);
+  assert.match(read('sw.js'), /f7c-v351/);
+  assert.match(app, /APP_VERSION = 'f7c-v351'/);
 });

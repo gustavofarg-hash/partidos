@@ -126,7 +126,7 @@ async function submitUnticked(env, id, { cash = 0, otherEntries = false } = {}) 
     knownMatches: () => app.matches,
     delta: 0, creditDelta: () => 0,
     roundMoney: (n) => Math.round(Number(n) * 100) / 100,
-    loggedInStaffName: () => 'Pablo',
+    loggedInStaffName: () => 'Pablo', unchangedSavedPayment: () => false,
   };
   const placeholder = (sel) => { assert.equal(sel, '#pay-err'); return errs; };
   Object.defineProperty(ctx, '$', { value: placeholder });
@@ -230,7 +230,7 @@ test('v347: la lista de partidos no muestra Promo especial; la ficha y Caja la c
   assert.match(card.slice(card.indexOf('owe-box')), /owe-detail"><span class="promo-badge special-badge">Promo especial · \$/);
 
   const p = ctx.app.players[0];
-  assert.match(ctx.specialSlotExtra(p, env.store.state.matches[0]), /Promo especial/);
+  assert.match(ctx.promoBadge(p), /Promo especial/);
   assert.match(ctx.promoBadgeHtml(ctx.promoOf(p)), /special-badge/);
   const lines = appSrc.split(String.fromCharCode(10)).filter((l) => l.includes('played-promo'));
   assert.equal(lines.length, 2);
@@ -245,6 +245,6 @@ test('v347: la lista de partidos no muestra Promo especial; la ficha y Caja la c
 });
 
 test('v347: versión', () => {
-  assert.match(read('sw.js'), /f7c-v350/);
-  assert.match(appSrc, /APP_VERSION = 'f7c-v350'/);
+  assert.match(read('sw.js'), /f7c-v351/);
+  assert.match(appSrc, /APP_VERSION = 'f7c-v351'/);
 });
