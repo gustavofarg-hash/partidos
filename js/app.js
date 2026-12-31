@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v349';
+const APP_VERSION = 'f7c-v350';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1483,17 +1483,13 @@ function promoBadgeHtml(promo) {
 function promoBadge(player) {
   const promo = promoOf(player);
   if (!promo) return '';
-  if (promo.special && promo.count === 1) return '';
+  // v350: la Promo especial va en el mismo lugar que la promo normal.
   return promoBadgeHtml(promo);
 }
 function specialSlotExtra(player, match) {
   const promo = promoOf(player);
   if (!promo?.special) return '';
-  if (promo.count === 1) {
-    const normal = priceOfMatch(match, livePrices());
-    const strike = promo.share !== normal ? `<span class="special-strike">${esc(formatARS(normal))}</span>` : '';
-    return `<div class="special-full"><div class="promo-badge special-badge">${esc(promo.label)}</div>${strike}</div>`;
-  }
+  if (promo.count === 1) return '';
   const lines = promo.rows.map((row, i) => {
     const hr = String(row.match?.time || '--:--');
     const kind = hasSpecialPromo(row.player) ? 'Promo especial' : 'Precio normal';
