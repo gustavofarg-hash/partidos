@@ -195,12 +195,12 @@ test('CDA-56: «Este mes jugó…» con la parte de la promo y su cartel; los to
   assert.equal(out.rows[0].meta, 'Cancha Inventada · $4.500');
   assert.equal(out.totals[0].text, 'Con Gus: 3 partidos $14.000');
   assert.equal(out.totalText, 'Total general: 3 partidos $14.000');
-  assert.match(app, /\$\{row\.promo \? `<div class="promo-badge played-promo">\$\{esc\(row\.promo\)\}<\/div>` : ''\}/);
+  assert.match(app, /played-promo.*esc\(row\.promo\)/);
   assert.match(app, /venues: app\.venues,\n\s+staff: [^\n]+\n\s+roster: app\.roster,\n\s+\}\);/);
 });
 
-test('versión f7c-v345; reglas y funciones sin cambios', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v345';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v345';/);
+test('versión f7c-v346; reglas y funciones sin cambios', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v346';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v346';/);
   for (const f of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) assert.doesNotMatch(read(f), /f7c-v301/, f);
 });

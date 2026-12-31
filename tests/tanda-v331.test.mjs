@@ -20,8 +20,8 @@ function memoryStorage() {
 }
 
 test('v331: versión', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v345'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v345'/);
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v346'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v346'/);
 });
 
 test('v331 ítem 1: la app instalada puede girar (orientation any) y nada fuerza vertical', () => {

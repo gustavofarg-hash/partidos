@@ -46,7 +46,7 @@ import { hasViewChanged } from './view-diff.js';
 import { BAJA_TIERS, bajaPreview, bajaReasonText, behaviorScore, behaviorTimeline, faltaReasonText, formatBehaviorPoints, formatBehaviorScore, formatPointMagnitude, formatSignedPoints, parseBajaPoints, parseBehaviorPoints, removalDeducts, stepPointInput } from './behavior.js';
 import { TEXT_SIZES, applyTextSize, readTextSize, saveTextSize, stepTextSize } from './text-size.js';
 import { applyTheme, readTheme, saveTheme, watchTheme } from './theme.js';
-import { PRICES_DENIED_WRITE, allocateGuestPromo, guestPromoCap, normalizePrices, parsePriceInput, priceOfMatch, playerPromoKey, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, splitPaymentAcross } from './prices.js';
+import { PRICES_DENIED_WRITE, allocateGuestPromo, guestPromoCap, hasSpecialPromo, matchPriceForPlayer, normalizePrices, parsePriceInput, priceOfMatch, playerPromoKey, priceRecord, promoForPlayer, promoRefundAfterFree, promoSettleJoining, promoSettleLeaving, sameDayTitulars, specialPriceOf, splitPaymentAcross } from './prices.js';
 import { planRows } from './settle.js';
 import { guestLinkBlocked, guestMatchesAllowed } from './guest-block.js';
 import { compensationFingerprint, dayCompensation, reconcileTransfers, splitModeOf } from './compensate.js';
@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v345';
+const APP_VERSION = 'f7c-v346';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1471,9 +1471,44 @@ function overpayText(rows) {
   const confirm = extra > 0 ? `Paga ${formatARS(extra)} de más. ¿Guardar y ${bits.join(' y ')}?` : '';
   return { extra, text, confirm };
 }
+function promoBadgeHtml(promo) {
+  if (!promo) return '';
+  if (promo.special) {
+    if (!promo.ownSpecial) return '';
+    const text = promo.count >= 2 ? 'Promo especial' : promo.label;
+    return `<div class="promo-badge special-badge">${esc(text)}</div>`;
+  }
+  return `<div class="promo-badge">${esc(promo.label)}</div>`;
+}
 function promoBadge(player) {
   const promo = promoOf(player);
-  return promo ? `<div class="promo-badge">${esc(promo.label)}</div>` : '';
+  if (!promo) return '';
+  if (promo.special && promo.count === 1) return '';
+  return promoBadgeHtml(promo);
+}
+function specialSlotExtra(player, match) {
+  const promo = promoOf(player);
+  if (!promo?.special) return '';
+  if (promo.count === 1) {
+    const normal = priceOfMatch(match, livePrices());
+    const strike = promo.share !== normal ? `<span class="special-strike">${esc(formatARS(normal))}</span>` : '';
+    return `<div class="special-full"><div class="promo-badge special-badge">${esc(promo.label)}</div>${strike}</div>`;
+  }
+  const lines = promo.rows.map((row, i) => {
+    const hr = String(row.match?.time || '--:--');
+    const kind = hasSpecialPromo(row.player) ? 'Promo especial' : 'Precio normal';
+    return `<div><span>${esc(hr)} · ${kind}</span><b>${esc(formatARS(promo.shares[i] ?? 0))}</b></div>`;
+  }).join('');
+  return `<div class="special-full"><div class="special-breakdown">${lines}<div class="total"><span>Total del día</span><b>${esc(formatARS(promo.total))}</b></div></div></div>`;
+}
+function matchSpecialTagsHtml(m) {
+  const rows = playersOf(m.id).filter((p) => hasSpecialPromo(p) && !isFreePlay(p));
+  if (!rows.length) return '';
+  const tags = rows.map((p) => {
+    const who = givenName(p, app.roster) || shownName(p);
+    return `<span class="promo-badge special-badge">Promo especial · ${esc(who)} ${esc(formatARS(specialPriceOf(p)))}</span>`;
+  }).join('');
+  return `<div class="match-special-tags">${tags}</div>`;
 }
 function sortedMatches() {
   return [...app.matches].sort((a, b) => (a.startsAt ?? toEpoch(a.date, a.time)) - (b.startsAt ?? toEpoch(b.date, b.time)));
@@ -2090,7 +2125,11 @@ function oweBox(m) {
     const name = player ? oweName(player) : row.name;
     // v296: «transf. después» antes del monto, en el ámbar de «Transfiere después»; el nombre largo se corta con «…».
     const later = player && paymentParts(player).pending > 0 ? '<i class="owe-mark">transf. después</i>' : '';
-    return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b></button></li>`;
+    const pr = player ? promoOf(player) : null;
+    const tag = pr && (!pr.special || pr.ownSpecial)
+      ? `<span class="owe-detail"><span class="promo-badge${pr.ownSpecial ? ' special-badge' : ''}">${esc(pr.label)}</span></span>`
+      : '';
+    return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b>${tag}</button></li>`;
   }).join('');
   return `<div class="owe-box${open ? ' open' : ''}" data-owe="${esc(m.id)}">
     <button type="button" class="owe-toggle" data-owe-toggle="${esc(m.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-label="${open ? 'Ocultar quién falta pagar' : 'Ver quién falta pagar'}">
@@ -2128,6 +2167,7 @@ function matchCard(m, opts = {}) {
       ${matchOrganizersLineHtml(m)}
       ${note}
       ${waiting}
+      ${matchSpecialTagsHtml(m)}
       <span class="trial-only trial-enrolled">Jugadores anotados</span>
       ${dots}
     </div>
@@ -3061,6 +3101,7 @@ function renderMatch(id) {
           ${promoBadge(p)}
         </div>
         ${slotSide(p, m, readOnly, payText)}
+        ${specialSlotExtra(p, m)}
         ${prevDebt}
       </li>`);
   }
@@ -6558,7 +6599,7 @@ function monthPlayedSection(person) {
         <div class="played-main">
           <div class="played-when">${esc(row.when)}</div>
           <div class="played-meta">${esc(row.meta)}</div>
-          ${row.promo ? `<div class="promo-badge played-promo">${esc(row.promo)}</div>` : ''}
+          ${row.promo ? `<div class="promo-badge${row.specialPromo ? ' special-badge' : ''} played-promo">${esc(row.promo)}</div>` : ''}
         </div>
         <span class="org org-${esc(row.tone)}">${esc(row.label)}</span>
       </li>`).join('')}</ul>`
@@ -6873,6 +6914,7 @@ function statsPlayerBody(id) {
           const body = `<div class="played-main">
               <div class="played-when">${esc(item.when)}</div>
               <div class="played-meta">${esc(item.venue)} · ${esc(item.amountText)}</div>
+              ${item.promo ? `<div class="promo-badge${item.specialPromo ? ' special-badge' : ''} played-promo">${esc(item.promo)}</div>` : ''}
               <div class="played-anoto">${orgTextHtml(item.addedLabel, [{ name: item.organizerName }])}</div>
             </div>
             <span class="pay-tag ${payCls}">${esc(item.paidText)}</span>`;
@@ -10147,9 +10189,14 @@ function openPaymentForm(m, p, opts = {}) {
         <p class="pay-name${suspendedClass(p)}" id="pay-name">${suspendedName(p, p.name)}</p>
       </div>
       <div id="pay-status"></div>
-      <div id="pay-promo">${promo ? `<div class="promo-badge">${esc(promo.label)}</div>` : ''}</div>
+      <div id="pay-promo">${promoBadgeHtml(promo)}</div>
       ${receivedNote}
       <label class="checkline" id="free-play-line"><input type="checkbox" id="pay-free" name="freePlay"${isFreePlay(p) ? ' checked' : ''}><span>Juega gratis</span></label>
+      <div class="special-line" id="special-promo-line">
+        <label class="checkline"><input type="checkbox" id="pay-special" name="specialPromo"${hasSpecialPromo(p) ? ' checked' : ''}><span>Promo especial</span></label>
+        <label class="special-money"><span>$</span><input type="text" id="pay-special-amount" name="specialPrice" inputmode="numeric" autocomplete="off" placeholder="0" value="${hasSpecialPromo(p) ? esc(moneyText(specialPriceOf(p))) : ''}" aria-label="Valor de la promo especial"${hasSpecialPromo(p) ? '' : ' disabled'}></label>
+      </div>
+      <p class="special-hint" id="special-promo-hint"${hasSpecialPromo(p) ? '' : ' hidden'}>Vale solo para ${esc(givenName(p, app.roster) || p.name)} en este partido.</p>
       <div id="pay-details">
         <label class="pay-apply" id="pay-oldest-line" hidden><input type="checkbox" id="pay-oldest"><span>Cancelar primero las deudas más viejas</span></label>
         <div id="pay-oldest-preview" hidden></div>
@@ -10245,10 +10292,32 @@ function openPaymentForm(m, p, opts = {}) {
     select.innerHTML = names.map((name) => `<option value="${esc(name)}"${sameOrganizerIdentity(name, current) ? ' selected' : ''}>${esc(name)}</option>`).join('');
     if (current) select.value = names.find((name) => sameOrganizerIdentity(name, current)) || names[0];
   };
+  const specialBox = $('#pay-special');
+  const specialInput = $('#pay-special-amount');
+  const specialHint = $('#special-promo-hint');
+  const readSpecial = () => {
+    if (!specialBox?.checked) return { ok: true, value: null };
+    const parsed = parsePriceInput(specialInput?.value ?? '');
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    return { ok: true, value: parsed.amount };
+  };
+  const draftSpecialValue = () => {
+    const r = readSpecial();
+    return r.ok ? r.value : specialPriceOf(p);
+  };
+  const effectivePlayer = () => {
+    const spVal = draftSpecialValue();
+    return { ...p, freePlay: $('#pay-free')?.checked === true, specialPrice: spVal };
+  };
+  const effectivePlayers = () => {
+    const eff = effectivePlayer();
+    return app.players.map((item) => (item.id === p.id ? eff : item));
+  };
+  const effectivePromo = () => promoForPlayer({ player: effectivePlayer(), players: effectivePlayers(), roster: app.roster, matches: app.matches, prices: livePrices() });
   const paintPrices = () => {
-    const fresh = promoOf(p);
+    const fresh = effectivePromo();
     const badge = $('#pay-promo');
-    if (badge) badge.innerHTML = fresh ? `<div class="promo-badge">${esc(fresh.label)}</div>` : '';
+    if (badge) badge.innerHTML = promoBadgeHtml(fresh);
   };
   paintSelect(form.cashTo, initialTo('cash'));
   paintSelect(form.transferTo, initialTo('transfer'));
@@ -10395,14 +10464,15 @@ function openPaymentForm(m, p, opts = {}) {
   };
   const suggestedAmount = (input) => {
     if ((input === form.cash || input === form.transfer || input === form.pending) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
-    const promo = promoOf(p);
+    const promo = effectivePromo();
+    if (promo?.special) return promo.total;
     if (promo?.total > 0) return promo.total;
-    return priceOfMatch(m, livePrices());
+    return matchPriceForPlayer(effectivePlayer(), m, livePrices());
   };
   const paintPromoSplit = () => {
     const box = $('#pay-promo-split');
     if (!box) return;
-    const promo = promoOf(p);
+    const promo = effectivePromo();
     const blocked = splitBox?.checked || oldestBox?.checked;
     if (!promo || promo.rows.length < 2 || blocked) { box.hidden = true; box.innerHTML = ''; return; }
     const cashNow = readMoney(form.cash.value);
@@ -10432,15 +10502,34 @@ function openPaymentForm(m, p, opts = {}) {
     const creditNow = readMoney(form.fromCredit.value);
     const pendingNow = readMoney(form.pending.value);
     if (!cashNow.ok || !transferNow.ok || !creditNow.ok || !pendingNow.ok) return null;
-    const promo = (!oldestBox?.checked && !splitBox?.checked) ? promoOf(p) : null;
-    const group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: p, match: m }];
-    const shares = splitPaymentAcross({
-      cash: cashNow.amount, transfer: transferNow.amount, pending: pendingNow.amount, credit: creditNow.amount,
-    }, group.length);
+    const effP = effectivePlayer();
+    const promo = (!oldestBox?.checked && !splitBox?.checked) ? effectivePromo() : null;
+    const group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: effP, match: m }];
+    let shares;
+    if (promo?.special && group.length >= 2) {
+      const caps = promo.shares || group.map((row) => matchPriceForPlayer(row.player, row.match || m, livePrices()));
+      const alloc = (amt, rem) => {
+        let left = roundMoney(amt);
+        return rem.map((cap, j) => {
+          const take = j === rem.length - 1 ? left : roundMoney(Math.min(left, Math.max(0, cap)));
+          left = roundMoney(left - take);
+          return take;
+        });
+      };
+      const cS = alloc(cashNow.amount, caps);
+      const tS = alloc(transferNow.amount, caps.map((c, j) => Math.max(0, roundMoney(c - cS[j]))));
+      const pS = alloc(pendingNow.amount, caps.map((c, j) => Math.max(0, roundMoney(c - cS[j] - tS[j]))));
+      const rS = alloc(creditNow.amount, caps.map((c, j) => Math.max(0, roundMoney(c - cS[j] - tS[j] - pS[j]))));
+      shares = group.map((_, j) => ({ cash: cS[j], transfer: tS[j], pending: pS[j], credit: rS[j] }));
+    } else {
+      shares = splitPaymentAcross({
+        cash: cashNow.amount, transfer: transferNow.amount, pending: pendingNow.amount, credit: creditNow.amount,
+      }, group.length);
+    }
     const debts = olderDebts(p, group.map((row) => row.player.id));
     const planned = planRows({
       rows: group.map((row, i) => ({
-        due: group.length > 1 ? (promo.shares[i] || 0) : priceOfMatch(row.match || m, livePrices()),
+        due: group.length > 1 ? (promo.shares[i] ?? 0) : matchPriceForPlayer(row.player, row.match || m, livePrices()),
         signupName: row.player.signedUpWithName || row.player.addedBy || '',
         parts: (() => {
           // v299: lo que ya estaba cargado y no se tocó no se vuelve a anotar (ni queda pendiente de nadie).
@@ -10618,9 +10707,10 @@ function openPaymentForm(m, p, opts = {}) {
     const pending = readMoney(form.pending.value);
     const credit = readMoney(form.fromCredit.value);
     if (!cash.ok || !transfer.ok || !pending.ok || !credit.ok) return null;
+    const effList = effectivePlayers();
     return allocateGuestPromo({
-      people: guestPayees(),
-      players: app.players,
+      people: guestPayees().map((x) => (x.id === p.id ? effectivePlayer() : x)),
+      players: effList,
       roster: app.roster,
       matches: knownMatches(),
       prices: livePrices(),
@@ -10684,16 +10774,45 @@ function openPaymentForm(m, p, opts = {}) {
   paintPromoSplit();
   paintOverpay();
   const freeBox = $('#pay-free');
+  const paintSpecial = () => {
+    const on = specialBox?.checked === true;
+    if (on && freeBox?.checked) { freeBox.checked = false; paintFree(); }
+    if (specialInput) {
+      specialInput.disabled = !on;
+      if (!on) specialInput.value = '';
+    }
+    if (specialHint) specialHint.hidden = !on;
+    paintPrices();
+    paintPromoSplit();
+    paintOverpay();
+  };
   const paintFree = () => {
     const on = freeBox?.checked === true;
+    if (on && specialBox?.checked) {
+      specialBox.checked = false;
+      if (specialInput) { specialInput.disabled = true; specialInput.value = ''; }
+      if (specialHint) specialHint.hidden = true;
+    }
     for (const input of [form.cash, form.transfer, form.pending, form.fromCredit, form.cashTo, form.transferTo, form.pendingTo]) {
       if (!input) continue;
       input.disabled = on;
       if (on && input.tagName === 'INPUT') input.value = '';
     }
     if (on) $('#pay-err').textContent = '';
+    paintPrices();
+    paintPromoSplit();
+    paintOverpay();
   };
   if (freeBox) freeBox.onchange = paintFree;
+  if (specialBox) specialBox.onchange = () => {
+    paintSpecial();
+    if (specialBox.checked && specialInput) setTimeout(() => specialInput.focus(), 0);
+  };
+  if (specialInput) specialInput.addEventListener('input', () => {
+    paintPrices();
+    paintPromoSplit();
+    paintOverpay();
+  });
   if (freeBox?.checked) paintFree();
   const paySubmit = async (e) => {
     e.preventDefault();
@@ -10786,7 +10905,19 @@ function openPaymentForm(m, p, opts = {}) {
     if (!pending.ok) { $('#pay-err').textContent = pending.error; return; }
     const fromCredit = readMoney(form.fromCredit.value);
     if (!fromCredit.ok) { $('#pay-err').textContent = fromCredit.error; return; }
-    if (cash.amount + transfer.amount + pending.amount + fromCredit.amount <= 0) { $('#pay-err').textContent = 'Poné un monto.'; return; }
+    const special = readSpecial();
+    if (!special.ok) { $('#pay-err').textContent = special.error; return; }
+    const prevSpecial = specialPriceOf(p);
+    const specialChanged = special.value !== prevSpecial;
+    if (cash.amount + transfer.amount + pending.amount + fromCredit.amount <= 0) {
+      if (specialChanged) {
+        const msg = special.value !== null ? `Promo especial guardada (${formatARS(special.value)})` : 'Promo especial quitada';
+        leave(run(app.store.setSpecialPrice(p.id, special.value, app.who), msg));
+        return;
+      }
+      $('#pay-err').textContent = 'Poné un monto.';
+      return;
+    }
     const keepTransferParts = roundMoney(transfer.amount) === parts.transfer && Array.isArray(p.transferParts) && p.transferParts.length > 1 && p.transferParts.every((part) => String(part?.to || '').trim());
     if (cash.amount > 0 && !String(form.cashTo.value || '').trim()) { $('#pay-err').textContent = 'Elegí quién cobró el efectivo.'; return; }
     if (transfer.amount > 0 && !keepTransferParts && !String(form.transferTo.value || '').trim()) { $('#pay-err').textContent = 'Elegí quién cobró la transferencia.'; return; }
@@ -10809,7 +10940,14 @@ function openPaymentForm(m, p, opts = {}) {
       pendingTo: part.pending > 0 ? named(form.pendingTo.value) : null,
       creditTo: part.credit > 0 ? creditTo : null,
     });
+    const attachSpecial = (entries) => {
+      if (!specialChanged) return entries;
+      const hit = entries.find((entry) => entry.id === p.id);
+      if (hit) hit.input = { ...hit.input, specialPrice: special.value };
+      return entries;
+    };
     const finishPay = (entries, people, okMsg) => {
+      attachSpecial(entries);
       const delta = creditDelta(people, entries);
       if (delta < 0 && roundMoney(-delta) > creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid)) {
         $('#pay-err').textContent = 'No alcanza el saldo a favor.';
@@ -11061,6 +11199,7 @@ function openPaymentForm(m, p, opts = {}) {
         return;
       }
       const msg = ['Pago dividido', ...notes.map((item) => item.text)].filter(Boolean).join(' ');
+      attachSpecial(entries);
       const job = moves.length ? savePaymentsSpendingCredit(entries, msg, moves) : savePayments(entries, msg);
       leave(job);
       return;
@@ -11154,6 +11293,7 @@ function openPaymentForm(m, p, opts = {}) {
         grants.push({ personKey: creditKeyFor(p, found.uid), organizerUid: found.uid, organizerName: found.name, name: p.name, delta: item.amount });
       }
     }
+    attachSpecial(entries);
     if (!entries.length && !grants.length) { $('#pay-err').textContent = 'Poné un monto.'; return; }
     const people = planned.map((row) => row.player);
     const delta = creditDelta(people, entries);
