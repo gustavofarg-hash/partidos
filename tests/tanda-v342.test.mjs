@@ -16,8 +16,8 @@ const host = (mid) => ({ id: mid + '__' + RID, matchId: mid, matchDate: '2099-01
 const guest = (mid, n, name, at, o = {}) => ({ id: mid + '_' + n, matchId: mid, matchDate: '2099-01-01', name, invitedBy: mid + '__' + RID, addedByUid: ORG, signedUpWith: ORG, createdAt: at, ...o });
 
 test('v342: versión', () => {
-  assert.match(read('sw.js'), /f7c-v346/);
-  assert.match(app, /APP_VERSION = 'f7c-v346'/);
+  assert.match(read('sw.js'), /f7c-v347/);
+  assert.match(app, /APP_VERSION = 'f7c-v347'/);
 });
 
 test('v342: corto igual que el saludo del anfitrión', () => {
@@ -105,7 +105,7 @@ test('v342: la pantalla usa el corto y guarda el completo', () => {
 test('v342: demo guarda el completo y recuerda el origen', async () => {
   const m = mem();
   const demo = createDemoStore();
-  demo.key = 'f7c-v346-demo';
+  demo.key = 'f7c-v347-demo';
   demo.setActor({ uid: ORG, name: 'Pablo', role: 'organizer' });
   const a = await demo.addMatch({ date: '2099-03-02', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');
   const b = await demo.addMatch({ date: '2099-03-03', time: '19:00', capacity: 14, price: 5000 }, 'Pablo');

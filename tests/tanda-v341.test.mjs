@@ -10,8 +10,8 @@ const css = read('styles.css');
 const { guestPickAvailable } = guests;
 
 test('v341: versión', () => {
-  assert.match(read('sw.js'), /f7c-v346/);
-  assert.match(app, /APP_VERSION = 'f7c-v346'/);
+  assert.match(read('sw.js'), /f7c-v347/);
+  assert.match(app, /APP_VERSION = 'f7c-v347'/);
 });
 
 test('v341: la flecha aparece solo si queda algo para elegir', () => {

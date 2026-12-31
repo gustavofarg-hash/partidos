@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v346';
+const APP_VERSION = 'f7c-v347';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1501,15 +1501,6 @@ function specialSlotExtra(player, match) {
   }).join('');
   return `<div class="special-full"><div class="special-breakdown">${lines}<div class="total"><span>Total del día</span><b>${esc(formatARS(promo.total))}</b></div></div></div>`;
 }
-function matchSpecialTagsHtml(m) {
-  const rows = playersOf(m.id).filter((p) => hasSpecialPromo(p) && !isFreePlay(p));
-  if (!rows.length) return '';
-  const tags = rows.map((p) => {
-    const who = givenName(p, app.roster) || shownName(p);
-    return `<span class="promo-badge special-badge">Promo especial · ${esc(who)} ${esc(formatARS(specialPriceOf(p)))}</span>`;
-  }).join('');
-  return `<div class="match-special-tags">${tags}</div>`;
-}
 function sortedMatches() {
   return [...app.matches].sort((a, b) => (a.startsAt ?? toEpoch(a.date, a.time)) - (b.startsAt ?? toEpoch(b.date, b.time)));
 }
@@ -2126,8 +2117,8 @@ function oweBox(m) {
     // v296: «transf. después» antes del monto, en el ámbar de «Transfiere después»; el nombre largo se corta con «…».
     const later = player && paymentParts(player).pending > 0 ? '<i class="owe-mark">transf. después</i>' : '';
     const pr = player ? promoOf(player) : null;
-    const tag = pr && (!pr.special || pr.ownSpecial)
-      ? `<span class="owe-detail"><span class="promo-badge${pr.ownSpecial ? ' special-badge' : ''}">${esc(pr.label)}</span></span>`
+    const tag = pr && !pr.special
+      ? `<span class="owe-detail"><span class="promo-badge">${esc(pr.label)}</span></span>`
       : '';
     return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b>${tag}</button></li>`;
   }).join('');
@@ -2167,7 +2158,6 @@ function matchCard(m, opts = {}) {
       ${matchOrganizersLineHtml(m)}
       ${note}
       ${waiting}
-      ${matchSpecialTagsHtml(m)}
       <span class="trial-only trial-enrolled">Jugadores anotados</span>
       ${dots}
     </div>
@@ -10946,6 +10936,17 @@ function openPaymentForm(m, p, opts = {}) {
       if (hit) hit.input = { ...hit.input, specialPrice: special.value };
       return entries;
     };
+    // v347: Guardar atómico escribe los pagos; la Promo especial se guarda aparte después,
+    // en cualquier camino de este formulario (también si el pago quedó repartido en otro partido).
+    const applyFormPaySave = async (entries, credits) => {
+      if (!specialChanged) return applyPaySave(entries, credits);
+      await applyPaySave(entries, credits);
+      await app.store.setSpecialPrice(p.id, special.value, app.who);
+    };
+    const saveFormPayments = (entries, okMsg) => (specialChanged ? run(applyFormPaySave(entries, []), okMsg) : savePayments(entries, okMsg));
+    const saveFormPaymentsSpendingCredit = (entries, okMsg, creditMove) => (specialChanged
+      ? run(applyFormPaySave(entries, creditMove), okMsg)
+      : savePaymentsSpendingCredit(entries, okMsg, creditMove));
     const finishPay = (entries, people, okMsg) => {
       attachSpecial(entries);
       const delta = creditDelta(people, entries);
@@ -10958,8 +10959,8 @@ function openPaymentForm(m, p, opts = {}) {
         return;
       }
       const job = delta
-        ? savePaymentsSpendingCredit(entries, okMsg, creditMoveFor(p, delta))
-        : savePayments(entries, okMsg);
+        ? saveFormPaymentsSpendingCredit(entries, okMsg, creditMoveFor(p, delta))
+        : saveFormPayments(entries, okMsg);
       leave(job);
     };
     if (bothOn()) {
@@ -11056,7 +11057,7 @@ function openPaymentForm(m, p, opts = {}) {
       const msg = [summary, ...notes.map((item) => item.text)].filter(Boolean).join('. ').replace(/\.\./g, '.');
       if (grants.length) {
         const job = (async () => {
-          await applyPaySave(entries, moves);
+          await applyFormPaySave(entries, moves);
           for (const grant of grants) {
             await app.store.recordCreditLoad({ match: null, player: { ...p, creditTo: grant.organizerName }, amount: grant.delta, solo: true });
           }
@@ -11064,7 +11065,7 @@ function openPaymentForm(m, p, opts = {}) {
         leave(run(job, msg));
         return;
       }
-      const job = moves.length ? savePaymentsSpendingCredit(entries, msg, moves) : savePayments(entries, msg);
+      const job = moves.length ? saveFormPaymentsSpendingCredit(entries, msg, moves) : saveFormPayments(entries, msg);
       leave(job);
       return;
     }
@@ -11150,7 +11151,7 @@ function openPaymentForm(m, p, opts = {}) {
         }
         const moves = mergeCreditMoves([...(delta ? [creditMoveFor(p, delta)] : []), ...grants]);
         const job = (async () => {
-          await applyPaySave(entries, moves);
+          await applyFormPaySave(entries, moves);
           for (const grant of grants) {
             await app.store.recordCreditLoad({ match: null, player: { ...p, creditTo: grant.organizerName }, amount: grant.delta, solo: true });
           }
@@ -11200,7 +11201,7 @@ function openPaymentForm(m, p, opts = {}) {
       }
       const msg = ['Pago dividido', ...notes.map((item) => item.text)].filter(Boolean).join(' ');
       attachSpecial(entries);
-      const job = moves.length ? savePaymentsSpendingCredit(entries, msg, moves) : savePayments(entries, msg);
+      const job = moves.length ? saveFormPaymentsSpendingCredit(entries, msg, moves) : saveFormPayments(entries, msg);
       leave(job);
       return;
     }
@@ -11338,7 +11339,7 @@ function openPaymentForm(m, p, opts = {}) {
         });
       }
       const moves = mergeCreditMoves([...(delta ? [creditMoveFor(p, delta)] : []), ...grants]);
-      await applyPaySave([...entries, ...debtEntries], moves);
+      await applyFormPaySave([...entries, ...debtEntries], moves);
       for (const grant of grants) {
         await app.store.recordCreditLoad({ match: null, player: { ...p, creditTo: grant.organizerName }, amount: grant.delta, solo: true });
       }

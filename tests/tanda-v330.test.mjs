@@ -12,8 +12,8 @@ const app = read('js/app.js');
 const css = read('styles.css');
 
 test('v330: versión', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v346'/);
-  assert.match(app, /const APP_VERSION = 'f7c-v346'/);
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v347'/);
+  assert.match(app, /const APP_VERSION = 'f7c-v347'/);
 });
 
 test('v330 ítem 1: la hoja de Pago no reacciona al scroll del viewport visual ni suma offsetTop', () => {

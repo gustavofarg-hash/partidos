@@ -23,8 +23,8 @@ function installMemoryLocalStorage() {
 }
 
 test('v345: versión', () => {
-  assert.match(read('sw.js'), /f7c-v346/);
-  assert.match(app, /APP_VERSION = 'f7c-v346'/);
+  assert.match(read('sw.js'), /f7c-v347/);
+  assert.match(app, /APP_VERSION = 'f7c-v347'/);
 });
 
 test('v345: las sugerencias de invitados del Autoservicio van siempre alfabéticas', () => {
