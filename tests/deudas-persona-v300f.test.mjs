@@ -104,9 +104,9 @@ test('v300f: sin ficha ni teléfono la agrupación sigue como antes (por nombre)
 });
 
 test('v300f: app.js usa la identidad unificada en el modal, olderDebts, la tarjeta, el menú y el saldo', () => {
-  const debtsOf = app.slice(app.indexOf('const debtsOf = () => {'), app.indexOf('const debtsOf = () => {') + 1400);
-  assert.match(debtsOf, /const keys = personKeys\(p, app\.players, app\.roster\);/);
-  assert.match(debtsOf, /sharePersonKey\(personKeys\(other, app\.players, app\.roster\), keys\)/);
+  const debtsOf = app.slice(app.indexOf('const debtsOf = (debtPlayers = app.players) => {'), app.indexOf('const debtsOf = (debtPlayers = app.players) => {') + 1400);
+  assert.match(debtsOf, /const keys = personKeys\(p, debtPlayers, app\.roster\);/);
+  assert.match(debtsOf, /sharePersonKey\(personKeys\(other, debtPlayers, app\.roster\), keys\)/);
   assert.doesNotMatch(debtsOf, /personKey\(other, app\.players\) !== key/);
   const older = app.slice(app.indexOf('function olderDebts('), app.indexOf('function olderDebts(') + 900);
   assert.match(older, /personKeys\(player, app\.players, app\.roster\)/);
@@ -122,6 +122,6 @@ test('v300f: app.js usa la identidad unificada en el modal, olderDebts, la tarje
 });
 
 test('v300f: versión', () => {
-  assert.match(sw, /const VERSION = 'f7c-v349'/);
-  assert.match(app, /APP_VERSION = 'f7c-v349'/);
+  assert.match(sw, /const VERSION = 'f7c-v353'/);
+  assert.match(app, /APP_VERSION = 'f7c-v353'/);
 });

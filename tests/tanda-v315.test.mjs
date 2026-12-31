@@ -23,10 +23,10 @@ function installMemoryLocalStorage() {
 }
 
 // ---------- Versión ----------
-test('v315: la versión es f7c-v349 en sw, páginas y app', () => {
+test('v315: la versión es f7c-v353 en sw, páginas y app', () => {
   for (const f of ['sw.js', 'index.html', 'c/index.html', 'confirmar.html', 'autoservicio/index.html', 'js/app.js']) {
     const s = read(f);
-    assert.ok(s.includes('f7c-v349'), f + ' dice v315');
+    assert.ok(s.includes('f7c-v353'), f + ' dice v315');
     assert.ok(!s.includes('f7c-v314'), f + ' no dice v314');
   }
 });
