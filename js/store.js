@@ -101,7 +101,7 @@ import { ROSTER_CACHE_SAVE_DEBOUNCE_MS, applyRosterDelta, clearRosterCache, isIn
 // v303: ids por consulta de playerContacts (Firestore acepta hasta 30 en un «in»).
 const PLAYER_CONTACT_CHUNK = 30;
 import { cleanPlayerNote, guestListenPlan, HISTORY_PAGE, playerLinkKey, shareTokenStamps, historyBounds, historyCaption, historyPageMerge, historyWindow, matchAlreadyPlayed, matchQueryPlan, splitNear, playerVisibleBackfill, rosterDeleteReasons, storedLevel } from './profile.js';
-import { paymentRecord, receivePendingTransfer } from './payments.js';
+import { paymentRecord, receivePendingTransfer, roundARS } from './payments.js';
 import { CREDIT_HISTORY_PAGE, creditDocId, creditHistoryEntry, nextCredit, paidAmountToCredit } from './credit.js';
 import { MAX_PRICE } from './prices.js';
 import { PRICES_DENIED_READ, priceRecord } from './prices.js';
@@ -1830,6 +1830,64 @@ export class LocalStore {
     if (!db.payBatches?.[id]) return;
     delete db.payBatches[id];
     this._save(db);
+  }
+  /** v349: saldo a favor de una persona con un organizador, leído directo (también el de otro organizador). */
+  async readCreditAmount(personKey, organizerUid) {
+    const id = creditDocId(personKey, organizerUid);
+    if (!id) return 0;
+    return Number(this._load().credits?.[id]?.amount) || 0;
+  }
+  /**
+   * v349: anular un pago en un solo paso (modo demo): saldos (+ creditHistory), pagos, registro
+   * «Anulado» y el borrado del recuerdo payBatches se aplican sobre una copia y se guardan juntos.
+   */
+  async commitAnnul({ moves = [], writes = [], logs = [], batchId = '', who = '' } = {}) {
+    const db = structuredClone(this._load());
+    db.credits ||= {};
+    db.creditHistory ||= {};
+    const annulWrite = (writes || []).map((w) => (w?.id && db.players[w.id] ? { id: w.id, ...db.players[w.id] } : null)).find(Boolean) || null;
+    const annulMatch = annulWrite && db.matches[annulWrite.matchId] ? { id: annulWrite.matchId, ...db.matches[annulWrite.matchId] } : null;
+    const full = (moves || []).filter((move) => move && roundARS(move.delta)).map((move) => ({
+      ...move,
+      reason: 'Anulación de pago',
+      match: annulMatch,
+      rosterId: move.rosterId || annulWrite?.rosterId || '',
+    }));
+    for (const group of groupCreditMoves(full, who)) {
+      const prev = Number(db.credits[group.id]?.amount) || 0;
+      const next = nextCredit(prev, group.delta);
+      if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+      if (next.amount <= 0) delete db.credits[group.id];
+      else db.credits[group.id] = { personKey: group.personKey, organizerUid: group.organizerUid, organizerName: group.organizerName, name: group.name, amount: next.amount, updatedAt: Date.now(), updatedBy: String(who || '').slice(0, 40) };
+      for (const move of group.moves) {
+        const entry = creditHistoryEntry({ ...move, personKey: group.personKey, organizerUid: group.organizerUid, organizerName: group.organizerName, name: String(move.name || '').trim().slice(0, 60) }, this._actor());
+        if (entry) db.creditHistory[rid()] = entry;
+      }
+    }
+    const due = [];
+    for (const write of writes || []) {
+      if (!write?.id) continue;
+      const rec = paymentRecord(write.input, who);
+      if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
+      if (!db.players[write.id]) continue;
+      db.players[write.id] = { ...db.players[write.id], ...rec.patch, updatedAt: Date.now() };
+      due.push(write);
+    }
+    for (const line of logs || []) {
+      const player = line?.playerId && db.players[line.playerId] ? { id: line.playerId, ...db.players[line.playerId] } : null;
+      if (!player || !line.entry?.type) continue;
+      const match = db.matches[player.matchId] ? { id: player.matchId, ...db.matches[player.matchId] } : { id: player.matchId };
+      this._pushLogs(db, [pagoEntry(this._actor(), match, this._venuesOf(db), player, this._matesOf(db, player.matchId), line.entry, undefined, this._logRoster(db))]);
+    }
+    if (batchId && db.payBatches?.[batchId]) delete db.payBatches[batchId];
+    this._save(db);
+    for (const write of due) {
+      const input = write.input;
+      const row = this._load().players[write.id];
+      if (input?.freePlay === true && row?.specialPrice != null) await this.setSpecialPrice(write.id, null, who);
+      else if (input && 'specialPrice' in input && input.specialPrice !== row?.specialPrice) await this.setSpecialPrice(write.id, input.specialPrice, who);
+      else if (row && 'freePlay' in (paymentRecord(input, who).patch || {})) await this.refreshDue(write.id);
+    }
   }
   async logPlayerPago(playerId, line) {
     const db = this._load();
@@ -7765,6 +7823,89 @@ export class FirebaseStore {
     for (const row of rows || []) if (row?.id) byId.set(row.id, row);
     this.state.payBatches = [...byId.values()];
     this._emit();
+  }
+  /** v349: saldo a favor de una persona con un organizador, leído por id (las reglas dejan leer el de otro organizador). */
+  async readCreditAmount(personKey, organizerUid) {
+    const id = creditDocId(personKey, organizerUid);
+    if (!id) return 0;
+    if (!this.fs) return Number(this.state.credits?.find?.((row) => row.id === id)?.amount) || 0;
+    const { doc, getDoc } = this.fs;
+    const snap = await getDoc(doc(this.db, 'credits', id));
+    return snap.exists() ? Number(snap.data()?.amount) || 0 : 0;
+  }
+  /**
+   * v349: anular un pago en UNA transacción: saldos (+ creditHistory), pagos, registro «Anulado»
+   * y el borrado del recuerdo payBatches. Si algo falla (por ejemplo, un permiso), no queda nada a medias.
+   * Los saldos se leen dentro de la transacción, también los de otro organizador.
+   */
+  async commitAnnul({ moves = [], writes = [], logs = [], batchId = '', who = '' } = {}) {
+    const { doc, runTransaction } = this.fs;
+    const annulWrite = (writes || []).map((w) => (w?.id ? this.state.players.find((item) => item.id === w.id) : null)).find(Boolean) || null;
+    const annulMatch = annulWrite?.matchId ? this.state.matches.find((item) => item.id === annulWrite.matchId) || null : null;
+    const full = (moves || []).filter((move) => move && roundARS(move.delta)).map((move) => ({
+      ...move,
+      reason: 'Anulación de pago',
+      match: annulMatch,
+      rosterId: move.rosterId || annulWrite?.rosterId || '',
+    }));
+    const groups = groupCreditMoves(full, who);
+    const prepared = [];
+    for (const write of writes || []) {
+      if (!write?.id) continue;
+      const rec = paymentRecord(write.input, who);
+      if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
+      prepared.push({ id: write.id, input: write.input, patch: rec.patch });
+    }
+    const logEntries = [];
+    for (const line of logs || []) {
+      const player = line?.playerId ? this.state.players.find((item) => item.id === line.playerId) : null;
+      if (!player || !line.entry?.type) continue;
+      const match = this.state.matches.find((item) => item.id === player.matchId) || { id: player.matchId };
+      const mates = this.state.players.filter((item) => item.matchId === player.matchId);
+      logEntries.push(pagoEntry(this._actor(), match, this.state.venues, player, mates, line.entry, undefined, this._logRoster()));
+    }
+    await runTransaction(this.db, async (tx) => {
+      const creditReads = [];
+      for (const group of groups) {
+        const ref = doc(this.db, 'credits', group.id);
+        const snap = await tx.get(ref);
+        creditReads.push({ group, ref, exists: snap.exists(), prev: snap.exists() ? Number(snap.data()?.amount) || 0 : 0 });
+      }
+      const batchRef = batchId ? doc(this.db, 'payBatches', batchId) : null;
+      const batchSnap = batchRef ? await tx.get(batchRef) : null;
+      const now = Date.now();
+      for (const item of creditReads) {
+        const g = item.group;
+        const next = nextCredit(item.prev, g.delta);
+        if (!next.ok) throw Object.assign(new Error(next.error), { code: 'invalid-credit' });
+        if (next.amount <= 0) {
+          if (item.exists) tx.delete(item.ref);
+        } else {
+          tx.set(item.ref, { personKey: g.personKey, organizerUid: g.organizerUid, organizerName: g.organizerName, name: g.name, amount: next.amount, updatedAt: now, updatedBy: String(who || '').slice(0, 40) });
+        }
+        for (const move of g.moves) {
+          const entry = creditHistoryEntry({ ...move, personKey: g.personKey, organizerUid: g.organizerUid, organizerName: g.organizerName, name: String(move.name || '').trim().slice(0, 60) }, this._actor());
+          if (entry) tx.set(doc(this.db, 'creditHistory', rid()), entry);
+        }
+      }
+      for (const item of prepared) tx.update(doc(this.db, 'players', item.id), { ...item.patch, updatedAt: now });
+      for (const entry of logEntries) {
+        if (!entry?.type || (!entry.actorUid && !entry.actorName)) continue;
+        tx.set(doc(this.db, 'log', rid()), entry);
+      }
+      if (batchRef && batchSnap?.exists()) tx.delete(batchRef);
+    });
+    if (batchId) {
+      this.state.payBatches = (this.state.payBatches || []).filter((row) => row.id !== batchId);
+      this._emit();
+    }
+    for (const item of prepared) {
+      const before = this.state.players.find((row) => row.id === item.id) || null;
+      const after = before ? { ...before, ...item.patch } : null;
+      if (item.input?.freePlay === true && before?.specialPrice != null) await this.setSpecialPrice(item.id, null, who);
+      else if (item.input && 'specialPrice' in item.input && item.input.specialPrice !== before?.specialPrice) await this.setSpecialPrice(item.id, item.input.specialPrice, who);
+      else if (after && 'freePlay' in item.patch) await this.refreshDue(item.id, after);
+    }
   }
   /**
    * v303: los Guardar que pueden incluir a este jugador. Un Guardar es siempre posterior al alta del jugador,
