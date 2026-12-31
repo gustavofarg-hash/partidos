@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v348';
+const APP_VERSION = 'f7c-v349';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -2117,8 +2117,9 @@ function oweBox(m) {
     // v296: «transf. después» antes del monto, en el ámbar de «Transfiere después»; el nombre largo se corta con «…».
     const later = player && paymentParts(player).pending > 0 ? '<i class="owe-mark">transf. después</i>' : '';
     const pr = player ? promoOf(player) : null;
-    const tag = pr && !pr.special
-      ? `<span class="owe-detail"><span class="promo-badge">${esc(pr.label)}</span></span>`
+    // v349: la Promo especial va en el mismo lugar que la promo normal, con su cartel naranja.
+    const tag = pr && pr.label
+      ? `<span class="owe-detail"><span class="promo-badge${pr.special ? ' special-badge' : ''}">${esc(pr.label)}</span></span>`
       : '';
     return `<li><button type="button" class="owe-player${player ? suspendedClass(player) : ''}" data-owe-player="${esc(row.id)}"><span class="owe-name">${player ? suspendedName(player, name) : esc(name)}</span>${later}<b>${esc(formatARS(row.owed))}</b>${tag}</button></li>`;
   }).join('');
@@ -9949,25 +9950,26 @@ function annulConfirmText(batch) {
 }
 
 async function finishAnnul(moves, writes, logs, batchId) {
-  for (const move of moves) {
-    if (move.delta < 0 && roundMoney(-move.delta) > creditBalance(app.credits, move.personKey, move.organizerUid)) {
+  try {
+    // v349: el saldo a favor se mira con el organizador del movimiento (puede ser otro), leído directo.
+    // Antes se miraba solo la lista propia (app.credits), que no trae los saldos de otros organizadores.
+    for (const move of moves) {
+      if (!(move.delta < 0)) continue;
+      const have = typeof app.store?.readCreditAmount === 'function'
+        ? await app.store.readCreditAmount(move.personKey, move.organizerUid)
+        : creditBalance(app.credits, move.personKey, move.organizerUid);
+      if (roundMoney(-move.delta) > have) {
+        askNotice('No alcanza el saldo a favor para anular este pago.');
+        return false;
+      }
+    }
+    // v349: saldos, pagos, registro y borrado del Guardar van juntos (todo o nada).
+    await app.store.commitAnnul({ moves, writes, logs, batchId, who: app.who });
+  } catch (error) {
+    if (error?.code === 'invalid-credit' && /No alcanza el saldo/.test(String(error?.message || ''))) {
       askNotice('No alcanza el saldo a favor para anular este pago.');
       return false;
     }
-  }
-  const done = [];
-  try {
-    const annulPlayer = (writes || []).map((w) => w?.id ? app.players.find((item) => item.id === w.id) : null).find(Boolean) || null;
-    const annulMatch = annulPlayer?.matchId ? knownMatches().find((item) => item.id === annulPlayer.matchId) || null : null;
-    for (const move of moves) {
-      await app.store.adjustCredit({ ...move, reason: 'Anulación de pago', match: annulMatch, rosterId: move.rosterId || annulPlayer?.rosterId || '' }, app.who);
-      done.push(move);
-    }
-    for (const write of writes) await app.store.setPayment(write.id, write.input, app.who, { log: false });
-    for (const line of logs) await app.store.logPlayerPago(line.playerId, line.entry);
-    if (batchId && app.store.deletePayBatch) await app.store.deletePayBatch(batchId);
-  } catch (error) {
-    for (const move of done) await app.store.adjustCredit({ ...move, delta: roundMoney(-move.delta), reason: 'Reversa por error al guardar' }, app.who);
     askNotice(saveErrorText(error, error?.message || 'No se pudo anular el pago.'));
     return false;
   }

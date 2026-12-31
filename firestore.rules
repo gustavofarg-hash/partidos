@@ -2262,7 +2262,45 @@ service cloud.firestore {
       allow create: if isActiveStaff() && validPayBatch(request.resource.data)
           && batchId == request.auth.uid + '_' + string(request.resource.data.at);
       allow delete: if isActiveStaff() && resource.data.ownerUid == request.auth.uid;
+      // v349: quien cobró un pago de ese Guardar puede borrarlo al anularlo, aunque lo haya
+      // guardado otro organizador (por ejemplo, otro organizador aplicó la Promo especial).
+      // Solo si en ese mismo guardado se cambia el pago de un jugador incluido en ese Guardar.
+      allow delete: if isActiveStaff() && payBatchReceiverAnnul(resource.data);
       allow update: if false;
+    }
+
+    // v349: el nombre del organizador figura como cobrador (o destinatario) dentro del Guardar,
+    // y algún jugador de ese Guardar cambia su pago en esta misma escritura.
+    function payBatchReceiverAnnul(d) {
+      let me = userData().get('name', '');
+      return me is string && me.size() > 0 && me.size() <= 40
+          && d.payload is string
+          && payBatchNamesCollector(d.payload, me)
+          && payBatchPlayerChanged(d.payload);
+    }
+    function payBatchNamesCollector(payload, me) {
+      let n = me;
+      return payload.matches('.*"(transferTo|cashTo|pendingTo|creditTo)":"' + n + '".*')
+          || payload.matches('.*"to":"' + n + '".*');
+    }
+    function batchPlayerPath(id) {
+      return /databases/$(database)/documents/players/$(id);
+    }
+    function batchPlayerChanged(id) {
+      return id.size() > 0 && id.size() <= 200 && id.matches('^[A-Za-z0-9_-]+$')
+          && exists(batchPlayerPath(id)) && existsAfter(batchPlayerPath(id))
+          && getAfter(batchPlayerPath(id)).data.diff(get(batchPlayerPath(id)).data).affectedKeys()
+               .hasAny(['paid', 'amount', 'method', 'receivedBy', 'cash', 'transfer', 'pendingTransfer',
+                        'cashTo', 'transferTo', 'pendingTo', 'transferParts', 'freePlay', 'fromCredit', 'creditTo', 'autoCredit']);
+    }
+    function payBatchPlayerChanged(payload) {
+      let ids = payload.split('"playerId":"');
+      return (ids.size() > 1 && batchPlayerChanged(ids[1].split('"')[0]))
+          || (ids.size() > 2 && batchPlayerChanged(ids[2].split('"')[0]))
+          || (ids.size() > 3 && batchPlayerChanged(ids[3].split('"')[0]))
+          || (ids.size() > 4 && batchPlayerChanged(ids[4].split('"')[0]))
+          || (ids.size() > 5 && batchPlayerChanged(ids[5].split('"')[0]))
+          || (ids.size() > 6 && batchPlayerChanged(ids[6].split('"')[0]));
     }
 
     match /suspensionHistory/{eventId} {
