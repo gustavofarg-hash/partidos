@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v349';
+const APP_VERSION = 'f7c-v353';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1483,23 +1483,8 @@ function promoBadgeHtml(promo) {
 function promoBadge(player) {
   const promo = promoOf(player);
   if (!promo) return '';
-  if (promo.special && promo.count === 1) return '';
+  // v350: la Promo especial va en el mismo lugar que la promo normal.
   return promoBadgeHtml(promo);
-}
-function specialSlotExtra(player, match) {
-  const promo = promoOf(player);
-  if (!promo?.special) return '';
-  if (promo.count === 1) {
-    const normal = priceOfMatch(match, livePrices());
-    const strike = promo.share !== normal ? `<span class="special-strike">${esc(formatARS(normal))}</span>` : '';
-    return `<div class="special-full"><div class="promo-badge special-badge">${esc(promo.label)}</div>${strike}</div>`;
-  }
-  const lines = promo.rows.map((row, i) => {
-    const hr = String(row.match?.time || '--:--');
-    const kind = hasSpecialPromo(row.player) ? 'Promo especial' : 'Precio normal';
-    return `<div><span>${esc(hr)} · ${kind}</span><b>${esc(formatARS(promo.shares[i] ?? 0))}</b></div>`;
-  }).join('');
-  return `<div class="special-full"><div class="special-breakdown">${lines}<div class="total"><span>Total del día</span><b>${esc(formatARS(promo.total))}</b></div></div></div>`;
 }
 function sortedMatches() {
   return [...app.matches].sort((a, b) => (a.startsAt ?? toEpoch(a.date, a.time)) - (b.startsAt ?? toEpoch(b.date, b.time)));
@@ -1814,6 +1799,7 @@ function render() {
   paintConfirmTop();
   armOrganizerPush();
   requestAnimationFrame(placeBars);
+  scheduleDeferredDebtData(r);
   if (app.revealPlayerId && !app.revealShown) settleRevealedPlayer();
   const revealingHere = !!(app.revealPlayerId && !app.revealShown && addedPlayerRow(app.revealPlayerId));
   if (same && y > 0 && !revealingHere && !rosterRevealJustScrolled) {
@@ -1824,6 +1810,49 @@ function render() {
       if ((document.scrollingElement?.scrollTop || 0) !== top) document.scrollingElement.scrollTop = top;
     });
   }
+}
+
+// v353: el detalle del partido y Jugadores muestran deudas de días anteriores.
+// Esos datos se piden después del primer dibujo, así la pantalla abre igual de rápido.
+function routeNeedsDebtData(name) {
+  return name === 'match' || name === 'roster';
+}
+let deferredDebtLoad = null;
+function scheduleDeferredDebtData(r) {
+  if (!routeNeedsDebtData(r.name) || app.guestPlayer || !app.session?.user) return;
+  const store = app.store;
+  if (store?.mode !== 'firebase' || typeof store.ensureData !== 'function') return;
+  if (store._lazyWanted?.has('history')) return;
+  if (r.name === 'match' && !$('#slots')) return;
+  // Ensanchar la escucha cancela la inicial: esperar a que lleguen los jugadores actuales.
+  const initialReady = () => !store.state || (store.state.matchesReady !== false && Array.isArray(store._buckets?.players?.narrow));
+  if (!initialReady()) return;
+  if (deferredDebtLoad?.store === store) return;
+  const job = { store, done: false, timer: 0 };
+  deferredDebtLoad = job;
+  const run = () => {
+    if (job.done) return;
+    job.done = true;
+    clearTimeout(job.timer);
+    if (deferredDebtLoad === job) deferredDebtLoad = null;
+    if (app.store !== store || app.guestPlayer || !app.session?.user) return;
+    if (!routeNeedsDebtData(route().name) || !initialReady()) return;
+    if (store._lazyWanted?.has('history')) return;
+    try { store.ensureData('history'); } catch { /* sin conexión: se muestran los datos que haya */ }
+  };
+  // Respaldo si la página pasa a segundo plano y el navegador no dibuja cuadros.
+  job.timer = setTimeout(run, 500);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 0)));
+  }
+}
+
+function debtDataSnapshot() {
+  return [app.matches, app.history, app.players, app.roster, app.prices, app.credits, app.creditsError,
+    app.compensations, app.rosterWatch, app.rosterCovered, app.rosterDates];
+}
+function sameDebtData(a, b) {
+  return !!a && !!b && a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
 function addedPlayerRow(id) {
@@ -3092,7 +3121,6 @@ function renderMatch(id) {
           ${promoBadge(p)}
         </div>
         ${slotSide(p, m, readOnly, payText)}
-        ${specialSlotExtra(p, m)}
         ${prevDebt}
       </li>`);
   }
@@ -10456,11 +10484,64 @@ function openPaymentForm(m, p, opts = {}) {
   };
   const suggestedAmount = (input) => {
     if ((input === form.cash || input === form.transfer || input === form.pending) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
+    // v352: con «Cancelar primero las deudas más viejas», se propone todo lo que ese guardado cancelaría,
+    // menos lo que ya está escrito en los otros campos (incluido el crédito).
+    if ((input === form.cash || input === form.transfer || input === form.pending) && oldestBox?.checked) {
+      if ($('#pay-free')?.checked) return null;
+      const debts = debtsOf();
+      if (debts.length >= 2) {
+        const draft = effectivePlayer();
+        const changed = draft.specialPrice !== specialPriceOf(p) || draft.freePlay !== isFreePlay(p);
+        const rows = changed ? debtsOf(effectivePlayers()) : debts;
+        const owed = rows.reduce((sum, row) => sum + (Number(row.owed) || 0), 0);
+        const others = [form.cash, form.transfer, form.pending, form.fromCredit]
+          .filter((field) => field && field !== input)
+          .reduce((sum, field) => { const read = readMoney(field.value); return sum + (read.ok ? read.amount : 0); }, 0);
+        const left = roundMoney(owed - others);
+        return left > 0 ? left : null;
+      }
+    }
     const promo = effectivePromo();
     if (promo?.special) return promo.total;
     if (promo?.total > 0) return promo.total;
     return matchPriceForPlayer(effectivePlayer(), m, livePrices());
   };
+  // v351: al abrir un pago ya guardado, los campos muestran solo lo de este partido.
+  // Ese monto no se vuelve a repartir entre los demás partidos del día.
+  const savedDayPayment = roundMoney(parts.cash + parts.transfer + parts.pending + parts.credit) > 0;
+  const openedCollectors = {
+    cash: form.cashTo.value,
+    transfer: form.transferTo.value,
+    pending: form.pendingTo.value,
+  };
+  const savedPaymentMode = () => {
+    if (!savedDayPayment || oldestBox?.checked || splitBox?.checked) return '';
+    const dayPromo = effectivePromo();
+    if (!dayPromo || dayPromo.rows.length < 2) return '';
+    const i = dayPromo.rows.findIndex((row) => row.player.id === p.id);
+    if (i < 0) return '';
+    const values = { cash: form.cash, transfer: form.transfer, pending: form.pending, credit: form.fromCredit };
+    const now = {};
+    for (const [key, input] of Object.entries(values)) {
+      const parsed = readMoney(input.value);
+      if (!parsed.ok) return '';
+      now[key] = roundMoney(parsed.amount);
+    }
+    if (Object.keys(values).every((key) => now[key] === roundMoney(parts[key]))) return 'same';
+    const total = roundMoney(now.cash + now.transfer + now.pending + now.credit);
+    // Si escribe más que el precio de este partido, se reparte el pago entre el día como antes.
+    if (total > 0 && total <= roundMoney(dayPromo.shares?.[i] ?? 0)) return 'edit';
+    return '';
+  };
+  const unchangedSavedPayment = () => {
+    if (savedPaymentMode() !== 'same' || $('#pay-free')?.checked) return false;
+    const special = readSpecial();
+    if (!special.ok || special.value !== specialPriceOf(p)) return false;
+    return (parts.cash <= 0 || form.cashTo.value === openedCollectors.cash)
+      && (parts.transfer <= 0 || form.transferTo.value === openedCollectors.transfer)
+      && (parts.pending <= 0 || form.pendingTo.value === openedCollectors.pending);
+  };
+
   const paintPromoSplit = () => {
     const box = $('#pay-promo-split');
     if (!box) return;
@@ -10482,11 +10563,34 @@ function openPaymentForm(m, p, opts = {}) {
     const totals = planned
       ? planned.map((row) => roundMoney((row.applied?.used || []).reduce((sum, slice) => sum + slice.amount, 0) + (row.pendingTransfer || 0) + (row.fromCredit || 0)))
       : shares.map((share) => roundMoney(share.cash + share.transfer + share.pending + share.credit));
+    const mode = savedPaymentMode();
+    if (mode && planned?.length === 1) {
+      // Los otros partidos muestran lo que ya tienen guardado: este pago no los cambia.
+      const stored = (player) => {
+        const x = paymentParts(app.players.find((item) => item.id === player.id) || player);
+        return roundMoney(x.cash + x.transfer + x.pending + x.credit);
+      };
+      const all = promo.rows.map((row) => {
+        const value = row.player.id === p.id
+          ? (unchangedSavedPayment() ? stored(row.player) : totals[0])
+          : stored(row.player);
+        return '<li><span>' + esc(fmtWhen(row.match)) + '</span><b>' + esc(formatARS(value || 0)) + '</b></li>';
+      }).join('');
+      box.hidden = false;
+      const text = unchangedSavedPayment()
+        ? 'Pagos guardados de este día. Si guardás sin cambios, los pagos quedan como están.'
+        : 'Este cambio se guarda solo en este partido.';
+      box.innerHTML = '<p class="hint">' + text + '</p><ul class="pay-split-preview">' + all + '</ul>';
+      return;
+    }
     const uneven = totals.some((total, i) => i > 0 && total !== totals[0]);
     const lines = promo.rows.map((row, i) => `<li><span>${esc(fmtWhen(row.match))}</span><b>${esc(formatARS(totals[i] || 0))}</b></li>`).join('');
-    const odd = uneven ? '<p class="hint">El peso que sobra queda en el primer partido.</p>' : '';
+    const priceShares = promo.shares || [];
+    const differentPrices = priceShares.some((price, i) => i > 0 && roundMoney(price) !== roundMoney(priceShares[0]));
+    const odd = uneven && !differentPrices ? '<p class="hint">El peso que sobra queda en el primer partido.</p>' : '';
+    const splitText = differentPrices ? 'Se reparte entre estos partidos.' : 'Se reparte en partes iguales entre estos partidos.';
     box.hidden = false;
-    box.innerHTML = `<p class="hint">Se reparte en partes iguales entre estos partidos.</p><ul class="pay-split-preview">${lines}</ul>${odd}`;
+    box.innerHTML = `<p class="hint">${splitText}</p><ul class="pay-split-preview">${lines}</ul>${odd}`;
   };
   const paymentPlan = () => {
     const cashNow = readMoney(form.cash.value);
@@ -10496,7 +10600,7 @@ function openPaymentForm(m, p, opts = {}) {
     if (!cashNow.ok || !transferNow.ok || !creditNow.ok || !pendingNow.ok) return null;
     const effP = effectivePlayer();
     const promo = (!oldestBox?.checked && !splitBox?.checked) ? effectivePromo() : null;
-    const group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: effP, match: m }];
+    let group = promo && promo.rows.length >= 2 ? promo.rows : [{ player: effP, match: m }];
     let shares;
     if (promo?.special && group.length >= 2) {
       const caps = promo.shares || group.map((row) => matchPriceForPlayer(row.player, row.match || m, livePrices()));
@@ -10519,9 +10623,23 @@ function openPaymentForm(m, p, opts = {}) {
       }, group.length);
     }
     const debts = olderDebts(p, group.map((row) => row.player.id));
+    const ownOnly = group.length > 1 && !!savedPaymentMode();
+    const ownIndex = ownOnly ? group.findIndex((row) => row.player.id === p.id) : -1;
+    if (ownOnly && unchangedSavedPayment()) {
+      // Guardar sin cambios no mueve dinero: ni deudas viejas ni saldo a favor.
+      const used = [];
+      if (parts.cash > 0) used.push({ kind: 'cash', name: form.cashTo.value, amount: parts.cash });
+      if (parts.transfer > 0) used.push({ kind: 'transfer', name: form.transferTo.value, amount: parts.transfer });
+      const applied = { used, uncovered: 0, settlements: [], credits: [] };
+      return [{ applied, projected: applied, pending: [], player: group[ownIndex].player, match: group[ownIndex].match || m, pendingTransfer: parts.pending, fromCredit: parts.credit }];
+    }
+    if (ownOnly) {
+      group = [group[ownIndex]];
+      shares = [{ cash: cashNow.amount, transfer: transferNow.amount, pending: pendingNow.amount, credit: creditNow.amount }];
+    }
     const planned = planRows({
       rows: group.map((row, i) => ({
-        due: group.length > 1 ? (promo.shares[i] ?? 0) : matchPriceForPlayer(row.player, row.match || m, livePrices()),
+        due: ownOnly ? (promo.shares[ownIndex] ?? 0) : group.length > 1 ? (promo.shares[i] ?? 0) : matchPriceForPlayer(row.player, row.match || m, livePrices()),
         signupName: row.player.signedUpWithName || row.player.addedBy || '',
         parts: (() => {
           // v299: lo que ya estaba cargado y no se tocó no se vuelve a anotar (ni queda pendiente de nadie).
@@ -10563,7 +10681,7 @@ function openPaymentForm(m, p, opts = {}) {
       box.textContent = '';
       return;
     }
-    const note = overpayText(paymentPlan() || []);
+    const note = unchangedSavedPayment() ? { extra: 0, text: '', confirm: '' } : overpayText(paymentPlan() || []);
     box.hidden = !note.text;
     box.textContent = note.text;
   };
@@ -10575,16 +10693,16 @@ function openPaymentForm(m, p, opts = {}) {
   const splitLine = $('#pay-split-guests-line');
   const oldestBox = $('#pay-oldest');
   const oldestLine = $('#pay-oldest-line');
-  const debtsOf = () => {
+  const debtsOf = (debtPlayers = app.players) => {
     // v300f: junta las deudas de la misma persona por teléfono (p:) y por ficha (r:), abras el pago desde la fila que abras.
-    const keys = personKeys(p, app.players, app.roster);
+    const keys = personKeys(p, debtPlayers, app.roster);
     const me = actor();
     const rows = [];
-    for (const other of app.players) {
+    for (const other of debtPlayers) {
       // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
-      const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
+      const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: debtPlayers, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
       if (!(owed > 0)) continue;
-      if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
+      if (!sharePersonKey(personKeys(other, debtPlayers, app.roster), keys)) continue;
       const match = knownMatches().find((item) => item.id === other.matchId);
       if (!match || match.cancelled === true) continue;
       rows.push({
@@ -10765,6 +10883,24 @@ function openPaymentForm(m, p, opts = {}) {
   }
   paintPromoSplit();
   paintOverpay();
+  // v353: si las deudas anteriores llegan con la hoja de pago abierta, se repinta solo esa parte.
+  // Los montos escritos, las opciones elegidas y el foco quedan como están.
+  let payDebtData = debtDataSnapshot();
+  const refreshPayFields = app.refreshPaySheet;
+  app.refreshPaySheet = () => {
+    refreshPayFields();
+    if (!form.isConnected || $('#pay-form') !== form || paySaving) return;
+    const next = debtDataSnapshot();
+    if (sameDebtData(payDebtData, next)) return;
+    payDebtData = next;
+    refreshPayHints();
+    const creditHint = form.querySelector('#pay-credit-hint');
+    if (creditHint) {
+      const credit = creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid);
+      const text = 'Sale del saldo a favor con ' + loggedInStaffName() + '. Tiene ' + formatARS(credit) + '.';
+      if (creditHint.textContent !== text) creditHint.textContent = text;
+    }
+  };
   const freeBox = $('#pay-free');
   const paintSpecial = () => {
     const on = specialBox?.checked === true;
@@ -10901,6 +11037,10 @@ function openPaymentForm(m, p, opts = {}) {
     if (!special.ok) { $('#pay-err').textContent = special.error; return; }
     const prevSpecial = specialPriceOf(p);
     const specialChanged = special.value !== prevSpecial;
+    if (unchangedSavedPayment()) {
+      leave(Promise.resolve());
+      return;
+    }
     if (cash.amount + transfer.amount + pending.amount + fromCredit.amount <= 0) {
       if (specialChanged) {
         const msg = special.value !== null ? `Promo especial guardada (${formatARS(special.value)})` : 'Promo especial quitada';
@@ -11594,26 +11734,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   return { keys, writeKey: creditWriteKey(keys, me.uid), nick, nickHtml, balance, err, button, rows, notesHtml, statsButton, person: rosterPerson, shownAmount, organizerName };
 }
 
-function bindPlayerPanel(scope, player, person, ids, panel) {
-  const input = scope?.querySelector(`#${ids.nick}`);
-  if (input && !input.disabled) {
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
-    });
-    input.addEventListener('change', () => {
-      const nick = cleanShortName(input.value);
-      const before = player ? nickOf(player, app.roster) : cleanShortName(person?.shortName);
-      if (nick === before) return;
-      const job = player
-        ? saveNick(player, nick, player.rosterId || '')
-        : app.store.setRosterNick(person.id, nick);
-      Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
-        input.value = before;
-        if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
-        else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
-      });
-    });
-  }
+function bindPlayerBalance(scope, player, person, ids, panel) {
   const onDebtClick = (event) => {
     const jump = event.target.closest('[data-debt-player]');
     if (!jump) return;
@@ -11639,6 +11760,29 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
   if (back && !back.disabled) back.onclick = () => openCreditReturnForm({ player, person, panel });
   const detail = scope?.querySelector(`#${ids.detailButton}`);
   if (detail) detail.onclick = () => openCreditHistoryModal({ player, person, panel });
+}
+
+function bindPlayerPanel(scope, player, person, ids, panel) {
+  const input = scope?.querySelector(`#${ids.nick}`);
+  if (input && !input.disabled) {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
+    });
+    input.addEventListener('change', () => {
+      const nick = cleanShortName(input.value);
+      const before = player ? nickOf(player, app.roster) : cleanShortName(person?.shortName);
+      if (nick === before) return;
+      const job = player
+        ? saveNick(player, nick, player.rosterId || '')
+        : app.store.setRosterNick(person.id, nick);
+      Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
+        input.value = before;
+        if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
+        else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
+      });
+    });
+  }
+  bindPlayerBalance(scope, player, person, ids, panel);
   const statsBtn = scope?.querySelector(`#${ids.stats}`);
   if (statsBtn) statsBtn.onclick = () => {
     closeSheet();
@@ -11780,6 +11924,10 @@ function openCreditForm({ player, person, panel }) {
     box.innerHTML = plan.ok ? creditPreviewHtml(plan, who) : '';
   };
   form.amount.addEventListener('input', paintPlan);
+  // v353: la vista previa del crédito se actualiza si llegan deudas anteriores; el monto escrito queda igual.
+  form.refreshDebtData = () => {
+    if (form.isConnected) paintPlan();
+  };
   form.onsubmit = (e) => {
     e.preventDefault();
     if (app.creditsError) { $('#credit-err').textContent = app.creditsError; return; }
@@ -12529,6 +12677,27 @@ function openPlayerMenu(m, p) {
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
+  // v353: el menú del jugador actualiza su deuda sin tocar el apodo ni los otros campos.
+  const menuPanel = sheet.querySelector('#menu-panel');
+  if (menuPanel) {
+    let shownBalance = panel.balance;
+    let menuDebtData = debtDataSnapshot();
+    menuPanel.refreshDebtData = () => {
+      if (!menuPanel.isConnected) return;
+      const data = debtDataSnapshot();
+      if (sameDebtData(menuDebtData, data)) return;
+      menuDebtData = data;
+      const fresh = app.players.find((item) => item.id === p.id) || p;
+      const next = playerPanelPieces(fresh, null, MENU_PANEL, personKey(fresh, app.players));
+      if (next.balance === shownBalance) return;
+      const balance = menuPanel.querySelector('#menu-balance');
+      if (!balance) return;
+      shownBalance = next.balance;
+      balance.outerHTML = next.balance;
+      Object.assign(panel, next);
+      bindPlayerBalance(menuPanel, fresh, null, MENU_PANEL, panel);
+    };
+  }
   bindAnnulList($('#menu-payments'), p);
   bindSuspensionControls(sheet, suspend.rosterId, suspend.card);
   const menuShare = $('#pm-share');
@@ -13721,6 +13890,11 @@ async function boot() {
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
     if (sheet.open && app.refreshSwapSheet) app.refreshSwapSheet();
+    if (sheet.open) {
+      for (const node of sheet.querySelectorAll('#menu-panel, #credit-form')) {
+        if (typeof node.refreshDebtData === 'function') node.refreshDebtData();
+      }
+    }
     // no redibujar debajo de un formulario abierto para no perder lo que se escribe
     if (!sheet.open || !sheet.querySelector('input, textarea, select')) render(); else pendingRender = true;
     fixOverflow();
