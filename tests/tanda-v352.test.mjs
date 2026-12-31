@@ -132,6 +132,6 @@ test('v352: el guardado sin cambios de v351 sigue cortando antes de escribir', (
 });
 
 test('v352: versión', () => {
-  assert.match(read('sw.js'), /f7c-v352/);
-  assert.match(app, /APP_VERSION = 'f7c-v352'/);
+  assert.match(read('sw.js'), /f7c-v353/);
+  assert.match(app, /APP_VERSION = 'f7c-v353'/);
 });

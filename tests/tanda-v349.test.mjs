@@ -48,6 +48,6 @@ test('v349: anular mira el saldo del organizador del movimiento y guarda todo ju
 });
 
 test('v349: versión', () => {
-  assert.match(read('sw.js'), /f7c-v352/);
-  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v352'/);
+  assert.match(read('sw.js'), /f7c-v353/);
+  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v353'/);
 });

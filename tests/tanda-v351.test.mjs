@@ -184,6 +184,6 @@ test('v351: no queda el detalle del día en ninguna parte de la app ni de Autose
 });
 
 test('v351: versión', () => {
-  assert.match(read('sw.js'), /f7c-v352/);
-  assert.match(app, /APP_VERSION = 'f7c-v352'/);
+  assert.match(read('sw.js'), /f7c-v353/);
+  assert.match(app, /APP_VERSION = 'f7c-v353'/);
 });

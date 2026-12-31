@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v352';
+const APP_VERSION = 'f7c-v353';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -1799,6 +1799,7 @@ function render() {
   paintConfirmTop();
   armOrganizerPush();
   requestAnimationFrame(placeBars);
+  scheduleDeferredDebtData(r);
   if (app.revealPlayerId && !app.revealShown) settleRevealedPlayer();
   const revealingHere = !!(app.revealPlayerId && !app.revealShown && addedPlayerRow(app.revealPlayerId));
   if (same && y > 0 && !revealingHere && !rosterRevealJustScrolled) {
@@ -1809,6 +1810,49 @@ function render() {
       if ((document.scrollingElement?.scrollTop || 0) !== top) document.scrollingElement.scrollTop = top;
     });
   }
+}
+
+// v353: el detalle del partido y Jugadores muestran deudas de días anteriores.
+// Esos datos se piden después del primer dibujo, así la pantalla abre igual de rápido.
+function routeNeedsDebtData(name) {
+  return name === 'match' || name === 'roster';
+}
+let deferredDebtLoad = null;
+function scheduleDeferredDebtData(r) {
+  if (!routeNeedsDebtData(r.name) || app.guestPlayer || !app.session?.user) return;
+  const store = app.store;
+  if (store?.mode !== 'firebase' || typeof store.ensureData !== 'function') return;
+  if (store._lazyWanted?.has('history')) return;
+  if (r.name === 'match' && !$('#slots')) return;
+  // Ensanchar la escucha cancela la inicial: esperar a que lleguen los jugadores actuales.
+  const initialReady = () => !store.state || (store.state.matchesReady !== false && Array.isArray(store._buckets?.players?.narrow));
+  if (!initialReady()) return;
+  if (deferredDebtLoad?.store === store) return;
+  const job = { store, done: false, timer: 0 };
+  deferredDebtLoad = job;
+  const run = () => {
+    if (job.done) return;
+    job.done = true;
+    clearTimeout(job.timer);
+    if (deferredDebtLoad === job) deferredDebtLoad = null;
+    if (app.store !== store || app.guestPlayer || !app.session?.user) return;
+    if (!routeNeedsDebtData(route().name) || !initialReady()) return;
+    if (store._lazyWanted?.has('history')) return;
+    try { store.ensureData('history'); } catch { /* sin conexión: se muestran los datos que haya */ }
+  };
+  // Respaldo si la página pasa a segundo plano y el navegador no dibuja cuadros.
+  job.timer = setTimeout(run, 500);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(run, 0)));
+  }
+}
+
+function debtDataSnapshot() {
+  return [app.matches, app.history, app.players, app.roster, app.prices, app.credits, app.creditsError,
+    app.compensations, app.rosterWatch, app.rosterCovered, app.rosterDates];
+}
+function sameDebtData(a, b) {
+  return !!a && !!b && a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
 function addedPlayerRow(id) {
@@ -10839,6 +10883,24 @@ function openPaymentForm(m, p, opts = {}) {
   }
   paintPromoSplit();
   paintOverpay();
+  // v353: si las deudas anteriores llegan con la hoja de pago abierta, se repinta solo esa parte.
+  // Los montos escritos, las opciones elegidas y el foco quedan como están.
+  let payDebtData = debtDataSnapshot();
+  const refreshPayFields = app.refreshPaySheet;
+  app.refreshPaySheet = () => {
+    refreshPayFields();
+    if (!form.isConnected || $('#pay-form') !== form || paySaving) return;
+    const next = debtDataSnapshot();
+    if (sameDebtData(payDebtData, next)) return;
+    payDebtData = next;
+    refreshPayHints();
+    const creditHint = form.querySelector('#pay-credit-hint');
+    if (creditHint) {
+      const credit = creditBalance(app.credits, creditKeyFor(p, actor().uid), actor().uid);
+      const text = 'Sale del saldo a favor con ' + loggedInStaffName() + '. Tiene ' + formatARS(credit) + '.';
+      if (creditHint.textContent !== text) creditHint.textContent = text;
+    }
+  };
   const freeBox = $('#pay-free');
   const paintSpecial = () => {
     const on = specialBox?.checked === true;
@@ -11672,26 +11734,7 @@ function playerPanelPieces(player, person, ids, debtKey, opts = {}) {
   return { keys, writeKey: creditWriteKey(keys, me.uid), nick, nickHtml, balance, err, button, rows, notesHtml, statsButton, person: rosterPerson, shownAmount, organizerName };
 }
 
-function bindPlayerPanel(scope, player, person, ids, panel) {
-  const input = scope?.querySelector(`#${ids.nick}`);
-  if (input && !input.disabled) {
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
-    });
-    input.addEventListener('change', () => {
-      const nick = cleanShortName(input.value);
-      const before = player ? nickOf(player, app.roster) : cleanShortName(person?.shortName);
-      if (nick === before) return;
-      const job = player
-        ? saveNick(player, nick, player.rosterId || '')
-        : app.store.setRosterNick(person.id, nick);
-      Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
-        input.value = before;
-        if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
-        else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
-      });
-    });
-  }
+function bindPlayerBalance(scope, player, person, ids, panel) {
   const onDebtClick = (event) => {
     const jump = event.target.closest('[data-debt-player]');
     if (!jump) return;
@@ -11717,6 +11760,29 @@ function bindPlayerPanel(scope, player, person, ids, panel) {
   if (back && !back.disabled) back.onclick = () => openCreditReturnForm({ player, person, panel });
   const detail = scope?.querySelector(`#${ids.detailButton}`);
   if (detail) detail.onclick = () => openCreditHistoryModal({ player, person, panel });
+}
+
+function bindPlayerPanel(scope, player, person, ids, panel) {
+  const input = scope?.querySelector(`#${ids.nick}`);
+  if (input && !input.disabled) {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
+    });
+    input.addEventListener('change', () => {
+      const nick = cleanShortName(input.value);
+      const before = player ? nickOf(player, app.roster) : cleanShortName(person?.shortName);
+      if (nick === before) return;
+      const job = player
+        ? saveNick(player, nick, player.rosterId || '')
+        : app.store.setRosterNick(person.id, nick);
+      Promise.resolve(job).then(() => toast('Apodo actualizado')).catch((error) => {
+        input.value = before;
+        if (isRosterDenied(error)) showError(ROSTER_NICK_DENIED);
+        else toast(saveErrorText(error, 'No se pudo guardar: ' + (error?.code || error?.message || error)));
+      });
+    });
+  }
+  bindPlayerBalance(scope, player, person, ids, panel);
   const statsBtn = scope?.querySelector(`#${ids.stats}`);
   if (statsBtn) statsBtn.onclick = () => {
     closeSheet();
@@ -11858,6 +11924,10 @@ function openCreditForm({ player, person, panel }) {
     box.innerHTML = plan.ok ? creditPreviewHtml(plan, who) : '';
   };
   form.amount.addEventListener('input', paintPlan);
+  // v353: la vista previa del crédito se actualiza si llegan deudas anteriores; el monto escrito queda igual.
+  form.refreshDebtData = () => {
+    if (form.isConnected) paintPlan();
+  };
   form.onsubmit = (e) => {
     e.preventDefault();
     if (app.creditsError) { $('#credit-err').textContent = app.creditsError; return; }
@@ -12607,6 +12677,27 @@ function openPlayerMenu(m, p) {
       <button class="btn ghost" data-close>Cancelar</button>
     </div>`);
   bindPlayerPanel(sheet, p, null, MENU_PANEL, panel);
+  // v353: el menú del jugador actualiza su deuda sin tocar el apodo ni los otros campos.
+  const menuPanel = sheet.querySelector('#menu-panel');
+  if (menuPanel) {
+    let shownBalance = panel.balance;
+    let menuDebtData = debtDataSnapshot();
+    menuPanel.refreshDebtData = () => {
+      if (!menuPanel.isConnected) return;
+      const data = debtDataSnapshot();
+      if (sameDebtData(menuDebtData, data)) return;
+      menuDebtData = data;
+      const fresh = app.players.find((item) => item.id === p.id) || p;
+      const next = playerPanelPieces(fresh, null, MENU_PANEL, personKey(fresh, app.players));
+      if (next.balance === shownBalance) return;
+      const balance = menuPanel.querySelector('#menu-balance');
+      if (!balance) return;
+      shownBalance = next.balance;
+      balance.outerHTML = next.balance;
+      Object.assign(panel, next);
+      bindPlayerBalance(menuPanel, fresh, null, MENU_PANEL, panel);
+    };
+  }
   bindAnnulList($('#menu-payments'), p);
   bindSuspensionControls(sheet, suspend.rosterId, suspend.card);
   const menuShare = $('#pm-share');
@@ -13799,6 +13890,11 @@ async function boot() {
     if (!changed) return;
     if (sheet.open && app.refreshPaySheet) app.refreshPaySheet();
     if (sheet.open && app.refreshSwapSheet) app.refreshSwapSheet();
+    if (sheet.open) {
+      for (const node of sheet.querySelectorAll('#menu-panel, #credit-form')) {
+        if (typeof node.refreshDebtData === 'function') node.refreshDebtData();
+      }
+    }
     // no redibujar debajo de un formulario abierto para no perder lo que se escribe
     if (!sheet.open || !sheet.querySelector('input, textarea, select')) render(); else pendingRender = true;
     fixOverflow();
