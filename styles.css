@@ -2694,8 +2694,8 @@ html .promo-badge.special-badge {
 #slots .special-breakdown .total { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 5px; font-weight: 800; }
 .match-special-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .match-special-tags .promo-badge { margin: 0; font-size: 0.75rem; padding: 2px 8px; }
-.owe-list .owe-player { flex-wrap: wrap; row-gap: 2px; }
-.owe-list .owe-name { flex: 1 0 calc(100% - 88px); }
+.owe-list .owe-player:has(> .owe-detail) { flex-wrap: wrap; row-gap: 2px; }
+.owe-list .owe-player:has(> .owe-detail) > .owe-name { flex: 1 1 0%; }
 .owe-detail { flex: 0 0 100%; display: block; text-align: left; }
 .owe-detail .promo-badge { margin: 2px 0 0; font-size: 0.75rem; padding: 2px 8px; }
 #self-list .self-pay.special-self,

@@ -242,6 +242,6 @@ test('v347: la lista de partidos y las deudas no muestran Promo especial; la fic
 });
 
 test('v347: versión', () => {
-  assert.match(read('sw.js'), /f7c-v347/);
-  assert.match(appSrc, /APP_VERSION = 'f7c-v347'/);
+  assert.match(read('sw.js'), /f7c-v348/);
+  assert.match(appSrc, /APP_VERSION = 'f7c-v348'/);
 });
