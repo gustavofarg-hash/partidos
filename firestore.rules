@@ -549,7 +549,8 @@ service cloud.firestore {
           && (!changed.hasAny(waitKeys()) || validWait(d))
           && (!changed.hasAny(confirmKeys()) || validConfirm(d))
           && (!changed.hasAny(goalKeys()) || validGoals(d))
-          && (!changed.hasAny(stampKeys()) || validStamp(d));
+          && (!changed.hasAny(stampKeys()) || validStamp(d))
+          && (!('specialPrice' in changed) || d.get('specialPrice', null) == null || (d.specialPrice is int && d.specialPrice >= 0 && d.specialPrice <= 1000000000));
     }
     function validPlayerShape(d) {
       return d.matchId is string && d.name is string
@@ -1424,6 +1425,13 @@ service cloud.firestore {
             )
             || playerFollowsMatch()
           );
+      // v346: Promo especial solo para esa fila de jugador. Regla corta aparte para no tocar el presupuesto de validMoney.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['specialPrice', 'freePlay', 'paidUpdatedBy', 'paidUpdatedAt', 'updatedAt'])
+          && isActiveStaff()
+          && (!('adders' in resource.data) || resource.data.adders.hasAny([request.auth.uid, '*']))
+          && (request.resource.data.get('specialPrice', null) == null
+              || (request.resource.data.specialPrice is int && request.resource.data.specialPrice >= 0 && request.resource.data.specialPrice <= 1000000000))
+          && (!('freePlay' in request.resource.data) || request.resource.data.freePlay is bool);
       // v334: resetear el link del anfitrión pasa también a sus invitados.
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['selfKey', 'hostRosterId'])
           && resource.data.get('invitedBy', '') != '' && isActiveStaff()

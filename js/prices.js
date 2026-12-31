@@ -25,6 +25,23 @@ export function priceOfMatch(match, prices) {
   return normalizePrices(prices).matchPrice;
 }
 
+/** v346: precio de «Promo especial» guardado en esa fila de jugador (entero ≥ 0), o null. */
+export function specialPriceOf(player) {
+  if (player?.specialPrice === null || player?.specialPrice === undefined || player?.specialPrice === '') return null;
+  const n = Number(player.specialPrice);
+  return Number.isInteger(n) && n >= 0 && n <= MAX_PRICE ? n : null;
+}
+
+export function hasSpecialPromo(player) {
+  return specialPriceOf(player) !== null;
+}
+
+/** Precio de ese jugador en ese partido: si tiene promo especial, ese monto; si no, el normal. */
+export function matchPriceForPlayer(player, match, prices) {
+  const sp = specialPriceOf(player);
+  return sp !== null ? sp : priceOfMatch(match, prices);
+}
+
 /** Documento de Firestore, o los defaults si no está o está incompleto. */
 export function normalizePrices(raw) {
   const src = raw || {};
@@ -236,6 +253,10 @@ export function splitPaymentAcross({ cash = 0, transfer = 0, pending = 0, credit
 export function guestPromoCap({ person, players, matches, prices, roster }) {
   const rows = sameDayTitulars({ player: person, players, matches, roster });
   const norm = normalizePrices(prices);
+  if (rows.some((row) => hasSpecialPromo(row.player))) {
+    const shares = rows.map((row) => matchPriceForPlayer(row.player, row.match, norm));
+    return { rows, cap: roundARS(shares.reduce((sum, n) => sum + n, 0)), special: true, shares };
+  }
   if (rows.length >= 2) return { rows, cap: promoOffer(rows.length, norm).total };
   if (rows.length === 1) return { rows, cap: priceOfMatch(rows[0].match, norm) };
   return { rows, cap: 0 };
@@ -261,7 +282,19 @@ export function allocateGuestPromo({ people, players, matches, prices, roster, c
       pending: pendingSplit.parts[i],
       credit: creditSplit.parts[i],
     };
-    const shares = bill.rows.length ? splitPaymentAcross(part, bill.rows.length) : [];
+    let shares;
+    if (!bill.rows.length) {
+      shares = [];
+    } else if (bill.special && bill.rows.length >= 2) {
+      const caps = bill.shares || bill.rows.map((row) => matchPriceForPlayer(row.player, row.match, prices));
+      const cA = allocateAcrossDebts(part.cash, caps);
+      const tA = allocateAcrossDebts(part.transfer, caps.map((c, j) => Math.max(0, roundARS(c - cA.parts[j]))));
+      const pA = allocateAcrossDebts(part.pending, caps.map((c, j) => Math.max(0, roundARS(c - cA.parts[j] - tA.parts[j]))));
+      const rA = allocateAcrossDebts(part.credit, caps.map((c, j) => Math.max(0, roundARS(c - cA.parts[j] - tA.parts[j] - pA.parts[j]))));
+      shares = bill.rows.map((_, j) => ({ cash: cA.parts[j], transfer: tA.parts[j], pending: pA.parts[j], credit: rA.parts[j] }));
+    } else {
+      shares = splitPaymentAcross(part, bill.rows.length);
+    }
     return {
       person: bill.person,
       cap: bill.cap,
@@ -279,14 +312,36 @@ export function allocateGuestPromo({ people, players, matches, prices, roster, c
   };
 }
 
-/** Promo del día para este jugador, con el monto que le toca a este partido. */
+/** Promo del día (o promo especial v346) para este jugador, con el monto que le toca a este partido. */
 export function promoForPlayer({ player, players, matches, prices, roster }) {
+  if (!player || player.waiting === true || isFreePlay(player)) return null;
   const rows = sameDayTitulars({ player, players, matches, roster });
+  const hasAnySpecial = rows.some((row) => hasSpecialPromo(row.player)) || hasSpecialPromo(player);
+  if (hasAnySpecial) {
+    const list = rows.length ? rows : [{ player, match: matchById(matches, player.matchId) || { id: player.matchId, date: player.matchDate || '', time: '' } }];
+    const shares = list.map((row) => matchPriceForPlayer(row.player, row.match, prices));
+    const total = roundARS(shares.reduce((sum, n) => sum + n, 0));
+    const index = Math.max(0, list.findIndex((row) => row.player.id === player.id));
+    const share = shares[index] ?? matchPriceForPlayer(player, matchById(matches, player.matchId), prices);
+    const ownSpecial = hasSpecialPromo(player);
+    return {
+      count: list.length,
+      tier: 0,
+      special: true,
+      ownSpecial,
+      total,
+      label: ownSpecial ? `Promo especial · ${formatARS(share)}` : '',
+      rows: list,
+      index,
+      share,
+      shares,
+    };
+  }
   const offer = promoOffer(rows.length, prices);
   if (!offer) return null;
   const index = Math.max(0, rows.findIndex((row) => row.player.id === player.id));
   const shares = splitEven(offer.total, rows.length);
-  return { ...offer, rows, index, share: shares[index] ?? offer.total, shares };
+  return { ...offer, special: false, ownSpecial: false, rows, index, share: shares[index] ?? offer.total, shares };
 }
 
 function addNamed(parts, name, amount) {
@@ -314,7 +369,7 @@ function collectedSlices(rows) {
 }
 
 /** Reparte lo cobrado en los partidos que siguen. Lo que sobra es saldo de quien cobró. */
-function settleCollected({ poolRows, keepRows, slices, newDue }) {
+function settleCollected({ poolRows, keepRows, slices, newDue, rowTargets = null }) {
   const received = roundARS((slices || []).reduce((sum, slice) => sum + slice.amount, 0));
   const keptTotal = Math.min(received, roundARS(newDue));
   let room = keptTotal;
@@ -327,7 +382,9 @@ function settleCollected({ poolRows, keepRows, slices, newDue }) {
     if (extra > 0) creditByName.set(slice.name, roundARS((creditByName.get(slice.name) || 0) + extra));
     room = roundARS(room - take);
   }
-  const targets = splitEven(keptTotal, (keepRows || []).length);
+  const targets = Array.isArray(rowTargets) && rowTargets.length === (keepRows || []).length
+    ? (() => { let rem = keptTotal; return rowTargets.map((cap) => { const t = roundARS(Math.min(Math.max(0, cap), Math.max(0, rem))); rem = roundARS(rem - t); return t; }); })()
+    : splitEven(keptTotal, (keepRows || []).length);
   const buckets = (keepRows || []).map((row) => ({
     playerId: row.player.id,
     cashParts: [],
@@ -399,17 +456,22 @@ export function promoRefundAfterFree({ player, players, matches, prices }) {
   if (active.length < 2 && cancelled.length === 0) return null;
   const others = active.filter((row) => row.player.id !== player.id);
   const norm = normalizePrices(prices);
-  const newDue = others.length >= 2
-    ? promoOffer(others.length, norm).total
-    : others.length === 1
-      ? norm.matchPrice
-      : 0;
+  const othersSpecial = others.some((row) => hasSpecialPromo(row.player));
+  const rowTargets = othersSpecial ? others.map((row) => matchPriceForPlayer(row.player, row.match, norm)) : null;
+  const newDue = othersSpecial
+    ? roundARS(rowTargets.reduce((sum, n) => sum + n, 0))
+    : others.length >= 2
+      ? promoOffer(others.length, norm).total
+      : others.length === 1
+        ? norm.matchPrice
+        : 0;
   const leaving = active.filter((row) => row.player.id === player.id);
   return settleCollected({
     poolRows: [...others, ...leaving, ...cancelled],
     keepRows: others,
     slices: collectedSlices([...others, ...leaving, ...cancelled]),
     newDue,
+    rowTargets,
   });
 }
 
@@ -425,16 +487,21 @@ export function promoSettleLeaving({ player, players, matches, prices, matchId }
   const leaving = active.filter((row) => row.match?.id === matchId);
   const staying = active.filter((row) => row.match?.id !== matchId);
   if (!leaving.length || staying.length + cancelled.length === 0) return null;
-  const newDue = staying.length >= 2
-    ? promoOffer(staying.length, prices).total
-    : staying.length === 1
-      ? priceOfMatch(staying[0].match, prices)
-      : 0;
+  const staySpecial = staying.some((row) => hasSpecialPromo(row.player));
+  const rowTargets = staySpecial ? staying.map((row) => matchPriceForPlayer(row.player, row.match, prices)) : null;
+  const newDue = staySpecial
+    ? roundARS(rowTargets.reduce((sum, n) => sum + n, 0))
+    : staying.length >= 2
+      ? promoOffer(staying.length, prices).total
+      : staying.length === 1
+        ? priceOfMatch(staying[0].match, prices)
+        : 0;
   return settleCollected({
     poolRows: [...staying, ...leaving, ...cancelled],
     keepRows: staying,
     slices: collectedSlices([...staying, ...leaving, ...cancelled]),
     newDue,
+    rowTargets,
   });
 }
 
@@ -446,7 +513,9 @@ export function promoSettleJoining({ player, players, matches, prices, matchId, 
   const list = (matches || []).map((match) => (match?.id === matchId ? { ...match, cancelled: false } : match));
   const active = personDayRows(player, players, list).filter((row) => row.match?.cancelled !== true);
   if (active.length < 2 || !active.some((row) => row.match?.id === matchId)) return null;
-  const newDue = promoOffer(active.length, prices).total;
+  const activeSpecial = active.some((row) => hasSpecialPromo(row.player));
+  const rowTargets = activeSpecial ? active.map((row) => matchPriceForPlayer(row.player, row.match, prices)) : null;
+  const newDue = activeSpecial ? roundARS(rowTargets.reduce((sum, n) => sum + n, 0)) : promoOffer(active.length, prices).total;
   const slices = collectedSlices(active);
   const received = roundARS(slices.reduce((sum, slice) => sum + slice.amount, 0));
   const shortfall = roundARS(Math.max(0, newDue - received));
@@ -467,6 +536,6 @@ export function promoSettleJoining({ player, players, matches, prices, matchId, 
     slices.push({ kind: 'credit', name, amount: take });
     need = roundARS(need - take);
   }
-  const settled = settleCollected({ poolRows: active, keepRows: active, slices, newDue });
+  const settled = settleCollected({ poolRows: active, keepRows: active, slices, newDue, rowTargets });
   return { ...settled, spends };
 }

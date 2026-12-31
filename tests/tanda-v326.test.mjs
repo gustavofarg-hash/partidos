@@ -28,11 +28,11 @@ test('v326: la animación de entrada de la hoja sigue siendo la misma', () => {
   assert.match(rule('.sheet-body'), /animation: up \.2s ease-out;/);
 });
 
-test('v326: versión f7c-v345 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v345';/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v345';/);
+test('v326: versión f7c-v348 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v348';/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v348';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v345/, page);
+    assert.match(read(page), /f7c-v348/, page);
     assert.doesNotMatch(read(page), /f7c-v325/, page);
   }
 });

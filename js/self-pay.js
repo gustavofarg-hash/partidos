@@ -16,6 +16,7 @@ export function dueRecord({ player, players, matches, roster, prices }) {
   const match = (matches || []).find((item) => item.id === player?.matchId) || null;
   if (!player || isFreePlay(player)) return { dueAmount: 0, duePromo: '' };
   const promo = promoForPlayer({ player, players, matches, roster, prices });
+  if (promo?.special) return { dueAmount: roundARS(promo.share), duePromo: promo.ownSpecial ? 'Promo especial' : '' };
   if (promo) return { dueAmount: roundARS(promo.share), duePromo: promoTag(promo) };
   return { dueAmount: roundARS(priceOfMatch(match, prices)), duePromo: '' };
 }
@@ -97,7 +98,8 @@ export function selfPayLines(player, match, show = SELF_PAY_ALL) {
   const stored = Number(player.dueAmount);
   const due = Number.isFinite(stored) && stored >= 0 ? roundARS(stored) : roundARS(priceOfMatch(match, null));
   const promo = String(player.duePromo || '').trim();
-  const promoLine = promo && on.promo === true ? [{ cls: 'promo', key: 'promo', text: promo }] : [];
+  const isSpecial = promo.startsWith('Promo especial');
+  const promoLine = promo && on.promo === true ? [{ cls: isSpecial ? 'promo special-self' : 'promo', key: 'promo', text: promo }] : [];
   const state = (key, lines) => (on[key] === true ? lines : []);
   // Recibido: efectivo + transferencia + saldo. «Transfiere después» todavía se debe.
   const received = paymentParts(player).received;

@@ -8,8 +8,8 @@ const read = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const app = read('js/app.js');
 
 test('v338: versión', () => {
-  assert.match(read('sw.js'), /f7c-v345/);
-  assert.match(app, /APP_VERSION = 'f7c-v345'/);
+  assert.match(read('sw.js'), /f7c-v348/);
+  assert.match(app, /APP_VERSION = 'f7c-v348'/);
 });
 
 /* DOM mínimo para correr bindSelfGuests de verdad. */

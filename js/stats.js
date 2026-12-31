@@ -231,7 +231,7 @@ function signedSpot(player, ctx) {
   const recorded = roundARS((parts.received || 0) + (parts.pending || 0));
   if (!(due > 0) && !(recorded > 0)) return null;
   const promo = promoForPlayer({ player, players: ctx.players, matches: ctx.matches, prices: ctx.prices, roster: ctx.roster });
-  const grouped = !!(promo && promo.count >= 2);
+  const grouped = !!(promo && !promo.special && promo.count >= 2);
   const match = (ctx.matches || []).find((item) => item.id === player.matchId);
   const person = personKey(player, ctx.players) || player.id || '';
   return {
@@ -691,6 +691,7 @@ export function playerOrganizerMatchRows({
     if (byMatch.has(match.id)) continue;
     const paid = monthDetailPaid(player);
     const due = priceDue(player, ctx);
+    const promo = promoForPlayer({ player, players, matches, prices, roster: ctx.roster });
     const amount = paid.kind === 'paid' ? paid.amount : due;
     const display = signupDisplayName(player, staff) || UNSPECIFIED;
     byMatch.set(match.id, {
@@ -708,6 +709,8 @@ export function playerOrganizerMatchRows({
       organizerName: display,
       auto: player.selfSignup === true,
       addedLabel: `Anotó: ${display}${signedUpAutoMark(player)}`,
+      promo: promo && (!promo.special || promo.ownSpecial) ? promo.label : '',
+      specialPromo: !!promo?.ownSpecial,
     });
   }
   return [...byMatch.values()].sort((a, b) => b.startsAt - a.startsAt || String(b.matchId).localeCompare(String(a.matchId)));
