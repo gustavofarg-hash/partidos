@@ -213,7 +213,7 @@ function renderContext(env) {
   return ctx;
 }
 
-test('v347: la lista de partidos y las deudas no muestran Promo especial; la ficha y Caja la conservan', () => {
+test('v347: la lista de partidos no muestra Promo especial; la ficha y Caja la conservan', () => {
   const env = firebaseStore(fixture(false));
   let ctx = renderContext(env);
   vm.runInContext(
@@ -222,9 +222,12 @@ test('v347: la lista de partidos y las deudas no muestran Promo especial; la fic
     + section('function promoBadgeHtml(promo) {', 'function sortedMatches()').replace(appSrc.includes('function matchSpecialTagsHtml(m) {') ? section('function matchSpecialTagsHtml(m) {', 'function sortedMatches()') : '', ''),
     ctx);
   const card = ctx.matchCard(env.store.state.matches[0], { fullDate: false });
-  assert.doesNotMatch(card, /Promo especial|special-badge/);
+  // v349: «Faltan pagar (que anoté yo)» vuelve a mostrar la Promo especial debajo del nombre.
+  const listPart = card.slice(0, card.indexOf('owe-box'));
+  assert.doesNotMatch(listPart, /Promo especial|special-badge/);
   assert.match(card, /Faltan pagar/);
   assert.match(card, /2000/);
+  assert.match(card.slice(card.indexOf('owe-box')), /owe-detail"><span class="promo-badge special-badge">Promo especial · \$/);
 
   const p = ctx.app.players[0];
   assert.match(ctx.specialSlotExtra(p, env.store.state.matches[0]), /Promo especial/);
@@ -242,6 +245,6 @@ test('v347: la lista de partidos y las deudas no muestran Promo especial; la fic
 });
 
 test('v347: versión', () => {
-  assert.match(read('sw.js'), /f7c-v348/);
-  assert.match(appSrc, /APP_VERSION = 'f7c-v348'/);
+  assert.match(read('sw.js'), /f7c-v349/);
+  assert.match(appSrc, /APP_VERSION = 'f7c-v349'/);
 });

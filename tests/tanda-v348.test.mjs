@@ -30,6 +30,6 @@ test('v348: solo la fila con promo normal suma el cartel debajo', () => {
 });
 
 test('v348: versión', () => {
-  assert.match(read('sw.js'), /f7c-v348/);
-  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v348'/);
+  assert.match(read('sw.js'), /f7c-v349/);
+  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v349'/);
 });
