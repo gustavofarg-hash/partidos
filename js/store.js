@@ -1794,10 +1794,22 @@ export class LocalStore {
     if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
     const before = this._load().players[id];
     await this.updatePlayer(id, rec.patch);
+    if (input?.freePlay === true && before?.specialPrice != null) await this.setSpecialPrice(id, null, who);
+    else if ('specialPrice' in input && input.specialPrice !== before?.specialPrice) await this.setSpecialPrice(id, input.specialPrice, who);
+    else if ('freePlay' in rec.patch) await this.refreshDue(id);
     if (options?.log === false) return;
     const db = this._load();
     this._logPayment(db, before ? { id, ...before } : null, db.players[id] ? { id, ...db.players[id] } : null);
     if (paymentLines(before, db.players[id]).length) this._save(db);
+  }
+  async setSpecialPrice(id, amount, who) {
+    const next = amount === null || amount === undefined || amount === '' ? null : Math.round(Number(amount));
+    if (next !== null && (!Number.isInteger(next) || next < 0 || next > 1_000_000_000)) {
+      throw Object.assign(new Error('Valor de promo especial inválido.'), { code: 'invalid-payment' });
+    }
+    const patch = { specialPrice: next, ...(next !== null ? { freePlay: false } : {}), paidUpdatedBy: String(who || ''), paidUpdatedAt: Date.now() };
+    await this.updatePlayer(id, patch);
+    await this.refreshDue(id);
   }
   async savePayBatch(batch) {
     const uid = String(this.actor?.uid || '').trim();
@@ -6749,7 +6761,9 @@ export class FirebaseStore {
   async refreshDue(id, fallback = null, excludeIds = []) {
     try {
       const known = this.state.players.some((row) => row.id === id);
-      const players = known || !fallback ? this.state.players : [...this.state.players, fallback];
+      const players = fallback
+        ? (known ? this.state.players.map((row) => (row.id === id ? fallback : row)) : [...this.state.players, fallback])
+        : this.state.players;
       const player = players.find((row) => row.id === id) || fallback;
       if (!player) return;
       const patches = duePatches({ player, players, matches: this.state.matches, roster: this.state.roster || [], prices: this.state.prices, excludeIds });
@@ -7703,13 +7717,27 @@ export class FirebaseStore {
     if (!rec.ok) throw Object.assign(new Error(rec.error), { code: 'invalid-payment' });
     const before = this.state.players.find((item) => item.id === id);
     await this._writePayment(id, rec.patch);
+    const after = before ? { ...before, ...rec.patch } : null;
+    if (input?.freePlay === true && before?.specialPrice != null) await this.setSpecialPrice(id, null, who);
+    else if (input && 'specialPrice' in input && input.specialPrice !== before?.specialPrice) await this.setSpecialPrice(id, input.specialPrice, who);
+    else if (after && 'freePlay' in rec.patch) await this.refreshDue(id, after);
     if (options?.log === false || !before) return;
-    const after = { ...before, ...rec.patch };
     const lines = paymentLines(before, after);
     if (!lines.length) return;
     const match = this.state.matches.find((item) => item.id === before.matchId) || null;
     const mates = this.state.players.filter((item) => item.matchId === before.matchId);
     await this._appendLogs(lines.map((line) => pagoEntry(this._actor(), match, this.state.venues, after, mates, line, undefined, this._logRoster())));
+  }
+  async setSpecialPrice(id, amount, who) {
+    const next = amount === null || amount === undefined || amount === '' ? null : Math.round(Number(amount));
+    if (next !== null && (!Number.isInteger(next) || next < 0 || next > 1_000_000_000)) {
+      throw Object.assign(new Error('Valor de promo especial inválido.'), { code: 'invalid-payment' });
+    }
+    const before = this.state.players.find((item) => item.id === id) || null;
+    const patch = { specialPrice: next, ...(next !== null ? { freePlay: false } : {}), paidUpdatedBy: String(who || ''), paidUpdatedAt: Date.now() };
+    await this._writePayment(id, patch);
+    const after = before ? { ...before, ...patch } : null;
+    if (after) await this.refreshDue(id, after);
   }
   async savePayBatch(batch) {
     const uid = String(this.actor?.uid || '').trim();
