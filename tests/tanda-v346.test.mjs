@@ -34,8 +34,8 @@ function installMemoryLocalStorage() {
 }
 
 test('v346: versión y regla CSS de botones danger en tema claro', () => {
-  assert.match(read('sw.js'), /f7c-v351/);
-  assert.match(app, /APP_VERSION = 'f7c-v351'/);
+  assert.match(read('sw.js'), /f7c-v352/);
+  assert.match(app, /APP_VERSION = 'f7c-v352'/);
   assert.match(css, /html:root:not\(\.dark\) \.btn\.danger:not\(\.solid\)\s*\{[^}]*background:\s*#fff6f6;[^}]*color:\s*var\(--danger\)/);
   assert.match(css, /--special:\s*#ff8a00;/);
 });

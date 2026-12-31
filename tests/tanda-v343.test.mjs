@@ -39,8 +39,8 @@ const shown = (b, rows = []) => { const v = G.guestBookView(b.names, b, rows); c
 const labels = (entries) => { const l = G.guestLabels(entries); return entries.map((e) => l.get(fold(e.name))); };
 
 test('v343: versión', () => {
-  assert.match(read('sw.js'), /f7c-v351/);
-  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v351'/);
+  assert.match(read('sw.js'), /f7c-v352/);
+  assert.match(read('js/app.js'), /APP_VERSION = 'f7c-v352'/);
 });
 
 for (const [shape, mk] of Object.entries(SHAPES)) {

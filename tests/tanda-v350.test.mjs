@@ -100,6 +100,6 @@ test('v350: el buscador de Agregar amigos conserva el borde azul exterior y no m
 });
 
 test('v350: versión', () => {
-  assert.match(read('sw.js'), /f7c-v351/);
-  assert.match(app, /APP_VERSION = 'f7c-v351'/);
+  assert.match(read('sw.js'), /f7c-v352/);
+  assert.match(app, /APP_VERSION = 'f7c-v352'/);
 });

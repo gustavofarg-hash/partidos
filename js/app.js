@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v351';
+const APP_VERSION = 'f7c-v352';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -10440,6 +10440,23 @@ function openPaymentForm(m, p, opts = {}) {
   };
   const suggestedAmount = (input) => {
     if ((input === form.cash || input === form.transfer || input === form.pending) && splitBox?.checked && guestsOf(m.id, p.id).length) return guestSplitDefault(input);
+    // v352: con «Cancelar primero las deudas más viejas», se propone todo lo que ese guardado cancelaría,
+    // menos lo que ya está escrito en los otros campos (incluido el crédito).
+    if ((input === form.cash || input === form.transfer || input === form.pending) && oldestBox?.checked) {
+      if ($('#pay-free')?.checked) return null;
+      const debts = debtsOf();
+      if (debts.length >= 2) {
+        const draft = effectivePlayer();
+        const changed = draft.specialPrice !== specialPriceOf(p) || draft.freePlay !== isFreePlay(p);
+        const rows = changed ? debtsOf(effectivePlayers()) : debts;
+        const owed = rows.reduce((sum, row) => sum + (Number(row.owed) || 0), 0);
+        const others = [form.cash, form.transfer, form.pending, form.fromCredit]
+          .filter((field) => field && field !== input)
+          .reduce((sum, field) => { const read = readMoney(field.value); return sum + (read.ok ? read.amount : 0); }, 0);
+        const left = roundMoney(owed - others);
+        return left > 0 ? left : null;
+      }
+    }
     const promo = effectivePromo();
     if (promo?.special) return promo.total;
     if (promo?.total > 0) return promo.total;
@@ -10632,16 +10649,16 @@ function openPaymentForm(m, p, opts = {}) {
   const splitLine = $('#pay-split-guests-line');
   const oldestBox = $('#pay-oldest');
   const oldestLine = $('#pay-oldest-line');
-  const debtsOf = () => {
+  const debtsOf = (debtPlayers = app.players) => {
     // v300f: junta las deudas de la misma persona por teléfono (p:) y por ficha (r:), abras el pago desde la fila que abras.
-    const keys = personKeys(p, app.players, app.roster);
+    const keys = personKeys(p, debtPlayers, app.roster);
     const me = actor();
     const rows = [];
-    for (const other of app.players) {
+    for (const other of debtPlayers) {
       // v329: tras la compensación, lo de «Transfiere después» es de quien lo va a cobrar.
-      const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: app.players, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
+      const owed = debtOwedTo(other, me, knownMatches().find((item) => item.id === other.matchId), amountOwed(other, { players: debtPlayers, roster: app.roster, matches: knownMatches(), prices: livePrices(), ...rosterGate() }), compensatedDateSet());
       if (!(owed > 0)) continue;
-      if (!sharePersonKey(personKeys(other, app.players, app.roster), keys)) continue;
+      if (!sharePersonKey(personKeys(other, debtPlayers, app.roster), keys)) continue;
       const match = knownMatches().find((item) => item.id === other.matchId);
       if (!match || match.cancelled === true) continue;
       rows.push({

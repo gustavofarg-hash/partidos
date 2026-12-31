@@ -8,9 +8,9 @@ import { LocalStore } from '../js/store.js';
 
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
-test('versión f7c-v351', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v351'/);
-  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v351'/);
+test('versión f7c-v352', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v352'/);
+  assert.match(read('js/app.js'), /const APP_VERSION = 'f7c-v352'/);
 });
 
 test('ítem 1: los dos checkboxes del Pago ya no se destildan entre sí y hay plan combinado', () => {

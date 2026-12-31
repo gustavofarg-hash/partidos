@@ -245,6 +245,6 @@ test('v347: la lista de partidos no muestra Promo especial; la ficha y Caja la c
 });
 
 test('v347: versión', () => {
-  assert.match(read('sw.js'), /f7c-v351/);
-  assert.match(appSrc, /APP_VERSION = 'f7c-v351'/);
+  assert.match(read('sw.js'), /f7c-v352/);
+  assert.match(appSrc, /APP_VERSION = 'f7c-v352'/);
 });
