@@ -132,10 +132,10 @@ test('v325: sin el filtro, el Historial sigue mostrando «Cargando jugadores…�
   more.appState.historyHasMore = true;
 });
 
-test('v325: versión f7c-v353 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v353';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v353';/);
+test('v325: versión f7c-v354 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v354';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v354';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v353/, page);
+    assert.match(read(page), /f7c-v354/, page);
   }
 });

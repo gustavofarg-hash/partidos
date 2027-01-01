@@ -67,7 +67,9 @@ test('pago dividido: él y sus 3 invitados se guardan (admin y organizador)', as
     await assertSucceeds(updateDoc(doc(admin, 'players', 'g1'), { transfer: 3000, transferTo: null, transferParts: parts, amount: 5000, updatedAt: 102 }));
     const g2 = { ...base(3), name: 'Invitado 2', invitedBy: 'host', paid: true, cash: 2000, transfer: 2000, pendingTransfer: 1000, cashTo: 'Martín', transferTo: 'Martín', pendingTo: 'Gus' };
     const received = receivePendingTransfer(g2, 'Gus', 103);
-    await assertSucceeds(updateDoc(doc(org, 'players', 'g2'), { ...received.patch, updatedAt: 103 }));
+    // v354: solo quien recibe la transferencia (Gus) la marca como cobrada. Martín ya no puede.
+    await assertFails(updateDoc(doc(org, 'players', 'g2'), { ...received.patch, updatedAt: 103 }));
+    await assertSucceeds(updateDoc(doc(admin, 'players', 'g2'), { ...received.patch, updatedAt: 103 }));
 
     // Lo demás sobre un invitado ya pago sigue andando.
     await assertSucceeds(updateDoc(doc(org, 'players', 'g1'), { goals: 2, updatedAt: 104 }));

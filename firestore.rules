@@ -250,6 +250,37 @@ service cloud.firestore {
 
     // Los campos del jugador, por grupo. validPayment sigue siendo todo junto
     // (el alta). El update valida cada grupo solo si cambió.
+    // v354: «Marcar transferencia como cobrada» solo lo escribe el organizador que recibe ese
+    // «Transfiere después». A quién va: pendingTo; sin datos de cobrador, quien lo cargó.
+    // Sin nombre, o «Sin especificar», no hay otro organizador y queda como antes.
+    // Cargar o anular un pendiente no pone transferReceivedAt, así que sigue permitido.
+    function pendingReceiverName() {
+      let directed = resource.data.keys().hasAny(['cashTo', 'transferTo', 'pendingTo', 'creditTo', 'transferParts']);
+      let to = directed ? resource.data.get('pendingTo', '') : resource.data.get('paidUpdatedBy', '');
+      return to is string ? to : '';
+    }
+    function organizerNameSame(a, b) {
+      return a.lower() == b.lower()
+          || (a.size() >= 3 && b.lower().matches('^' + a.lower() + '.*'))
+          || (b.size() >= 3 && a.lower().matches('^' + b.lower() + '.*'));
+    }
+    // true si esta escritura NO marca como cobrada una transferencia pendiente.
+    function transferReceiptOk() {
+      return !(request.resource.data.get('transferReceivedAt', null) is number)
+          || request.resource.data.get('transferReceivedAt', null) == resource.data.get('transferReceivedAt', null);
+    }
+    function receiptMark() {
+      return request.resource.data.get('transferReceivedAt', null) is number
+          && request.resource.data.get('transferReceivedAt', null) != resource.data.get('transferReceivedAt', null)
+          && resource.data.get('pendingTransfer', 0) is number
+          && resource.data.get('pendingTransfer', 0) > 0;
+    }
+    function receiptReceiverOk() {
+      let who = pendingReceiverName();
+      return who == '' || who == 'Sin especificar'
+          || organizerNameSame(who, userData().get('name', ''));
+    }
+
     function moneyKeys() {
       return ['paid', 'amount', 'method', 'paidUpdatedBy', 'paidUpdatedAt', 'receivedBy',
           'cash', 'transfer', 'pendingTransfer', 'transferReceivedAt', 'transferReceivedBy',
@@ -1376,6 +1407,23 @@ service cloud.firestore {
           && isActiveStaff()
           && (!foreignPendingSignup() || request.resource.data.get('tentative', false) == true)
           && playerMovesWithDestinationAccess();
+      // v354: marcar «Transfiere después» como cobrada solo el organizador que la recibe.
+      // Las reglas cortas de pago no dejan pasar esa marca (transferReceiptOk), así que entra por acá.
+      allow update: if receiptMark()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(moneyKeys().concat(['updatedAt']))
+          && isActiveStaff()
+          && (!('adders' in resource.data) || resource.data.adders.hasAny([request.auth.uid, '*']))
+          && phoneGone(request.resource.data)
+          && validMoney(request.resource.data)
+          && receiptReceiverOk();
+      allow update: if receiptMark()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(moneyKeys().concat(['updatedAt']))
+          && isActiveStaff()
+          && awaitingForMe()
+          && phoneGone(request.resource.data)
+          && validMoney(request.resource.data)
+          && receiptReceiverOk();
+
       // Solo el pago (Guardar pago, pago dividido, promo, cobrar transferencia).
       // Va primero y es corta: nombre, teléfono, invitado, respuesta y acceso
       // no cambian, así que no hace falta revisarlos. Firestore corta en la
@@ -1385,14 +1433,16 @@ service cloud.firestore {
           && isActiveStaff()
           && (!('adders' in resource.data) || resource.data.adders.hasAny([request.auth.uid, '*']))
           && phoneGone(request.resource.data)
-          && validMoney(request.resource.data);
+          && validMoney(request.resource.data)
+          && transferReceiptOk();
       // Quien tiene que confirmar un cobro puede aplicarlo o rechazarlo
       // aunque no pueda anotar en el partido.
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(moneyKeys().concat(['updatedAt']))
           && isActiveStaff()
           && awaitingForMe()
           && phoneGone(request.resource.data)
-          && validMoney(request.resource.data);
+          && validMoney(request.resource.data)
+          && transferReceiptOk();
       // v296: lo que debe el jugador (lo ve en el Autoservicio). Al confirmar se recalcula la promo
       // en sus otras filas del día, aunque sean de otro organizador. Solo esos dos campos.
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['dueAmount', 'duePromo', 'updatedAt'])
@@ -1412,6 +1462,7 @@ service cloud.firestore {
           && request.resource.data.updatedAt is number;
       allow update: if isActiveStaff()
           && (!foreignPendingSignup() || request.resource.data.get('tentative', false) == true)
+          && transferReceiptOk()
           && validPlayerUpdate() && invitedByOk() && confirmationWriteOk()
           && phoneGuardMoved(playerId)
           && playerStampSame()

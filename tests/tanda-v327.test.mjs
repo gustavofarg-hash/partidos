@@ -6,11 +6,11 @@ import fs from 'node:fs';
 const read = (p) => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const app = read('js/app.js');
 
-test('v328: versión f7c-v353 en sw.js, js/app.js y HTMLs', () => {
-  assert.match(read('sw.js'), /const VERSION = 'f7c-v353';/);
-  assert.match(app, /const APP_VERSION = 'f7c-v353';/);
+test('v328: versión f7c-v354 en sw.js, js/app.js y HTMLs', () => {
+  assert.match(read('sw.js'), /const VERSION = 'f7c-v354';/);
+  assert.match(app, /const APP_VERSION = 'f7c-v354';/);
   for (const page of ['index.html', 'confirmar.html', 'c/index.html', 'autoservicio/index.html']) {
-    assert.match(read(page), /f7c-v353/, page);
+    assert.match(read(page), /f7c-v354/, page);
     assert.doesNotMatch(read(page), /f7c-v326/, page);
   }
 });
