@@ -436,6 +436,22 @@ export function debtOwedTo(player, organizer, match, owed, compensatedDates = nu
 }
 
 /**
+ * v354: a quién se le debe el «Transfiere después» de este jugador, con la regla de dueño de siempre.
+ * Antes del cálculo de compensación del día, es de «Se anotó con». Después, si se transfiere a otro
+ * organizador con nombre, esa parte pasa a ese organizador. Devuelve cuánto de lo pendiente es suyo.
+ */
+export function pendingTransferOwedTo(player, organizer, match, owed, compensatedDates = null) {
+  const pending = roundARS(paymentParts(player).pending);
+  if (!(pending > 0) || !organizer) return 0;
+  // Si lo que debe todavía no se puede calcular (0), la parte pendiente igual define al dueño.
+  const debt = roundARS(Number(owed) || 0);
+  const portions = debtPortions(player, match, debt > 0 ? debt : pending, compensatedDates);
+  const moved = portions.find((portion) => !portion.signup);
+  if (moved) return portionIsOf(player, moved, organizer, match) ? roundARS(Math.min(pending, moved.amount)) : 0;
+  return owesOrganizer(player, organizer, match) ? pending : 0;
+}
+
+/**
  * v329: las partes de una deuda vieja para repartir un sobrante (planRows compara organizerName
  * con quien cobró). Normalmente una; dos si una parte pasó a «Transfiere después» y queda resto.
  */
@@ -707,7 +723,7 @@ export function playerMoneyAll({ person, players, matches, prices, roster, staff
  * el organizador con sesión (`participates(match)`). Entran agendados, no agendados e invitados.
  * Una fila por persona (misma clave que los resúmenes), con el total pendiente y sus partidos.
  */
-export function pendingTransferPeople({ players, matches, roster, participates = null } = {}) {
+export function pendingTransferPeople({ players, matches, roster, participates = null, include = null } = {}) {
   const byId = new Map((matches || []).filter((match) => match?.id).map((match) => [match.id, match]));
   const groups = new Map();
   for (const player of players || []) {
@@ -717,6 +733,8 @@ export function pendingTransferPeople({ players, matches, roster, participates =
     const match = byId.get(player.matchId);
     if (!match || match.cancelled === true) continue;
     if (typeof participates === 'function' && !participates(match)) continue;
+    // v354: en Jugadores solo entran los «Transfiere después» que se le deben al organizador con sesión.
+    if (typeof include === 'function' && !include(player, match)) continue;
     const key = summaryKey(player, roster, players) || `id:${player.id || ''}`;
     if (!groups.has(key)) groups.set(key, { key, players: [], rows: [], total: 0 });
     const group = groups.get(key);

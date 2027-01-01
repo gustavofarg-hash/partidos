@@ -233,6 +233,6 @@ test('v353: el menú del jugador y el formulario de crédito abiertos también s
 });
 
 test('v353: versión', () => {
-  assert.ok(app.includes("const APP_VERSION = 'f7c-v353';"));
-  assert.ok(read('sw.js').includes('f7c-v353'));
+  assert.ok(app.includes("const APP_VERSION = 'f7c-v354';"));
+  assert.ok(read('sw.js').includes('f7c-v354'));
 });

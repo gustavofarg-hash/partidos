@@ -16,8 +16,8 @@ const M = { id: 'm1', date: '2099-03-02', time: '19:00', capacity: 14, createdBy
 const JUAN = { id: 'RosterJuanAbcdef0001', name: 'Juan', holders: [ORG] };
 
 test('v336: versión', () => {
-  assert.match(read('sw.js'), /f7c-v353/);
-  assert.match(app, /APP_VERSION = 'f7c-v353'/);
+  assert.match(read('sw.js'), /f7c-v354/);
+  assert.match(app, /APP_VERSION = 'f7c-v354'/);
 });
 
 test('v336: textos del registro', () => {
@@ -139,7 +139,7 @@ test('v336: demo registra una línea por persona y avisa la baja', async () => {
   const mem = new Map();
   globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
   const demo = createDemoStore();
-  demo.key = 'f7c-v353-demo';
+  demo.key = 'f7c-v354-demo';
   demo.setActor({ uid: ORG, name: 'Ana', role: 'organizer' });
   const id = await demo.addMatch({ date: '2099-03-02', time: '19:00', capacity: 14, price: 5000 }, 'Ana');
   const db = () => JSON.parse(mem.get(demo.key));

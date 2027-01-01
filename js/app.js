@@ -32,9 +32,9 @@ import { ALREADY_IN_MATCH, alreadyInMatch, attachRosterGuest, duplicateText, isD
 import { playAlertCue, similarListedNames, similarPlayerAsk, splitAlertMessage } from './similar-names.js';
 import { bothPaidOverlaps, canOfferMerge, duplicateContactPairs, mergeBlockReason, mergePhoneLabel, mergeRosterPlan, overlapAsk, overlapMatches, ownHeldContacts, paymentChoiceLabel } from './merge-roster.js';
 import { MAX_NOTES, MAX_NOTE_TEXT, POSITIONS, currentMatches, filterLevelTyping, formatLevel, keptSignupIds, SAME_TIME_TEXT, sameTimeLocks, levelCaretAfterStep, levelStepSide, matchAlreadyPlayed, matchSignupState, monthPlayedStats, noteWhen, parseLevel, pastMatches, playerLinkView, playerRecord, playerStats, rosterDeleteReasons, sortedNotes, splitNear, stepLevel, storedLevel, upcomingMatches } from './profile.js';
-import { organizerChoices, sameOrganizer, sameOrganizerIdentity } from './organizers.js';
+import { organizerChoices, sameOrganizer, sameOrganizerIdentity, UNSPECIFIED } from './organizers.js';
 import { EDIT_LOCK_TEXT, canEditPlayer, canEditRoster, canEditRosterNick, canWritePlayer } from './edit-lock.js';
-import { anotoOrganizer, debtOwedTo, debtOwnerRows, pendingTransferPeople, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
+import { anotoOrganizer, debtOwedTo, debtOwnerRows, pendingTransferPeople, pendingTransferOwedTo, previousDebtFor, amountOwed, monthLabel, organizerMatchDebt, playerDebt, playerMoneyAll, previousDebtIndex } from './ledger.js';
 import { dayMoneyReady } from './roster-load.js';
 import { countedForMoney, daySignupSummary, diaDatesForOrganizer, matchOrganizedBy, organizerDayShare, organizerShareByPeriod, periodBuckets, playerOrganizerMonthDetails, playerOrganizerMonths, todayLastEnd, todayStatsReady } from './stats.js';
 import { MOVE_LOG_TYPES, canSeeLog, logText, logWhen, weekRange } from './log.js';
@@ -69,7 +69,7 @@ import {
 } from './venues.js';
 
 /* ───────── utilidades ───────── */
-const APP_VERSION = 'f7c-v353';
+const APP_VERSION = 'f7c-v354';
 performance.mark('f7c-boot');
 if (typeof window !== 'undefined') window.__f7cMarks = { boot: Math.round(performance.now()) };
 function markOnce(name) {
@@ -5762,11 +5762,26 @@ function rosterTransferRows() {
   const me = actor();
   const players = mergeById(app.players || [], app.statsPlayers);
   const matches = mergeById(knownMatches(), app.statsMatches);
-  const refs = [players, matches, app.roster, me.uid];
+  const compensated = compensatedDateSet();
+  const refs = [players, matches, app.roster, me.uid, app.compensations];
   if (rosterTransferMemo && refs.every((item, i) => rosterTransferMemo.refs[i] === item)) return rosterTransferMemo.rows;
-  const groups = pendingTransferPeople({ players, matches, roster: app.roster, participates: (match) => canAdd(match, me.uid) });
+  // v354: solo los «Transfiere después» que se le deben al organizador con sesión (también el admin),
+  // esté o no en su agenda. Antes de la compensación son de «Se anotó con»; después, de quien los cobra.
+  const mine = new Map();
+  const owedToMe = (player, match) => {
+    const amount = pendingTransferOwedTo(player, me, match, amountOwed(player, { players, roster: app.roster, matches, prices: livePrices(), ...rosterGate() }), compensated);
+    if (!(amount > 0)) return false;
+    mine.set(player.id, amount);
+    return true;
+  };
+  const groups = pendingTransferPeople({ players, matches, roster: app.roster, participates: (match) => canAdd(match, me.uid), include: owedToMe });
   const rows = groups.map((group) => {
-    const info = { total: group.total, rows: group.rows, playerId: group.player?.id || '', matchId: group.player?.matchId || '' };
+    const detail = group.rows.map((row) => {
+      const owed = mine.has(row.playerId) ? mine.get(row.playerId) : row.owed;
+      return owed === row.owed ? row : { ...row, owed, text: row.text.replace(/ · [^·]*$/, ' · ' + formatARS(owed)) };
+    });
+    const total = detail.reduce((sum, row) => sum + row.owed, 0);
+    const info = { total, rows: detail, playerId: group.player?.id || '', matchId: group.player?.matchId || '' };
     if (group.person) return { ...group.person, transferLater: info };
     const player = group.player || {};
     return {
@@ -10119,6 +10134,22 @@ function snapshotAfterFallback(player, input) {
   return payBatchSnapshot({ ...player, ...rec.patch, id: player.id });
 }
 
+/**
+ * v354: «Marcar transferencia como cobrada» solo lo puede tocar el organizador que recibe ese
+ * «Transfiere después». A quién va: pendingTo; si no hay datos de cobrador, quien lo cargó.
+ * Sin nombre (o «Sin especificar»), no hay otro organizador: queda como antes.
+ */
+function pendingReceiverName(player) {
+  const directed = hasPaymentDirection(player);
+  const name = String((directed ? player?.pendingTo : player?.paidUpdatedBy) || '').trim();
+  if (!name || sameOrganizerIdentity(name, UNSPECIFIED)) return '';
+  return name;
+}
+function canMarkTransferReceived(player) {
+  const name = pendingReceiverName(player);
+  return !name || sameOrganizerIdentity(name, actor());
+}
+
 function pendingTransferReminderRow(m, p, pending) {
   const view = withAgendaPhone(p);
   const phone = String(view?.phone || '').trim();
@@ -10145,7 +10176,7 @@ function pendingTransferReminderRow(m, p, pending) {
     : `<ul class="pay-recorded" id="pay-pending-now"><li class="pay-pending-row"><span>${esc(label)}</span>${x}</li></ul>`;
   return `${pill}
       <div class="pay-receive-row" id="pay-receive-row">
-        <button type="button" class="btn" id="btn-receive-pending">Marcar transferencia como cobrada</button>
+        ${canMarkTransferReceived(p) ? '<button type="button" class="btn" id="btn-receive-pending">Marcar transferencia como cobrada</button>' : ''}
         ${remind}
       </div>
       ${phone && !hidden ? '' : `<p class="hint" id="pay-remind-why">${esc(why)}</p>`}`;
@@ -10283,9 +10314,13 @@ function openPaymentForm(m, p, opts = {}) {
     if (receive) receive.onclick = () => {
       const job = (async () => {
         const current = app.players.find((item) => item.id === fresh.id) || fresh;
+        // v354: solo quien recibe la transferencia la marca como cobrada.
+        if (!canMarkTransferReceived(current)) throw new Error('Solo quien recibe la transferencia puede marcarla como cobrada.');
         await loadPayBatchesFor(current);
         const peers = pendingPeersOf(current).peers;
-        const ids = peers.length ? peers.map((row) => row.player.id) : [current.id];
+        // v354: del mismo Guardar solo se marcan las transferencias que recibe este organizador.
+        const ids = peers.length ? peers.map((row) => row.player.id).filter((id) => canMarkTransferReceived(app.players.find((item) => item.id === id) || current)) : [current.id];
+        if (!ids.includes(current.id)) ids.unshift(current.id);
         if (current.id !== ids[0]) ids.sort((a, b) => (a === current.id ? -1 : b === current.id ? 1 : 0));
         for (const id of ids) {
           try {
